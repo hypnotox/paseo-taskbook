@@ -1,0 +1,174 @@
+import { describe, expect, it } from "vitest";
+import { DraftWriter, draftScopeOf, formOf, restoreFrom, type Schedule } from "../client/drafts.ts";
+import type { Draft, FormFields } from "../shared/tasks.ts";
+import { USER } from "../shared/tasks.ts";
+import { nameOf, tempStores } from "./helpers.ts";
+
+const temp = tempStores();
+
+const fields = (title: string, overrides: Partial<FormFields> = {}): FormFields => ({
+  kind: "task",
+  title,
+  description: "",
+  status: "backlog",
+  projectId: null,
+  parentId: null,
+  ...overrides,
+});
+
+describe("drafts in the store", () => {
+  it("keep an item's, a board's new task's and a board's new note's apart", async () => {
+    const store = temp.open();
+    const task = await store.create({ title: "stored" }, nameOf, USER);
+    const own = { taskId: task.id };
+    const newTask = { boardId: "global", series: "task" as const };
+    const newNote = { boardId: "global", series: "note" as const };
+
+    await store.saveDraft(own, fields("typed"), task.updatedAt);
+    await store.saveDraft(newTask, fields("new task"), null);
+    await store.saveDraft(newNote, fields("new note", { kind: "note", status: "open" }), null);
+    expect((await store.draft(own))?.fields.title).toBe("typed");
+    expect((await store.draft(own))?.baseUpdatedAt).toBe(task.updatedAt);
+    expect((await store.draft(newTask))?.fields.title).toBe("new task");
+    expect((await store.draft(newNote))?.fields.kind).toBe("note");
+
+    await store.saveDraft(own, fields("typed more"), task.updatedAt);
+    expect((await store.draft(own))?.fields.title).toBe("typed more");
+
+    await store.clearDraft(newTask);
+    expect(await store.draft(newTask)).toBeNull();
+    expect(await store.draft(newNote)).not.toBeNull();
+    expect(await store.draft(own)).not.toBeNull();
+  });
+
+  it("are no item changes: no push and no history", async () => {
+    const store = temp.open();
+    const task = await store.create({ title: "stored" }, nameOf, USER);
+    let pushes = 0;
+    store.onChange(() => pushes++);
+    await store.saveDraft({ taskId: task.id }, fields("typed"), task.updatedAt);
+    await store.clearDraft({ taskId: task.id });
+    expect(pushes).toBe(0);
+    expect(await store.history(task.id)).toHaveLength(1);
+  });
+
+  it("go with their item, and only exist for items that do", async () => {
+    const store = temp.open();
+    const task = await store.create({ title: "stored" }, nameOf, USER);
+    await store.saveDraft({ taskId: task.id }, fields("typed"), task.updatedAt);
+    await store.delete(task.id, USER);
+    expect(await store.draft({ taskId: task.id })).toBeNull();
+    await expect(store.saveDraft({ taskId: 999 }, fields("x"), null)).rejects.toThrow(/FOREIGN KEY/);
+  });
+
+  it("read back a draft saved before kinds existed", async () => {
+    const store = temp.open();
+    await store.boards();
+    temp
+      .sqlite()
+      .prepare("INSERT INTO drafts (board_id, series, fields, base_updated_at, saved_at) VALUES ('global', 'task', ?, NULL, ?)")
+      .run(
+        JSON.stringify({ title: "old", description: "", status: "todo", projectId: null, tagsText: "a, b" }),
+        "2026-01-01T00:00:00.000Z",
+      );
+    expect((await store.draft({ boardId: "global", series: "task" }))?.fields).toEqual(fields("old", { status: "todo" }));
+  });
+});
+
+describe("restoring a draft in the editor", () => {
+  const task = { id: 1, updatedAt: "2026-01-01T00:00:00.000Z", ...fields("stored") } as unknown as Parameters<typeof formOf>[0];
+  const draft = (title: string, baseUpdatedAt: string | null): Draft => ({ fields: fields(title), baseUpdatedAt, savedAt: "x" });
+
+  it("happens only when the draft differs from the stored item", () => {
+    expect(restoreFrom(null, task)).toBeNull();
+    expect(restoreFrom(draft("stored", "2026-01-01T00:00:00.000Z"), task)).toBeNull();
+    expect(restoreFrom(draft("typed", "2026-01-01T00:00:00.000Z"), task)).toMatchObject({ taskChanged: false });
+  });
+
+  it("says when the item was saved since the draft was taken", () => {
+    expect(restoreFrom(draft("typed", "2025-12-31T00:00:00.000Z"), task)?.taskChanged).toBe(true);
+  });
+
+  it("uses the board's scope and empty fields for a new item", () => {
+    expect(draftScopeOf({ projectId: "prj_a", note: true })).toEqual({ boardId: "prj_a", series: "note" });
+    expect(formOf({ projectId: null, note: true })).toEqual(fields("", { kind: "note", status: "open" }));
+    expect(draftScopeOf(task)).toEqual({ taskId: 1 });
+  });
+});
+
+describe("the editor's draft writer", () => {
+  function writer() {
+    const calls: string[] = [];
+    let pending: (() => void) | null = null;
+    const delays: number[] = [];
+    const schedule: Schedule = (run, ms) => {
+      pending = run;
+      delays.push(ms);
+      return () => {
+        pending = null;
+      };
+    };
+    const base = fields("stored");
+    const draftWriter = new DraftWriter({ put: (put) => calls.push(`put ${put.title}`), clear: () => calls.push("clear") }, schedule, {
+      base,
+      baseUpdatedAt: "t0",
+      current: base,
+    });
+    const elapse = () => {
+      const run = pending;
+      pending = null;
+      run?.();
+    };
+    return { draftWriter, calls, delays, elapse };
+  }
+
+  it("writes once, 500 ms after the last edit", () => {
+    const { draftWriter, calls, delays, elapse } = writer();
+    draftWriter.edit(fields("s"));
+    draftWriter.edit(fields("st"));
+    expect(calls).toEqual([]);
+    elapse();
+    expect(calls).toEqual(["put st"]);
+    expect(delays).toEqual([500, 500]);
+  });
+
+  it("clears when the text is typed back to the stored one", () => {
+    const { draftWriter, calls, elapse } = writer();
+    draftWriter.edit(fields("typed"));
+    elapse();
+    draftWriter.edit(fields("stored"));
+    elapse();
+    expect(calls).toEqual(["put typed", "clear"]);
+  });
+
+  it("writes a pending edit at once when the editor closes", () => {
+    const { draftWriter, calls } = writer();
+    draftWriter.edit(fields("typed"));
+    draftWriter.flush();
+    expect(calls).toEqual(["put typed"]);
+  });
+
+  it("clears on Save, Delete, Discard and Undo, and nothing writes the draft back after Save or Delete", () => {
+    const saved = writer();
+    saved.draftWriter.edit(fields("typed"));
+    saved.draftWriter.finish();
+    saved.draftWriter.edit(fields("more"));
+    saved.draftWriter.flush();
+    saved.elapse();
+    expect(saved.calls).toEqual(["clear"]);
+
+    const discarded = writer();
+    discarded.draftWriter.edit(fields("typed"));
+    discarded.draftWriter.discard();
+    discarded.elapse();
+    expect(discarded.calls).toEqual(["clear"]);
+
+    const undone = writer();
+    undone.draftWriter.edit(fields("typed"));
+    undone.draftWriter.rebase(fields("undone"), "t1");
+    undone.elapse();
+    undone.draftWriter.edit(fields("undone"));
+    undone.draftWriter.flush();
+    expect(undone.calls).toEqual(["clear"]);
+  });
+});

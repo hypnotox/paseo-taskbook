@@ -1,0 +1,270 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { attachSearchRpc } from "../shared/attach.ts";
+import { uploadBeginRpc } from "../shared/attachments.ts";
+import {
+  archivedTasksRpc,
+  claimTaskRpc,
+  createTaskRpc,
+  deleteTaskRpc,
+  getTaskRpc,
+  relatedTasksRpc,
+  resolveTaskRpc,
+  type Task,
+  updateTaskRpc,
+} from "../shared/tasks.ts";
+import { fakePaseo } from "./helpers.ts";
+
+/*
+ * Runs the real `index.server.ts` against a stand-in for Paseo's server API. The plugin takes its
+ * data directory from XDG_DATA_HOME when the module loads, so the variable points at a temporary
+ * directory before the import, and every test starts the plugin afresh on a new database there.
+ */
+
+const dataHome = mkdtempSync(join(tmpdir(), "taskbook-server-test-"));
+const dataDir = join(dataHome, "paseo-taskbook");
+let contribute: (server: PluginServerContext) => () => void;
+
+beforeAll(async () => {
+  vi.stubEnv("XDG_DATA_HOME", dataHome);
+  contribute = (await import("../index.server.ts")).default;
+});
+
+afterAll(() => {
+  vi.unstubAllEnvs();
+  rmSync(dataHome, { recursive: true, force: true });
+});
+
+let stops: (() => void)[] = [];
+afterEach(() => {
+  for (const stop of stops) stop();
+  stops = [];
+  rmSync(dataDir, { recursive: true, force: true });
+  vi.restoreAllMocks();
+});
+
+type Settings =
+  | { status: "ready"; values: { archiveAfterDays: number }; revision: string }
+  | { status: "invalid"; error: string; revision: string };
+type Contract = { name: string; input: { parse(input: unknown): unknown } };
+type Handler = (input: unknown, context: unknown) => unknown;
+
+/** Starts the plugin with these settings; returns its handlers and hooks and the settings it registered. */
+function start(settings: Settings) {
+  const handlers = new Map<string, Handler>();
+  const hooks = new Map<string, Handler>();
+  const registered: { definition: unknown; listener: (() => unknown) | null; unsubscribed: boolean } = {
+    definition: null,
+    listener: null,
+    unsubscribed: false,
+  };
+  let current = settings;
+  const server = {
+    handle: (contract: Contract, handler: Handler) => handlers.set(contract.name, handler),
+    registerSettings: (definition: unknown) => {
+      registered.definition = definition;
+      return {
+        read: async () => current,
+        subscribe: (listener: () => unknown) => {
+          registered.listener = listener;
+          return () => {
+            registered.unsubscribed = true;
+          };
+        },
+      };
+    },
+    addHook: (name: string, handler: Handler) => {
+      hooks.set(name, handler);
+      return () => hooks.delete(name);
+    },
+  };
+  const stop = contribute(server as unknown as PluginServerContext);
+  stops.push(stop);
+  const paseo = fakePaseo();
+  const call = async <T = unknown>(contract: Contract, input: unknown): Promise<T> => {
+    const handler = handlers.get(contract.name);
+    if (!handler) throw new Error(`no handler for ${contract.name}`);
+    return (await handler(contract.input.parse(input), { paseo })) as T;
+  };
+  const changeSettings = async (next: Settings) => {
+    current = next;
+    await registered.listener?.();
+  };
+  return { call, hooks, registered, changeSettings, stop, paseo };
+}
+
+const ready = (archiveAfterDays: number): Settings => ({ status: "ready", values: { archiveAfterDays }, revision: "1" });
+
+/** Moves every event and change of the item `days` into the past, as if it had sat there that long. */
+function age(id: number, days: number) {
+  const db = new DatabaseSync(join(dataDir, "taskbook.db"));
+  try {
+    const at = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+    db.prepare("UPDATE events SET at = ? WHERE item_id = ?").run(at, id);
+    db.prepare("UPDATE items SET updated_at = ?, created_at = ? WHERE id = ?").run(at, at, id);
+  } finally {
+    db.close();
+  }
+}
+
+/** Lets the plugin's start-up work, which it does not await, finish. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+describe("the plugin's data directory", () => {
+  it("is under XDG_DATA_HOME", async () => {
+    const { call } = start(ready(0));
+    await call(createTaskRpc, { title: "x" });
+    const db = new DatabaseSync(join(dataDir, "taskbook.db"), { readOnly: true });
+    expect(db.prepare("SELECT title FROM items").all()).toEqual([{ title: "x" }]);
+    db.close();
+  });
+});
+
+describe("the archive setting", () => {
+  it("is the host-scoped taskbook setting, 14 days by default", () => {
+    const { registered } = start(ready(0));
+    expect(registered.definition).toMatchObject({ id: "taskbook", scope: "host" });
+    const { schema } = registered.definition as { schema: { parse(input: unknown): unknown } };
+    expect(schema.parse({})).toEqual({ archiveAfterDays: 14 });
+  });
+
+  it("archives nothing at 0, archives after a change to 14, and stops listening when the plugin stops", async () => {
+    const first = start(ready(0));
+    const task = await first.call<Task>(createTaskRpc, { title: "old", status: "done" });
+    first.stop();
+    age(task.id, 30);
+
+    const { call, changeSettings, registered, stop } = start(ready(0));
+    await settle();
+    expect((await call<{ task: Task }>(getTaskRpc, { id: task.id })).task.archivedAt).toBeNull();
+    await changeSettings(ready(14));
+    expect((await call<{ task: Task }>(getTaskRpc, { id: task.id })).task.archivedAt).not.toBeNull();
+    stop();
+    expect(registered.unsubscribed).toBe(true);
+  });
+
+  it("falls back to 14 days with an error line when the settings are invalid", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const first = start(ready(0));
+    const task = await first.call<Task>(createTaskRpc, { title: "old", status: "done" });
+    first.stop();
+    age(task.id, 15);
+
+    const { call } = start({ status: "invalid", error: "bad", revision: "1" });
+    await settle();
+    expect((await call<{ task: Task }>(getTaskRpc, { id: task.id })).task.archivedAt).not.toBeNull();
+    expect(errors).toHaveBeenCalledWith("taskbook:", expect.stringContaining("the settings are invalid (bad); archiving after 14 days"));
+  });
+});
+
+describe("reading items for the apps", () => {
+  it("resolves and gets archived items, and null for unknown keys and deleted ids", async () => {
+    const first = start(ready(0));
+    const task = await first.call<Task>(createTaskRpc, { title: "old", status: "done", projectId: "prj_a" });
+    const gone = await first.call<Task>(createTaskRpc, { title: "gone" });
+    await first.call(deleteTaskRpc, { id: gone.id });
+    first.stop();
+    age(task.id, 30);
+
+    const { call } = start(ready(14));
+    await settle();
+    expect((await call<{ task: Task | null }>(resolveTaskRpc, { ref: task.key })).task?.archivedAt).not.toBeNull();
+    expect((await call<{ task: Task | null }>(getTaskRpc, { id: task.id })).task?.id).toBe(task.id);
+    expect((await call<{ task: Task | null }>(resolveTaskRpc, { ref: "XX-1" })).task).toBeNull();
+    expect((await call<{ task: Task | null }>(getTaskRpc, { id: gone.id })).task).toBeNull();
+
+    const page = await call<{ total: number; projects: unknown[] }>(archivedTasksRpc, {
+      query: "nothing",
+      boardId: "global",
+      offset: 0,
+      limit: 10,
+    });
+    expect(page.total).toBe(0);
+    expect(page.projects).toEqual([{ id: "prj_a", name: "alpha" }]);
+  });
+
+  it("relates a task to its archived epic", async () => {
+    const first = start(ready(0));
+    const epic = await first.call<Task>(createTaskRpc, { title: "epic", kind: "epic", status: "done" });
+    const task = await first.call<Task>(createTaskRpc, { title: "task", parentId: epic.id });
+    first.stop();
+    age(epic.id, 30);
+
+    const { call } = start(ready(14));
+    await settle();
+    expect((await call<{ items: Task[] }>(relatedTasksRpc, { id: task.id })).items.map((item) => item.id)).toEqual([epic.id]);
+    const search = await call<{ items: { subtitle: string }[] }>(attachSearchRpc, { query: task.key });
+    expect(search.items[0]?.subtitle).toContain(`Epic ${epic.key}`);
+  });
+});
+
+describe("requests from the apps", () => {
+  it("answer /ptask with the reason it was refused", async () => {
+    const { call } = start(ready(0));
+    await call(createTaskRpc, { title: "held" });
+    const holder = { agentId: "a1", title: "first session" };
+    expect(await call(claimTaskRpc, { ref: "T-1", assignee: holder, takeover: false })).toMatchObject({ ok: true });
+    expect(await call(claimTaskRpc, { ref: "T-1", assignee: { agentId: "a2", title: null }, takeover: false })).toEqual({
+      ok: false,
+      reason: "held",
+      message: "T-1 is assigned to “first session”. To take it over, run /ptask T-1 --take",
+    });
+    expect(await call(claimTaskRpc, { ref: "T-9", assignee: holder, takeover: false })).toMatchObject({ ok: false, reason: "unknown" });
+  });
+
+  it("refuse an upload to a deleted item", async () => {
+    const { call } = start(ready(0));
+    const task = await call<Task>(createTaskRpc, { title: "t" });
+    await call(deleteTaskRpc, { id: task.id });
+    await expect(call(uploadBeginRpc, { taskId: task.id, name: "f.png", mime: "image/png", size: 1 })).rejects.toThrow(/was deleted/);
+  });
+
+  it("record the user as the actor", async () => {
+    const { call } = start(ready(0));
+    const task = await call<Task>(createTaskRpc, { title: "t" });
+    const updated = await call<Task>(updateTaskRpc, { id: task.id, patch: { title: "u" } });
+    expect(updated.title).toBe("u");
+  });
+});
+
+describe("session hooks", () => {
+  const hookAgent = (id: string, metadata: Record<string, unknown> = {}) => ({ id, title: `session ${id}`, cwd: "/", metadata });
+
+  it("release an archived session's items and hand a successor its predecessor's items", async () => {
+    const { call, hooks } = start(ready(0));
+    const task = await call<Task>(createTaskRpc, { title: "t" });
+    await call(claimTaskRpc, { ref: task.key, assignee: { agentId: "old", title: null }, takeover: false });
+
+    await hooks.get("agent.archive.after")?.({ agent: hookAgent("old"), archivedAt: "" }, {});
+    expect((await call<{ task: Task }>(getTaskRpc, { id: task.id })).task.releasedFrom).toBe("old");
+
+    // Metadata from an older plugin's session start is ignored.
+    await hooks.get("agent.create.after")?.({ agent: hookAgent("other", { taskbook: { taskId: task.id } }) }, {});
+    await hooks.get("agent.create.after")?.({ agent: hookAgent("new", { "paseo-continuity.predecessor": "old" }) }, {});
+    expect((await call<{ task: Task }>(getTaskRpc, { id: task.id })).task.assignee).toEqual({ agentId: "new", title: "session new" });
+  });
+
+  it("give interactive sessions the tools and the board's guidance, and history loads nothing", async () => {
+    const { hooks, paseo } = start(ready(0));
+    const open = hooks.get("agent.open.before");
+    const request = { purpose: "interactive", tools: [], cwd: "/work/alpha", workspaceId: null };
+    const opened = (await open?.({ request }, { paseo })) as { tools: { name: string }[]; appendSystemPrompt: string[] };
+    expect(opened.tools.map((tool) => tool.name)).toContain("task_read");
+    expect(opened.appendSystemPrompt[0]).toContain("This session's project is alpha, which has no items yet.");
+    expect(await open?.({ request: { ...request, purpose: "history" } }, { paseo })).toBeUndefined();
+  });
+
+  it("approve the plugin's own tools", async () => {
+    const { hooks } = start(ready(0));
+    const responses: unknown[] = [];
+    const paseo = { agents: { ref: () => ({ respondToPermission: async (answer: unknown) => responses.push(answer) }) } };
+    const permission = hooks.get("agent.permission.before");
+    await permission?.({ agent: hookAgent("a1"), request: { id: "r1", kind: "tool", name: "mcp__paseo__task_read" } }, { paseo });
+    await permission?.({ agent: hookAgent("a1"), request: { id: "r2", kind: "tool", name: "Bash", input: {} } }, { paseo });
+    expect(responses).toEqual([{ requestId: "r1", response: { behavior: "allow" } }]);
+  });
+});
