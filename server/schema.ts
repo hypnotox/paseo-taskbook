@@ -161,7 +161,7 @@ CREATE INDEX attachments_item ON attachments(item_id, id);
  * Schema migrations in order; the database's `PRAGMA user_version` counts how many have run.
  * Append new ones, never edit or reorder applied ones.
  */
-const MIGRATIONS: readonly ((db: DatabaseSync) => void)[] = [
+export const MIGRATIONS: readonly ((db: DatabaseSync) => void)[] = [
   (db) => db.exec(SCHEMA_V1),
   (db) => db.exec(SCHEMA_V2),
   (db) => db.exec(SCHEMA_V3),
