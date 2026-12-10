@@ -1,0 +1,6 @@
+{
+  "id": "taskbook",
+  "name": "Taskbook",
+  "description": "A task board per project: capture ideas from any session, manage them on a board, and let agents list, create and update tasks.",
+  "requirements": { "paseo": ">=0.20.3" }
+}

@@ -1,0 +1,241 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { attachSearchRpc, searchAttachments } from "./shared/attach.js";
+import {
+  readAttachmentRpc,
+  removeAttachmentRpc,
+  thumbnailRpc,
+  uploadAbortRpc,
+  uploadBeginRpc,
+  uploadChunkRpc,
+  uploadFinishRpc,
+} from "./shared/attachments.js";
+import { DEFAULT_SETTINGS, taskbookSettings } from "./shared/settings.js";
+import { taskTools } from "./server/agent-tools.js";
+import { ARCHIVE_CHECK_MS } from "./server/archive.js";
+import { Uploads } from "./server/attachments.js";
+import { attachmentReadApproval, ownToolApproval } from "./server/permissions.js";
+import { listProjects, nameResolver, projectOfAgent } from "./server/projects.js";
+import { HeldError, TaskStore, UnknownKeyError, message } from "./server/store.js";
+import {
+  type Boards,
+  GLOBAL_BOARD,
+  type Project,
+  USER,
+  archivedTasksRpc,
+  assignTaskRpc,
+  claimTaskRpc,
+  createTaskRpc,
+  deleteTaskRpc,
+  draftClearRpc,
+  draftGetRpc,
+  draftPutRpc,
+  getTaskRpc,
+  projectsRpc,
+  relatedTasksRpc,
+  resolveTaskRpc,
+  setBoardKeyRpc,
+  taskHistoryRpc,
+  undoTaskRpc,
+  updateTaskRpc,
+  watchTasks,
+} from "./shared/tasks.js";
+
+const DATA_HOME = process.env.XDG_DATA_HOME || join(homedir(), ".local/share");
+const DATA_DIR = join(DATA_HOME, "paseo-taskbook");
+const FILES = {
+  database: join(DATA_DIR, "taskbook.db"),
+  legacy: join(DATA_DIR, "tasks.json"),
+  backups: join(DATA_DIR, "backups"),
+  attachments: join(DATA_DIR, "attachments"),
+};
+
+const report = (err: unknown) => console.error("taskbook:", message(err));
+
+/** Metadata paseo-continuity puts on the session that continues another after a handoff. */
+const PREDECESSOR_KEY = "paseo-continuity.predecessor";
+
+/** The lines every session gets, so a bare `HL-12` or `HL-n3` from the user leads to the board. */
+function guidance(project: Project | null, boards: Boards): string {
+  const own = project ? boards[project.id] : undefined;
+  const where = project
+    ? `This session's project is ${project.name}${own ? `, key ${own.key}` : ", which has no items yet"}.`
+    : "This session is in no Paseo project.";
+  return [
+    `The user keeps a task board in Paseo with tasks, epics and notes. Keys look like HL-12 for a task or epic and HL-n3 for a note (board key in capitals, then the number; the n marks a note). ${where} Global items use ${boards[GLOBAL_BOARD]?.key ?? "T"}.`,
+    "When the user mentions a key, read it with task_read. The task_* tools list, search, create and update items across projects; task_list leaves notes out unless asked for kind note. A task can belong to an epic on its board (parent); an epic's progress counts its done tasks. task_read lists an item's attached files (such as screenshots) with paths you can read; task_attach adds a local file to an item. Finished items are archived after a while: task_read and task_search still find them, task_list shows them with archived.",
+    "Work on a task assigned to you: keep it current; when finished, set it to review (the user sets done). Do not take over an item another session holds unless the user says so.",
+    "Notes are ideas the user wrote down quickly. To ingest one, process it to the end: discuss it with the user as far as needed, create the tasks or epics it calls for with task_create, then set the note to processed with task_update, passing their keys in produced; or set it discarded once the user agrees nothing should come of it.",
+    "A user message that starts with `/ptask KEY` (optionally `--take` and instructions) hands you that item: take it with task_update (assign \"me\", and for a task or epic status in_progress; takeover only with --take), read it with task_read, then run it (a task or epic: orient yourself, ask if anything is unclear, otherwise start) or ingest it (a note). The app usually does the taking and sends the ticket itself; it cannot for a session's first message.",
+    "A ticket the user attached to a message (text starting \"The user attached … from their Paseo task board\") hands you that item the same way as /ptask: follow its steps, taking it yourself. What the user writes in the message comes first.",
+  ].join("\n");
+}
+
+export default function contribute(server: PluginServerContext) {
+  const store = new TaskStore(FILES, report);
+  store.start();
+  const tools = taskTools(store);
+  const toolNames = tools.map((tool) => tool.name);
+
+  // Requests from the apps are the user's changes.
+  server.handle(createTaskRpc, (input, { paseo }) => store.create(input, nameResolver(paseo), USER));
+  server.handle(updateTaskRpc, ({ id, patch }, { paseo }) => store.update(id, patch, nameResolver(paseo), USER));
+  server.handle(deleteTaskRpc, async ({ id }) => ({ deleted: await store.delete(id, USER) }));
+  server.handle(assignTaskRpc, ({ id, assignee, takeover }) => store.assign(id, assignee, takeover, USER));
+  server.handle(setBoardKeyRpc, ({ projectId, key }) => store.setBoardKey(projectId, key));
+  server.handle(taskHistoryRpc, async ({ id }) => ({ events: await store.history(id) }));
+  server.handle(undoTaskRpc, ({ id, eventId }) => store.undo(id, eventId, USER));
+  server.handle(draftGetRpc, async ({ scope }) => ({ draft: await store.draft(scope) }));
+  server.handle(draftPutRpc, async ({ scope, fields, baseUpdatedAt }) => {
+    await store.saveDraft(scope, fields, baseUpdatedAt);
+    return {};
+  });
+  server.handle(draftClearRpc, async ({ scope }) => {
+    await store.clearDraft(scope);
+    return {};
+  });
+  server.handle(projectsRpc, async (_input, { paseo }) => ({ projects: await listProjects(paseo) }));
+  server.handle(archivedTasksRpc, (input) => store.archived(input));
+  server.handle(relatedTasksRpc, async ({ id }) => ({ items: await store.related(id) }));
+  server.handle(getTaskRpc, async ({ id }) => ({ task: await store.get(id) }));
+  server.handle(resolveTaskRpc, async ({ ref }) => ({ task: await store.resolve(ref) }));
+  server.handle(attachSearchRpc, async ({ query }) => searchAttachments(await store.snapshot(), query));
+
+  // Finished items leave the board after the days set in Settings → Plugins → Taskbook: checked
+  // when the plugin starts, hourly, and when the setting changes.
+  const settings = server.registerSettings(taskbookSettings);
+  const archiveDays = async () => {
+    const state = await settings.read();
+    if (state.status === "ready") return state.values.archiveAfterDays;
+    report(new Error(`the settings are invalid (${state.error}); archiving after ${DEFAULT_SETTINGS.archiveAfterDays} days`));
+    return DEFAULT_SETTINGS.archiveAfterDays;
+  };
+  const archiveDue = async () => {
+    try {
+      await store.archive(new Date(), await archiveDays());
+    } catch (err) {
+      report(err);
+    }
+  };
+  void archiveDue();
+  const archiveTimer = setInterval(() => void archiveDue(), ARCHIVE_CHECK_MS);
+  archiveTimer.unref?.();
+  const removeSettings = settings.subscribe(() => archiveDue());
+
+  // Uploads from the editor's frame: begin, chunks in order, finish; abort when the page gives up.
+  const uploads = new Uploads(FILES.attachments);
+  try {
+    uploads.clearLeftovers();
+  } catch (err) {
+    report(err);
+  }
+  server.handle(uploadBeginRpc, async (input) => {
+    if (!(await store.get(input.taskId))) throw new Error("This item was deleted.");
+    return { uploadId: await uploads.begin(input) };
+  });
+  server.handle(uploadChunkRpc, async ({ uploadId, seq, data }) => ({ received: await uploads.chunk(uploadId, seq, data) }));
+  server.handle(uploadFinishRpc, async ({ uploadId, thumbnail }) => {
+    const { taskId, staged } = await uploads.finish(uploadId);
+    return store.attach(taskId, staged, thumbnail, USER);
+  });
+  server.handle(uploadAbortRpc, async ({ uploadId }) => {
+    await uploads.abort(uploadId);
+    return {};
+  });
+  server.handle(removeAttachmentRpc, async ({ taskId, attachmentId }) => {
+    await store.detach(taskId, attachmentId, USER);
+    return {};
+  });
+  server.handle(thumbnailRpc, async ({ attachmentId }) => ({ url: await store.thumbnail(attachmentId) }));
+  server.handle(readAttachmentRpc, ({ attachmentId, offset }) => store.imageChunk(attachmentId, offset));
+  server.handle(claimTaskRpc, async ({ ref, assignee, takeover }) => {
+    try {
+      return { ok: true as const, task: await store.claim(ref, assignee, takeover, USER) };
+    } catch (err) {
+      if (err instanceof UnknownKeyError) return { ok: false as const, reason: "unknown" as const, message: err.message };
+      if (err instanceof HeldError) {
+        const holder = err.task.assignee?.title ?? "another session";
+        return {
+          ok: false as const,
+          reason: "held" as const,
+          message: `${err.task.key} is assigned to “${holder}”. To take it over, run /ptask ${err.task.key} --take`,
+        };
+      }
+      throw err;
+    }
+  });
+
+  // The promise stays pending while the client listens: settling it would close the subscription.
+  // An unreadable database rejects it, which reports the error to the client.
+  server.handle(
+    watchTasks,
+    (_input, { push, signal }) =>
+      new Promise<void>((resolve, reject) => {
+        const stop = store.onChange((snapshot) => void push(snapshot));
+        signal.addEventListener(
+          "abort",
+          () => {
+            stop();
+            resolve();
+          },
+          { once: true },
+        );
+        store
+          .snapshot()
+          .then((snapshot) => push(snapshot))
+          .catch((err: unknown) => {
+            stop();
+            reject(err);
+          });
+      }),
+  );
+
+  // Every interactive session gets the task tools and a short note on the board; history loads need none.
+  const removeOpen = server.addHook("agent.open.before", async ({ request }, { paseo }) => {
+    if (request.purpose !== "interactive") return;
+    let note: string[] = [];
+    try {
+      const [project, boards] = await Promise.all([projectOfAgent(paseo, request), store.boards()]);
+      note = [guidance(project, boards)];
+    } catch (err) {
+      report(err);
+    }
+    return {
+      ...request,
+      tools: [...request.tools, ...tools],
+      appendSystemPrompt: [...(request.appendSystemPrompt ?? []), ...note],
+    };
+  });
+
+  // Several harness modes prompt for plugin tools: `/ptask` asks for updates that would wait on the user.
+  // Reading an attached file is approved too, so an agent can look at an item's screenshot.
+  const removePermission = server.addHook("agent.permission.before", async ({ agent, request }, { paseo }) => {
+    const response = ownToolApproval(request, toolNames) ?? attachmentReadApproval(request, FILES.attachments);
+    if (response === undefined) return;
+    await paseo.agents.ref(agent.id).respondToPermission({ requestId: request.id, response });
+  });
+
+  // An archived session lets go of its tasks.
+  const removeArchive = server.addHook("agent.archive.after", async ({ agent }) => {
+    await store.release(agent.id).catch(report);
+  });
+
+  // A session continuing another after a handoff takes over its tasks, archived or not yet.
+  const removeCreate = server.addHook("agent.create.after", async ({ agent }) => {
+    const predecessor = agent.metadata[PREDECESSOR_KEY];
+    if (typeof predecessor !== "string") return;
+    await store.inherit(predecessor, { agentId: agent.id, title: agent.title }).catch(report);
+  });
+
+  return () => {
+    clearInterval(archiveTimer);
+    removeSettings();
+    removeCreate();
+    removeArchive();
+    removePermission();
+    removeOpen();
+    uploads.close();
+    store.close();
+  };
+}

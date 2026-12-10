@@ -1,0 +1,621 @@
+import { Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { useEffect, useMemo, useState } from "react";
+import { Pressable, Text, View } from "react-native";
+import {
+  type Actor,
+  type Assignee,
+  type Draft,
+  type ItemStatus,
+  type Kind,
+  type Project,
+  type Task,
+  type TaskEvent,
+  actorLabel,
+  describeEvent,
+  isUnfinished,
+  keyLookup,
+  parseKey,
+  resolveKey,
+  sourcesOf,
+  statusesOf,
+} from "../shared/tasks";
+import { AttachmentsSection } from "./attachments";
+import { type DraftSink, DraftWriter, type NewTask, draftScopeOf, formOf, isTask, restoreFrom } from "./drafts";
+import {
+  assignTask,
+  clearDraft,
+  createTask,
+  deleteTask,
+  loadDraft,
+  putDraft,
+  relatedTasks,
+  resolveTask,
+  taskHistory,
+  undoTask,
+  updateTask,
+  useBoard,
+} from "./store";
+import { useAssigneeTitle } from "./task-row";
+import { Button, Chip, Label, StatusChip, type Theme, inputStyle } from "./ui";
+
+interface EditorProps {
+  theme: Theme;
+  projects: readonly Project[];
+  /** An existing item to edit, or the start of a new one. */
+  target: Task | NewTask;
+  onDone(task: Task | null): void;
+  onCancel?(): void;
+  /** Shown for an existing item; puts a reference to it into the agent's prompt. */
+  onInsert?(task: Task): void;
+  /** Shown above the title field; "Title" when absent, for dialogs whose title names the item. */
+  heading?: string;
+  /** The session the editor was opened from; offers to assign the item to it. */
+  session?: Assignee;
+}
+
+/** The description box grows from about 4 to about 15 lines. */
+const DESCRIPTION_MIN = 90;
+const DESCRIPTION_MAX = 330;
+const LINE_HEIGHT = 20;
+/** Average width of a 14 px character, for estimating where lines wrap. */
+const CHAR_WIDTH = 7.4;
+
+/**
+ * The description box's height, from the text and the box's width. Computed rather than measured:
+ * sizing the box from its own reported content size loops on the web ("Maximum update depth").
+ */
+function descriptionHeight(text: string, width: number): number {
+  const perLine = Math.max(20, Math.floor((width - 22) / CHAR_WIDTH));
+  const lines = text.split("\n").reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / perLine)), 0);
+  return Math.min(DESCRIPTION_MAX, Math.max(DESCRIPTION_MIN, lines * LINE_HEIGHT + 22));
+}
+
+/**
+ * The fields of one task; saving creates or updates it. Remount with a new `key` per task.
+ * Unsaved text is kept as a draft on the daemon; the form opens once the draft is read.
+ */
+export function TaskEditor(props: EditorProps) {
+  const scope = draftScopeOf(props.target);
+  const scopeId = JSON.stringify(scope);
+  const [loaded, setLoaded] = useState<{ scopeId: string; draft: Draft | null } | null>(null);
+  // Keyed by the scope's id: the scope itself is a new object every render.
+  useEffect(() => {
+    let live = true;
+    void loadDraft(scope).then((draft) => {
+      if (live) setLoaded({ scopeId, draft });
+    });
+    return () => {
+      live = false;
+    };
+  }, [scopeId]);
+  if (loaded?.scopeId !== scopeId) return null;
+  return <TaskForm key={scopeId} {...props} draft={loaded.draft} />;
+}
+
+/**
+ * The board's items plus the archived ones related to `item` (its epic, tasks, links, and those its
+ * history names), which the pushed board leaves out. Reloaded whenever the item changes.
+ */
+export function useItemsAround(item: Task | null): readonly Task[] {
+  const { tasks } = useBoard();
+  const [related, setRelated] = useState<readonly Task[]>([]);
+  const version = item ? JSON.stringify(item) : "";
+  useEffect(() => {
+    if (!item) return;
+    let live = true;
+    relatedTasks(item.id)
+      .then((list) => {
+        if (live) setRelated(list);
+      })
+      .catch((err: unknown) => console.warn(`[taskbook] reading related items failed: ${err instanceof Error ? err.message : String(err)}`));
+    return () => {
+      live = false;
+    };
+  }, [item?.id, version]);
+  return useMemo(() => {
+    const onBoard = new Set(tasks.map((task) => task.id));
+    return [...tasks, ...related.filter((task) => !onBoard.has(task.id))];
+  }, [tasks, related]);
+}
+
+const schedule = (run: () => void, ms: number) => {
+  const timer = setTimeout(run, ms);
+  return () => clearTimeout(timer);
+};
+
+function TaskForm({ theme, projects, target, onDone, onCancel, onInsert, heading, session, draft }: EditorProps & { draft: Draft | null }) {
+  const existing = isTask(target) ? target : null;
+  const toast = useToast();
+  const items = useItemsAround(existing);
+  // Read once: the form starts from the stored item, or from a draft that differs from it.
+  const [restored] = useState(() => restoreFrom(draft, target));
+  const [initial] = useState(() => restored?.fields ?? formOf(target));
+  const [kind, setKind] = useState<Kind>(initial.kind);
+  const [title, setTitle] = useState(initial.title);
+  const [description, setDescription] = useState(initial.description);
+  const [status, setStatus] = useState<ItemStatus>(initial.status);
+  const [projectId, setProjectId] = useState<string | null>(initial.projectId);
+  const [parentId, setParentId] = useState<number | null>(initial.parentId);
+  const [saving, setSaving] = useState(false);
+  const [descriptionWidth, setDescriptionWidth] = useState(400);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [notice, setNotice] = useState(restored ? { taskChanged: restored.taskChanged } : null);
+  const [writer] = useState(() => {
+    const scope = draftScopeOf(target);
+    const sink: DraftSink = {
+      put: (fields, baseUpdatedAt) => putDraft(scope, fields, baseUpdatedAt),
+      clear: () => clearDraft(scope),
+    };
+    const baseUpdatedAt = restored ? restored.baseUpdatedAt : (existing?.updatedAt ?? null);
+    return new DraftWriter(sink, schedule, { base: formOf(target), baseUpdatedAt, current: initial });
+  });
+
+  useEffect(() => {
+    // A draft equal to the stored item is left over: drop it.
+    if (draft && !restored) writer.discard();
+    // Closing the editor keeps the draft, including the last keystrokes.
+    return () => writer.flush();
+  }, [writer, draft, restored]);
+  useEffect(() => {
+    writer.edit({ kind, title, description, status, projectId, parentId });
+  }, [writer, kind, title, description, status, projectId, parentId]);
+
+  /**
+   * Shows `stored` as it is now, dropping unsaved edits and the draft: on Discard, and after an
+   * undo, so Save does not reapply them.
+   */
+  const showStored = (stored: Task | NewTask) => {
+    const fields = formOf(stored);
+    setKind(fields.kind);
+    setTitle(fields.title);
+    setDescription(fields.description);
+    setStatus(fields.status);
+    setProjectId(fields.projectId);
+    setParentId(fields.parentId);
+    setNotice(null);
+    writer.rebase(fields, isTask(stored) ? stored.updatedAt : null);
+  };
+
+  // Only a task has an epic, and only one on its own board.
+  const changeKind = (next: Kind) => {
+    setKind(next);
+    if (next !== "task") setParentId(null);
+  };
+  const changeProject = (next: string | null) => {
+    setProjectId(next);
+    const epic = items.find((item) => item.id === parentId);
+    if (epic && epic.projectId !== next) setParentId(null);
+  };
+
+  const save = () => {
+    if (!title.trim() || saving) return;
+    setSaving(true);
+    const fields = { kind, title, description, status, projectId, parentId: kind === "task" ? parentId : null };
+    (existing ? updateTask(existing.id, fields) : createTask(fields))
+      .then((task) => {
+        writer.finish();
+        toast.show(existing ? `Saved ${task.key}` : `Added ${task.key}`, { variant: "success" });
+        onDone(task);
+      })
+      .catch((err: unknown) => toast.error(`Saving failed: ${err instanceof Error ? err.message : String(err)}`))
+      .finally(() => setSaving(false));
+  };
+
+  const remove = () => {
+    if (!existing) return;
+    if (!confirmDelete) return setConfirmDelete(true);
+    deleteTask(existing.id)
+      .then(() => {
+        writer.finish();
+        toast.show(`Deleted ${existing.key}`);
+        onDone(null);
+      })
+      .catch((err: unknown) => toast.error(`Deleting failed: ${err instanceof Error ? err.message : String(err)}`));
+  };
+
+  const sources = existing ? sourcesOf(existing, items) : [];
+  return (
+    <View style={{ gap: 14 }}>
+      {notice ? (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+          <Text style={{ fontSize: 12, color: theme.colors.foregroundMuted, flexShrink: 1 }}>
+            {notice.taskChanged
+              ? "Restored unsaved draft. The item changed since; saving replaces those changes."
+              : "Restored unsaved draft"}
+          </Text>
+          <Button theme={theme} icon="RotateCcw" label="Discard" onPress={() => showStored(target)} />
+        </View>
+      ) : null}
+      {existing?.archivedAt ? (
+        <Text style={{ fontSize: 12, color: theme.colors.foregroundMuted }}>
+          {`Archived ${when(existing.archivedAt)}. A status that is not final brings it back to the board.`}
+        </Text>
+      ) : null}
+      {kind === "note" ? null : (
+        <View style={{ flexDirection: "row", gap: 6 }}>
+          <Chip theme={theme} icon="SquareCheckBig" label="Task" selected={kind === "task"} onPress={() => changeKind("task")} />
+          <Chip theme={theme} icon="Layers" label="Epic" selected={kind === "epic"} onPress={() => changeKind("epic")} />
+        </View>
+      )}
+      <View>
+        <Label theme={theme}>{heading ?? "Title"}</Label>
+        <TextInput
+          autoFocus={!existing}
+          value={title}
+          onChangeText={setTitle}
+          placeholder={kind === "note" ? "What's on your mind" : "Title"}
+          placeholderTextColor={theme.colors.foregroundMuted}
+          onSubmitEditing={save}
+          returnKeyType="done"
+          style={inputStyle(theme)}
+        />
+      </View>
+      <View>
+        <Label theme={theme}>Description</Label>
+        <TextInput
+          value={description}
+          onChangeText={setDescription}
+          placeholder="Details, context, ideas (Markdown)"
+          placeholderTextColor={theme.colors.foregroundMuted}
+          multiline
+          // Grows with the text, then scrolls inside. The width does not depend on the height.
+          onLayout={(event) => setDescriptionWidth(event.nativeEvent.layout.width)}
+          style={[
+            inputStyle(theme, true),
+            { height: descriptionHeight(description, descriptionWidth), lineHeight: LINE_HEIGHT },
+          ]}
+        />
+      </View>
+      <AttachmentsSection theme={theme} task={existing ? (items.find((item) => item.id === existing.id) ?? existing) : null} />
+      <View>
+        <Label theme={theme}>Status</Label>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          {statusesOf(kind).map((s) => (
+            <StatusChip key={s} theme={theme} status={s} selected={status === s} onPress={() => setStatus(s)} />
+          ))}
+        </View>
+      </View>
+      <ProjectPicker theme={theme} projects={projects} value={projectId} onChange={changeProject} />
+      {kind === "task" ? <EpicPicker theme={theme} items={items} selfId={existing?.id ?? null} projectId={projectId} value={parentId} onChange={setParentId} /> : null}
+      {existing?.kind === "epic" ? <EpicProgress theme={theme} epic={existing} /> : null}
+      {existing?.kind === "note" ? <ProducedLinks theme={theme} note={existing} items={items} /> : null}
+      {sources.length > 0 ? (
+        <Text style={{ fontSize: 12, color: theme.colors.foregroundMuted }}>
+          {`From note ${sources.map((note) => note.key).join(", ")}`}
+        </Text>
+      ) : null}
+      {existing ? <AssigneeLine theme={theme} task={existing} session={session} /> : null}
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+        <Button
+          theme={theme}
+          kind="primary"
+          icon="Check"
+          label={existing ? "Save" : `Add ${kind}`}
+          disabled={!title.trim() || saving}
+          onPress={save}
+        />
+        {onCancel ? <Button theme={theme} label="Cancel" onPress={onCancel} /> : null}
+        <View style={{ flex: 1 }} />
+        {existing && onInsert ? (
+          <Button theme={theme} icon="TextCursorInput" label="Insert in prompt" onPress={() => onInsert(existing)} />
+        ) : null}
+        {existing ? (
+          <Button
+            theme={theme}
+            kind={confirmDelete ? "danger" : "plain"}
+            icon="Trash2"
+            label={confirmDelete ? "Really delete?" : "Delete"}
+            onPress={remove}
+          />
+        ) : null}
+      </View>
+      {existing ? <History theme={theme} task={existing} items={items} session={session} onUndone={showStored} /> : null}
+    </View>
+  );
+}
+
+/** A chip label cut to fit a phone's width. */
+const short = (text: string, max = 32) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+
+/** A task's epic: none, or one of the unfinished epics on the task's board (plus the current one). */
+function EpicPicker(props: {
+  theme: Theme;
+  items: readonly Task[];
+  /** The item being edited, which cannot be its own epic (an epic turning into a task). */
+  selfId: number | null;
+  projectId: string | null;
+  value: number | null;
+  onChange(parentId: number | null): void;
+}) {
+  const { theme, items, selfId, projectId, value, onChange } = props;
+  const epics = items
+    .filter((item) => item.kind === "epic" && item.id !== selfId && item.projectId === projectId && (isUnfinished(item) || item.id === value))
+    .sort((a, b) => a.number - b.number);
+  return (
+    <View>
+      <Label theme={theme}>Epic</Label>
+      {epics.length === 0 && value === null ? (
+        <Text style={{ fontSize: 12, color: theme.colors.foregroundMuted }}>No open epics on this board</Text>
+      ) : (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          <Chip theme={theme} label="None" selected={value === null} onPress={() => onChange(null)} />
+          {epics.map((epic) => (
+            <Chip
+              key={epic.id}
+              theme={theme}
+              icon="Layers"
+              label={short(`${epic.key} ${epic.title}`)}
+              selected={value === epic.id}
+              onPress={() => onChange(epic.id)}
+            />
+          ))}
+        </View>
+      )}
+    </View>
+  );
+}
+
+/** An epic's done tasks out of its tasks that are not cancelled, archived ones included. */
+export function EpicProgress({ theme, epic }: { theme: Theme; epic: Task }) {
+  const { done, total } = epic.progress ?? { done: 0, total: 0 };
+  return (
+    <View>
+      <Label theme={theme}>Progress</Label>
+      <Text style={{ fontSize: 13, color: theme.colors.foreground }}>
+        {total === 0 ? "No tasks yet" : `${done} of ${total} task${total === 1 ? "" : "s"} done`}
+      </Text>
+    </View>
+  );
+}
+
+/** The tasks and epics a note produced, with Unlink, and a key field to link another. Saves at once. */
+function ProducedLinks({ theme, note, items }: { theme: Theme; note: Task; items: readonly Task[] }) {
+  const { colors } = theme;
+  const toast = useToast();
+  const { boards } = useBoard();
+  const [text, setText] = useState("");
+  const [linking, setLinking] = useState(false);
+  const linked = note.produced.flatMap((id) => items.filter((item) => item.id === id));
+  const failed = (err: unknown) => toast.error(err instanceof Error ? err.message : String(err));
+  const save = (produced: number[], done: string) =>
+    updateTask(note.id, { produced })
+      .then(() => toast.show(done, { variant: "success" }))
+      .catch(failed);
+  // An archived item is not on this client's board unless it is already related: the daemon knows it.
+  const find = async (ref: string) => resolveKey(items, boards, ref) ?? (await resolveTask(ref));
+  const add = async () => {
+    const ref = text.trim();
+    if (!parseKey(ref)) {
+      toast.error(`"${ref}" is not a key such as HL-12.`);
+      return;
+    }
+    setLinking(true);
+    try {
+      const target = await find(ref);
+      if (!target) {
+        toast.error(`No item ${ref}.`);
+        return;
+      }
+      if (target.kind === "note") {
+        toast.error(`${target.key} is a note; a note links to the tasks and epics it produced.`);
+        return;
+      }
+      setText("");
+      await save([...note.produced, target.id], `Linked ${target.key}`);
+    } catch (err) {
+      failed(err);
+    } finally {
+      setLinking(false);
+    }
+  };
+  return (
+    <View>
+      <Label theme={theme}>Produced</Label>
+      <View style={{ gap: 6 }}>
+        {linked.length === 0 ? (
+          <Text style={{ fontSize: 12, color: colors.foregroundMuted }}>Nothing linked yet</Text>
+        ) : null}
+        {linked.map((item) => (
+          <View key={item.id} style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+            <Text style={{ fontSize: 13, color: colors.foreground, flexShrink: 1 }} numberOfLines={1}>
+              {`${item.key} · ${item.title}`}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Unlink ${item.key}`}
+              onPress={() => void save(note.produced.filter((id) => id !== item.id), `Unlinked ${item.key}`)}
+            >
+              <Icon name="X" size={14} color={colors.foregroundMuted} />
+            </Pressable>
+          </View>
+        ))}
+        <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+          <TextInput
+            value={text}
+            onChangeText={setText}
+            onSubmitEditing={() => {
+              if (!linking) void add();
+            }}
+            placeholder="Key, such as HL-12"
+            placeholderTextColor={colors.foregroundMuted}
+            autoCapitalize="characters"
+            style={[inputStyle(theme), { flex: 1, paddingVertical: 5 }]}
+          />
+          <Button theme={theme} icon="Link" label="Link" disabled={!text.trim() || linking} onPress={() => void add()} />
+        </View>
+      </View>
+    </View>
+  );
+}
+
+/** History lines shown before "Show all". */
+const HISTORY_SHOWN = 8;
+
+/** Local date and time, `2026-12-09 17:55`. */
+export function when(at: string): string {
+  const date = new Date(at);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function who(actor: Actor, session?: Assignee): string {
+  if (actor.kind === "user") return "You";
+  if (actor.kind === "agent" && actor.agentId === session?.agentId) return "This session";
+  return actorLabel(actor);
+}
+
+/** The item's changes, newest first, with Undo on the one it would revert. */
+export function History(props: {
+  theme: Theme;
+  task: Task;
+  items: readonly Task[];
+  session?: Assignee;
+  onUndone(task: Task): void;
+  /** Leaves out the "History" label, for a place that has its own heading. */
+  unlabelled?: boolean;
+}) {
+  const { theme, task, items, session, onUndone } = props;
+  const keyOf = keyLookup(items);
+  const { colors } = theme;
+  const toast = useToast();
+  const [events, setEvents] = useState<readonly TaskEvent[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
+  const [undoing, setUndoing] = useState(false);
+  // Reloads whenever the pushed task differs, so changes made elsewhere show up too.
+  const version = JSON.stringify(task);
+  useEffect(() => {
+    let live = true;
+    taskHistory(task.id)
+      .then((list) => {
+        if (!live) return;
+        setEvents(list);
+        setError(null);
+      })
+      .catch((err: unknown) => {
+        if (live) setError(`History failed: ${err instanceof Error ? err.message : String(err)}`);
+      });
+    return () => {
+      live = false;
+    };
+  }, [task.id, version]);
+
+  const undo = (event: TaskEvent) => {
+    setUndoing(true);
+    undoTask(task.id, event.id)
+      .then((undone) => {
+        toast.show(`Undone on ${undone.key}: ${describeEvent(event, keyOf)}`, { variant: "success" });
+        onUndone(undone);
+      })
+      .catch((err: unknown) => toast.error(`Undo failed: ${err instanceof Error ? err.message : String(err)}`))
+      .finally(() => setUndoing(false));
+  };
+
+  const shown = events && !showAll ? events.slice(0, HISTORY_SHOWN) : events;
+  return (
+    <View>
+      {props.unlabelled ? null : <Label theme={theme}>History</Label>}
+      {error ? <Text style={{ fontSize: 12, color: colors.statusDanger }}>{error}</Text> : null}
+      {!events && !error ? <Text style={{ fontSize: 12, color: colors.foregroundMuted }}>Loading…</Text> : null}
+      <View style={{ gap: 6 }}>
+        {(shown ?? []).map((event) => (
+          <View key={event.id} style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 8, rowGap: 4, alignItems: "center" }}>
+            <Text style={{ fontSize: 12, color: colors.foregroundMuted }}>{`${when(event.at)} · ${who(event.actor, session)}`}</Text>
+            <Text style={{ fontSize: 12, color: colors.foreground, flexShrink: 1 }}>{describeEvent(event, keyOf)}</Text>
+            {event.undoable ? (
+              <Button theme={theme} icon="Undo2" label="Undo" disabled={undoing} onPress={() => undo(event)} />
+            ) : null}
+          </View>
+        ))}
+      </View>
+      {events && !showAll && events.length > HISTORY_SHOWN ? (
+        <Pressable accessibilityRole="button" onPress={() => setShowAll(true)} style={{ marginTop: 6 }}>
+          <Text style={{ fontSize: 12, color: colors.accent }}>{`Show all ${events.length}`}</Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+/** Who works on the task, with assign and release buttons. Saves at once, apart from the form. */
+export function AssigneeLine({ theme, task, session }: { theme: Theme; task: Task; session?: Assignee }) {
+  const toast = useToast();
+  const title = useAssigneeTitle(task.assignee);
+  const mine = !!session && task.assignee?.agentId === session.agentId;
+  const [confirmTakeover, setConfirmTakeover] = useState(false);
+  const run = (assignee: Assignee | null, takeover = false) =>
+    assignTask(task.id, assignee, takeover)
+      .then(() => setConfirmTakeover(false))
+      .catch((err: unknown) => toast.error(err instanceof Error ? err.message : String(err)));
+  const held = !!task.assignee && !mine;
+  return (
+    <View>
+      <Label theme={theme}>Assigned to</Label>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+        <Text style={{ fontSize: 13, color: task.assignee ? theme.colors.foreground : theme.colors.foregroundMuted }}>
+          {mine ? "This session" : (title ?? "Nobody")}
+        </Text>
+        {session && !mine ? (
+          <Button
+            theme={theme}
+            icon="UserCheck"
+            label={held ? (confirmTakeover ? "Really take over?" : "Take over") : "Assign to this session"}
+            onPress={() => (held && !confirmTakeover ? setConfirmTakeover(true) : run(session, held))}
+          />
+        ) : null}
+        {task.assignee ? <Button theme={theme} icon="UserX" label="Unassign" onPress={() => run(null)} /> : null}
+      </View>
+    </View>
+  );
+}
+
+/** The task's project: the current one shown as a chip; pressing it lists every project to pick from. */
+function ProjectPicker(props: {
+  theme: Theme;
+  projects: readonly Project[];
+  value: string | null;
+  onChange(projectId: string | null): void;
+}) {
+  const { theme, projects, value, onChange } = props;
+  const [open, setOpen] = useState(false);
+  const [filter, setFilter] = useState("");
+  const current = value ? (projects.find((p) => p.id === value)?.name ?? value) : "Global (no project)";
+  const shown = useMemo(() => {
+    const lower = filter.trim().toLowerCase();
+    return lower ? projects.filter((p) => p.name.toLowerCase().includes(lower)) : projects;
+  }, [projects, filter]);
+  const pick = (projectId: string | null) => {
+    onChange(projectId);
+    setOpen(false);
+    setFilter("");
+  };
+  return (
+    <View>
+      <Label theme={theme}>Project</Label>
+      <View style={{ flexDirection: "row", gap: 6, alignItems: "center" }}>
+        <Chip theme={theme} icon={value ? "Folder" : "Globe"} label={current} selected onPress={() => setOpen(!open)} />
+        <Text style={{ fontSize: 12, color: theme.colors.foregroundMuted }}>{open ? "pick one below" : "change"}</Text>
+      </View>
+      {open ? (
+        <View style={{ gap: 8, marginTop: 8 }}>
+          {projects.length > 8 ? (
+            <TextInput
+              value={filter}
+              onChangeText={setFilter}
+              placeholder="Filter projects"
+              placeholderTextColor={theme.colors.foregroundMuted}
+              autoCapitalize="none"
+              style={inputStyle(theme)}
+            />
+          ) : null}
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            <Chip theme={theme} icon="Globe" label="Global" selected={value === null} onPress={() => pick(null)} />
+            {shown.map((p) => (
+              <Chip key={p.id} theme={theme} label={p.name} selected={value === p.id} onPress={() => pick(p.id)} />
+            ))}
+          </View>
+        </View>
+      ) : null}
+    </View>
+  );
+}
