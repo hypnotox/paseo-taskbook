@@ -5,26 +5,26 @@ import { MAX_ATTACHMENT_BYTES, sizeText } from "../shared/attachments.js";
 import {
   type Actor,
   type Assignee,
+  actorLabel,
+  childrenOf,
+  describeEvent,
   type ItemStatus,
+  itemStatusSchema,
   type Kind,
+  keyLookup,
+  matchesText,
   NOTE_STATUSES,
   OPEN_NOTE_STATUSES,
   OPEN_STATUSES,
   STATUSES,
+  sourcesOf,
+  statusesOf,
   type Task,
   type TaskEvent,
   UNFINISHED_STATUSES,
-  actorLabel,
-  childrenOf,
-  describeEvent,
-  itemStatusSchema,
-  keyLookup,
-  matchesText,
-  sourcesOf,
-  statusesOf,
 } from "../shared/tasks.js";
 import { findProject, listProjects, nameResolver, projectOfAgent } from "./projects.js";
-import { type TaskStore, UnknownKeyError, message } from "./store.js";
+import { message, type TaskStore, UnknownKeyError } from "./store.js";
 
 const STATUS_HELP =
   `Tasks and epics: ${STATUSES.join(", ")}; set review when your work on a task is finished, done and cancelled are the user's call. ` +
@@ -139,12 +139,19 @@ function attachmentLines(task: Task, store: TaskStore): string[] {
   return [
     "attachments (read them with your file tools):",
     ...task.attachments.map(
-      (attachment) => `- ${attachment.name} (${attachment.mime}, ${sizeText(attachment.size)}): ${store.attachmentPath(task.id, attachment)}`,
+      (attachment) =>
+        `- ${attachment.name} (${attachment.mime}, ${sizeText(attachment.size)}): ${store.attachmentPath(task.id, attachment)}`,
     ),
   ];
 }
 
-function full(task: Task, items: readonly Task[], self: string, recent: readonly TaskEvent[] = [], attachments: readonly string[] = []): string {
+function full(
+  task: Task,
+  items: readonly Task[],
+  self: string,
+  recent: readonly TaskEvent[] = [],
+  attachments: readonly string[] = [],
+): string {
   return [
     `${task.key}: ${task.title}`,
     `kind: ${task.kind}`,
@@ -203,10 +210,7 @@ function guarded<Input>(run: (input: Input, context: AgentToolContext) => Promis
 }
 
 const filters = {
-  status: z
-    .array(itemStatusSchema)
-    .optional()
-    .describe(`Only these statuses. ${STATUS_HELP}`),
+  status: z.array(itemStatusSchema).optional().describe(`Only these statuses. ${STATUS_HELP}`),
   limit: z.number().int().positive().max(500).default(50).describe("Most items to show; default 50."),
 };
 
@@ -218,9 +222,7 @@ function checkStatuses(status: readonly ItemStatus[], kinds: readonly Kind[]): v
 }
 
 function filtered(tasks: readonly Task[], scope: Scope, kinds: readonly Kind[], status: readonly ItemStatus[] | null) {
-  return tasks.filter(
-    (task) => inScope(task, scope) && kinds.includes(task.kind) && (status === null || status.includes(task.status)),
-  );
+  return tasks.filter((task) => inScope(task, scope) && kinds.includes(task.kind) && (status === null || status.includes(task.status)));
 }
 
 /** The default statuses of a listing: open work (unfinished when `mine`), and open notes. */
@@ -237,13 +239,18 @@ export function taskTools(store: TaskStore) {
       description:
         'List items on the user\'s Paseo task board, newest change first. Without arguments: the open tasks and epics (backlog, todo, in_progress) of your own workspace\'s project; notes only with kind "note" (open ones by default). Use project "all" to see every project, mine to see the items assigned to you. Finished items are archived after a while and left out; archived lists those instead.',
       input: z.object({
-        project: z.string().default("current").describe(`${PROJECT_HELP}; "all" for every project. Default "current"; "all" when mine is set.`),
+        project: z
+          .string()
+          .default("current")
+          .describe(`${PROJECT_HELP}; "all" for every project. Default "current"; "all" when mine is set.`),
         kind: z.enum(["task", "epic", "note"]).optional().describe(`Only this kind: ${KIND_HELP}. Default: tasks and epics.`),
         mine: z.boolean().default(false).describe("Only items assigned to you, in every project and unfinished status unless filtered."),
         archived: z
           .boolean()
           .default(false)
-          .describe("List archived items instead: done, cancelled, processed or discarded ones taken off the board, in any of those statuses unless filtered."),
+          .describe(
+            "List archived items instead: done, cancelled, processed or discarded ones taken off the board, in any of those statuses unless filtered.",
+          ),
         ...filters,
       }),
       execute: guarded(async (input, context) => {
@@ -314,7 +321,7 @@ export function taskTools(store: TaskStore) {
       name: "task_create",
       title: "Create task",
       description:
-        'Add a task, epic or note to the user\'s Paseo task board. It goes to your own workspace\'s project unless you name another project or "global". A task can belong to an epic on the same board (parent).',
+        "Add a task, epic or note to the user's Paseo task board. It goes to your own workspace's project unless you name another project or \"global\". A task can belong to an epic on the same board (parent).",
       input: z.object({
         title: z.string().min(1).describe("One line naming the work or idea."),
         description: z.string().default("").describe("Details, context and acceptance criteria; Markdown."),
@@ -351,16 +358,16 @@ export function taskTools(store: TaskStore) {
           .string()
           .optional()
           .describe('"me" to take the item, "none" to release it, or another session\'s agent id to hand it over.'),
-        takeover: z
-          .boolean()
-          .default(false)
-          .describe("Needed to assign an item another session holds. Only when the user asks for it."),
+        takeover: z.boolean().default(false).describe("Needed to assign an item another session holds. Only when the user asks for it."),
       }),
       execute: guarded(async ({ key, project, parent, produced, assign, takeover, ...patch }, context) => {
         const current = await resolved(store, key);
         const projectId = project === undefined ? undefined : await projectIdOf(project, context);
         const parentId = parent === undefined ? undefined : await parentIdOf(store, parent);
-        const links = produced === undefined ? undefined : [...current.produced, ...(await Promise.all(produced.map((ref) => resolved(store, ref)))).map((item) => item.id)];
+        const links =
+          produced === undefined
+            ? undefined
+            : [...current.produced, ...(await Promise.all(produced.map((ref) => resolved(store, ref)))).map((item) => item.id)];
         // Assign first: an item held elsewhere stays unchanged.
         if (assign !== undefined) await store.assign(current.id, await assigneeOf(assign, context), takeover, actorOf(context));
         const task = await store.update(

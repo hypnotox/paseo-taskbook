@@ -10,7 +10,7 @@ import {
 import { Action, ComposerPill, SidebarRow, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
-import { OPEN_STATUSES, type Task, isUnfinished } from "../shared/tasks";
+import { isUnfinished, OPEN_STATUSES, type Task } from "../shared/tasks";
 import { BOARD_SCREEN } from "./board-screen";
 import { onNotice } from "./notices";
 import { useBoard } from "./store";
@@ -35,7 +35,15 @@ function ReviewBadge({ count, color }: { count: number; color: string }) {
   return (
     <View
       accessibilityLabel={`${count} task${count === 1 ? "" : "s"} to review`}
-      style={{ minWidth: 18, height: 18, paddingHorizontal: 5, borderRadius: 9, backgroundColor: color, alignItems: "center", justifyContent: "center" }}
+      style={{
+        minWidth: 18,
+        height: 18,
+        paddingHorizontal: 5,
+        borderRadius: 9,
+        backgroundColor: color,
+        alignItems: "center",
+        justifyContent: "center",
+      }}
     >
       <Text style={{ fontSize: 11, fontWeight: "700", color: "#FFFFFF" }}>{count}</Text>
     </View>
@@ -61,12 +69,8 @@ export function TasksPill({ workspaceId, agentId, theme, openScreen }: PluginCom
   const assigned = board.tasks.filter((t) => t.assignee?.agentId === agentId && isUnfinished(t));
   if (!projectId && assigned.length === 0) return null;
   const count = board.tasks.filter((t) => t.projectId === projectId && t.kind === "task" && OPEN_STATUSES.includes(t.status)).length;
-  const label =
-    assigned.length > 0
-      ? `${assigned[0].key}${assigned.length > 1 ? ` +${assigned.length - 1}` : ""}`
-      : count > 0
-        ? `Tasks ${count}`
-        : "Tasks";
+  const first = assigned[0];
+  const label = first ? `${first.key}${assigned.length > 1 ? ` +${assigned.length - 1}` : ""}` : count > 0 ? `Tasks ${count}` : "Tasks";
   return (
     <>
       <ComposerPill
@@ -96,12 +100,7 @@ export function NewWorkspaceTasks({ theme }: PluginNewWorkspaceItemProps) {
   return (
     <>
       <Action title="Tasks" icon="ListTodo" onPress={() => setOpen(true)} />
-      <TaskDialog
-        theme={theme}
-        open={open}
-        onOpenChange={setOpen}
-        projectId={projectId}
-      />
+      <TaskDialog theme={theme} open={open} onOpenChange={setOpen} projectId={projectId} />
     </>
   );
 }

@@ -1,11 +1,11 @@
 import { Modal } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
-import { type Assignee, type ItemStatus, type Task, isUnfinished } from "../shared/tasks";
+import { type Assignee, type ItemStatus, isUnfinished, type Task } from "../shared/tasks";
 import { projectLabel, refreshProjects, useBoard } from "./store";
 import { TaskEditor } from "./task-editor";
-import { TaskPanel } from "./task-view";
 import { TaskRow } from "./task-row";
+import { TaskPanel } from "./task-view";
 import { Button, Chip, Label, type Theme } from "./ui";
 
 interface DialogProps {
@@ -14,15 +14,15 @@ interface DialogProps {
   onOpenChange(open: boolean): void;
   /** The project new items start in and whose open tasks are listed; null for global. */
   projectId: string | null;
-  onInsert?(task: Task): void;
+  onInsert?: ((task: Task) => void) | undefined;
   onOpenBoard?(): void;
   /** The session the dialog belongs to: its items come first, and items can be assigned to it. */
-  session?: Assignee;
+  session?: Assignee | undefined;
 }
 
 /** Review first, then In progress, open notes, Todo, Backlog. */
 const URGENCY: readonly ItemStatus[] = ["review", "in_progress", "open", "todo", "backlog"];
-export const byUrgency = (a: Task, b: Task) => URGENCY.indexOf(a.status) - URGENCY.indexOf(b.status);
+const byUrgency = (a: Task, b: Task) => URGENCY.indexOf(a.status) - URGENCY.indexOf(b.status);
 
 /**
  * Quick capture: a new task or note for the project, ready to type, above that project's open
@@ -43,21 +43,14 @@ export function TaskDialog({ theme, open, onOpenChange, projectId, onInsert, onO
 
   const projectName = projectId ? (board.projects.find((p) => p.id === projectId)?.name ?? "this project") : "Global";
   const assigned = useMemo(
-    () =>
-      session
-        ? board.tasks.filter((t) => t.assignee?.agentId === session.agentId && isUnfinished(t)).sort(byUrgency)
-        : [],
+    () => (session ? board.tasks.filter((t) => t.assignee?.agentId === session.agentId && isUnfinished(t)).sort(byUrgency) : []),
     [board.tasks, session],
   );
   const openTasks = useMemo(
     () =>
       board.tasks
         .filter(
-          (t) =>
-            t.projectId === projectId &&
-            t.kind !== "note" &&
-            isUnfinished(t) &&
-            !(session && t.assignee?.agentId === session.agentId),
+          (t) => t.projectId === projectId && t.kind !== "note" && isUnfinished(t) && !(session && t.assignee?.agentId === session.agentId),
         )
         .sort(byUrgency),
     [board.tasks, projectId, session],
@@ -73,9 +66,7 @@ export function TaskDialog({ theme, open, onOpenChange, projectId, onInsert, onO
   return (
     <Modal title={`Tasks · ${projectName}`} open={open} onOpenChange={onOpenChange}>
       <Modal.Content>
-        {board.status === "error" ? (
-          <Text style={{ color: theme.colors.statusDanger }}>{board.error}</Text>
-        ) : null}
+        {board.status === "error" ? <Text style={{ color: theme.colors.statusDanger }}>{board.error}</Text> : null}
         {assigned.length > 0 ? (
           <View style={{ gap: 6 }}>
             <Label theme={theme}>{`Assigned to this session · ${assigned.length}`}</Label>

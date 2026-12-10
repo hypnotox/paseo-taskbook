@@ -4,22 +4,22 @@ import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
   type Board,
-  type ItemStatus,
-  KIND_LABEL,
-  STATUS_LABEL,
-  type Task,
   boardIdOf,
   formatKey,
+  type ItemStatus,
   isUnfinished,
+  KIND_LABEL,
   matchesText,
+  STATUS_LABEL,
+  type Task,
 } from "../shared/tasks";
 import { type ArchivedItems, useArchived } from "./archived";
 import type { NewTask } from "./drafts";
 import { getTask, projectLabel, refreshProjects, setBoardKey, useBoard } from "./store";
 import { TaskEditor } from "./task-editor";
-import { TaskPanel } from "./task-view";
 import { TaskRow } from "./task-row";
-import { Button, Chip, type Theme, inputStyle, statusColor } from "./ui";
+import { TaskPanel } from "./task-view";
+import { Button, Chip, inputStyle, statusColor, type Theme } from "./ui";
 
 export const BOARD_SCREEN = "board";
 
@@ -63,6 +63,7 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
   useEffect(() => {
     if (params.view === "notes" || params.view === "tasks") setView(params.view);
   }, [params.view]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only a new compose request opens the new note; a later project change must not.
   useEffect(() => {
     if (!params.compose) return;
     setView("notes");
@@ -86,16 +87,10 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
   }, [view, archived.projects, board.tasks, board.projects, project]);
 
   const inProject = useMemo(
-    () =>
-      board.tasks.filter((t) =>
-        project === null ? true : project === GLOBAL ? t.projectId === null : t.projectId === project,
-      ),
+    () => board.tasks.filter((t) => (project === null ? true : project === GLOBAL ? t.projectId === null : t.projectId === project)),
     [board.tasks, project],
   );
-  const ofView = useMemo(
-    () => inProject.filter((t) => (view === "notes" ? t.kind === "note" : t.kind !== "note")),
-    [inProject, view],
-  );
+  const ofView = useMemo(() => inProject.filter((t) => (view === "notes" ? t.kind === "note" : t.kind !== "note")), [inProject, view]);
   const shown = useMemo(() => ofView.filter((t) => matchesText(t, query)), [ofView, query]);
   const openNotes = inProject.filter((t) => t.kind === "note" && isUnfinished(t)).length;
 
@@ -119,6 +114,7 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
     openItem && openItem.archivedAt === null && board.status === "ready" && !board.tasks.some((t) => t.id === openItem.id)
       ? openItem
       : null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: asks once per item that left the board, not on every render.
   useEffect(() => {
     if (!left) return;
     let live = true;
@@ -311,8 +307,8 @@ function ArchivedList(props: {
   return (
     <View style={{ gap: 6, marginTop: 6 }}>
       <Text style={muted}>
-        Done, cancelled, processed and discarded items leave the board after the days set in Settings → Plugins → Taskbook.
-        Setting a status that is not final brings one back.
+        Done, cancelled, processed and discarded items leave the board after the days set in Settings → Plugins → Taskbook. Setting a status
+        that is not final brings one back.
       </Text>
       {archived.error ? <Text style={{ fontSize: 12, color: colors.statusDanger }}>{archived.error}</Text> : null}
       {!archived.error && archived.items.length === 0 ? (

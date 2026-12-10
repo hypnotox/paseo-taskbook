@@ -3,7 +3,7 @@ import type { Task } from "../shared/tasks";
 import { archivedTasks } from "./store";
 
 /** Items per "Load more". */
-export const ARCHIVE_PAGE = 50;
+const ARCHIVE_PAGE = 50;
 /** Typing pauses this long before the archive is searched again. */
 const QUERY_DELAY_MS = 250;
 
@@ -33,7 +33,9 @@ export function useArchived(active: boolean, query: string, boardId: string | nu
   const [page, setPage] = useState<ArchivedPage>({ items: [], total: 0, projects: [] });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new search or board starts again from the first page.
   useEffect(() => setLimit(ARCHIVE_PAGE), [query, boardId]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `version` is a trigger: each board push reloads the archive.
   useEffect(() => {
     if (!active) return;
     let live = true;

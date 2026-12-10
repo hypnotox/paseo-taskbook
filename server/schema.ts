@@ -168,8 +168,6 @@ const MIGRATIONS: readonly ((db: DatabaseSync) => void)[] = [
   (db) => db.exec(SCHEMA_V4),
 ];
 
-export const SCHEMA_VERSION = MIGRATIONS.length;
-
 /** Runs the migrations the database lacks, each in its own transaction. */
 export function migrate(db: DatabaseSync): void {
   const row = db.prepare("PRAGMA user_version").get();
@@ -177,10 +175,11 @@ export function migrate(db: DatabaseSync): void {
   if (current > MIGRATIONS.length) {
     throw new Error(`The task database has schema version ${current}, newer than this plugin's ${MIGRATIONS.length}.`);
   }
-  for (let version = current; version < MIGRATIONS.length; version++) {
+  for (const [offset, step] of MIGRATIONS.slice(current).entries()) {
+    const version = current + offset;
     db.exec("BEGIN IMMEDIATE");
     try {
-      MIGRATIONS[version](db);
+      step(db);
       db.exec(`PRAGMA user_version = ${version + 1}`);
       db.exec("COMMIT");
     } catch (err) {

@@ -5,7 +5,7 @@ import { z } from "zod";
  * What an item is. Tasks are work; an epic groups a board's tasks (one level); a note is a quick
  * idea, processed into tasks or epics later.
  */
-export const KINDS = ["task", "epic", "note"] as const;
+const KINDS = ["task", "epic", "note"] as const;
 export type Kind = (typeof KINDS)[number];
 export const kindSchema = z.enum(KINDS);
 
@@ -13,11 +13,11 @@ export const KIND_LABEL: Record<Kind, string> = { task: "Task", epic: "Epic", no
 
 /** Task and epic statuses in workflow order. */
 export const STATUSES = ["backlog", "todo", "in_progress", "review", "done", "cancelled"] as const;
-export type Status = (typeof STATUSES)[number];
+type Status = (typeof STATUSES)[number];
 
 /** Note statuses: open until processed into tasks or epics, or discarded. */
 export const NOTE_STATUSES = ["open", "processed", "discarded"] as const;
-export type NoteStatus = (typeof NOTE_STATUSES)[number];
+type NoteStatus = (typeof NOTE_STATUSES)[number];
 
 /** Any item's status; which ones fit an item depends on its kind, see `statusesOf`. */
 export type ItemStatus = Status | NoteStatus;
@@ -55,7 +55,7 @@ export const isUnfinished = (item: Pick<Task, "kind" | "status">) =>
   (item.kind === "note" ? OPEN_NOTE_STATUSES : UNFINISHED_STATUSES).includes(item.status);
 
 /** Statuses an item ends in: the ones it is archived in after a while. */
-export const FINAL_STATUSES: readonly ItemStatus[] = ["done", "cancelled", "processed", "discarded"];
+const FINAL_STATUSES: readonly ItemStatus[] = ["done", "cancelled", "processed", "discarded"];
 export const isFinal = (item: Pick<Task, "status">) => FINAL_STATUSES.includes(item.status);
 
 /** The board key of global items until the user renames it. */
@@ -66,13 +66,13 @@ export const DEFAULT_GLOBAL_KEY = "T";
  * Each board numbers tasks and epics in one series (`HL-12`) and notes in another (`HL-n3`), so a
  * kind change between task and epic keeps the key, and a note never becomes one.
  */
-export const SERIES = ["task", "note"] as const;
+const SERIES = ["task", "note"] as const;
 export type Series = (typeof SERIES)[number];
-export const seriesSchema = z.enum(SERIES);
+const seriesSchema = z.enum(SERIES);
 export const seriesOf = (kind: Kind): Series => (kind === "note" ? "note" : "task");
 
 /** The session an item is assigned to. */
-export const assigneeSchema = z.object({
+const assigneeSchema = z.object({
   agentId: z.string(),
   /** The session's title when it was assigned; clients show the live title when they know it. */
   title: z.string().nullable(),
@@ -82,7 +82,7 @@ export type Assignee = z.infer<typeof assigneeSchema>;
 const itemId = z.number().int().positive();
 
 /** Who made a change: the user in an app, an agent session, or the plugin itself (archive, handoff). */
-export const actorSchema = z.discriminatedUnion("kind", [
+const actorSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("user") }),
   z.object({ kind: z.literal("system") }),
   z.object({ kind: z.literal("agent"), agentId: z.string(), title: z.string().nullable() }),
@@ -112,7 +112,7 @@ export const attachmentSchema = z.object({
 export type Attachment = z.infer<typeof attachmentSchema>;
 
 /** One item on the board: a task, an epic or a note (`kind`). */
-export const taskSchema = z.object({
+const taskSchema = z.object({
   /** Internal and stable: survives moves and key renames. Never shown. */
   id: itemId,
   kind: kindSchema,
@@ -156,12 +156,12 @@ export const taskSchema = z.object({
 export type Task = z.infer<typeof taskSchema>;
 
 /** An item named by key and title only, for showing it where the item itself is not loaded. */
-export const itemRefSchema = z.object({ id: itemId, key: z.string(), title: z.string() });
+const itemRefSchema = z.object({ id: itemId, key: z.string(), title: z.string() });
 export type ItemRef = z.infer<typeof itemRefSchema>;
 export const refOf = ({ id, key, title }: Pick<Task, "id" | "key" | "title">): ItemRef => ({ id, key, title });
 
 /** The key and counters of one project's items, or of the global items. */
-export const boardSchema = z.object({
+const boardSchema = z.object({
   key: z.string(),
   /** Keys this board had before a rename; reserved, and they still find its items. */
   formerKeys: z.array(z.string()),
@@ -227,9 +227,8 @@ export const changesSchema = z
   })
   .partial();
 export type Changes = z.infer<typeof changesSchema>;
-export type ChangedField = keyof Changes;
 
-export const taskEventSchema = z.object({
+const taskEventSchema = z.object({
   id: itemId,
   taskId: itemId,
   at: z.string(),
@@ -243,7 +242,7 @@ export const taskEventSchema = z.object({
 });
 export type TaskEvent = z.infer<typeof taskEventSchema>;
 
-export const projectSchema = z.object({ id: z.string(), name: z.string(), rootPath: z.string() });
+const projectSchema = z.object({ id: z.string(), name: z.string(), rootPath: z.string() });
 export type Project = z.infer<typeof projectSchema>;
 
 const fields = {
@@ -430,7 +429,7 @@ export type FormFields = z.infer<typeof formFieldsSchema>;
  * Whose draft: an existing item's, or the new item of a board (a project id or `global`): one
  * for a new task or epic (series `task`) and one for a new note.
  */
-export const draftScopeSchema = z.union([
+const draftScopeSchema = z.union([
   z.object({ taskId: itemId }),
   z.object({ boardId: z.string().min(1), series: seriesSchema.default("task") }),
 ]);
@@ -440,7 +439,7 @@ export type DraftScope = z.infer<typeof draftScopeSchema>;
  * Unsaved editor text, kept by the daemon so a plugin reload or an app restart loses nothing. One
  * per item and per board's new item, shared by every app. Not an item change: no history, no push.
  */
-export const draftSchema = z.object({
+const draftSchema = z.object({
   fields: formFieldsSchema,
   /** The item's `updatedAt` the edits started from; null for a new item. */
   baseUpdatedAt: z.string().nullable(),
@@ -470,7 +469,7 @@ export const draftClearRpc = defineRpc({
 export const boardIdOf = (projectId: string | null) => projectId ?? GLOBAL_BOARD;
 
 /** Upper-case letters and digits, starting with a letter, at most 10 long. */
-export const KEY_PATTERN = /^[A-Z][A-Z0-9]{0,9}$/;
+const KEY_PATTERN = /^[A-Z][A-Z0-9]{0,9}$/;
 
 /** A board key as typed for a rename, upper-cased; null when it is not a valid key. */
 export function cleanKey(text: string): string | null {
@@ -496,8 +495,9 @@ export interface ParsedKey {
  */
 export function parseKey(text: string): ParsedKey | null {
   const match = /^#?([A-Z][A-Z0-9]{0,9})-([nN]?)(\d{1,7})$/.exec(text.trim());
-  if (!match) return null;
-  return { key: match[1], series: match[2] ? "note" : "task", number: Number(match[3]) };
+  const [, key, note, number] = match ?? [];
+  if (key === undefined || number === undefined) return null;
+  return { key, series: note ? "note" : "task", number: Number(number) };
 }
 
 /**
@@ -526,7 +526,10 @@ export function suggestKey(name: string, taken: ReadonlySet<string>): string {
     .split(/[^A-Za-z0-9]+/)
     .filter(Boolean);
   const letters = words.length >= 2 ? words.map((w) => w[0]).join("") : (words[0] ?? "");
-  let base = letters.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, words.length >= 2 ? 4 : 3);
+  let base = letters
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "")
+    .slice(0, words.length >= 2 ? 4 : 3);
   if (!/^[A-Z]/.test(base)) base = `P${base}`.slice(0, 4);
   if (!taken.has(base)) return base;
   for (let n = 2; ; n++) {
@@ -580,7 +583,7 @@ export const sourcesOf = (item: Pick<Task, "id">, items: readonly Task[]) => ite
  * absolute paths depend on the daemon's data folder, which the apps do not know, so `task_read`
  * gives them.
  */
-export function ticketText(task: Task, projectName: string, epic: ItemRef | null = null): string {
+function ticketText(task: Task, projectName: string, epic: ItemRef | null = null): string {
   const lines = [
     `# ${task.key}: ${task.title}`,
     `${KIND_LABEL[task.kind]} · ${STATUS_LABEL[task.status]} · Project: ${projectName}${epic ? ` · Epic: ${epic.key} (${epic.title})` : ""}`,
@@ -661,8 +664,7 @@ export function attachedTicket(task: Task, projectName: string, epic: ItemRef | 
 
 const quoted = (text: string) => `"${text.length > 40 ? `${text.slice(0, 39)}…` : text}"`;
 const tagList = (tags: readonly string[]) => (tags.length > 0 ? tags.join(", ") : "none");
-const placeName = (projectId: string | null, projectName: string | null | undefined) =>
-  projectId ? (projectName ?? projectId) : "Global";
+const placeName = (projectId: string | null, projectName: string | null | undefined) => (projectId ? (projectName ?? projectId) : "Global");
 
 /** An item's current key by id; null for a deleted one. */
 export type KeyOf = (id: number) => string | null;

@@ -80,6 +80,8 @@ export const thumbnailRpc = defineRpc({
 /**
  * Raw bytes per chunk of `readAttachmentRpc`: the upload chunk size, a multiple of 3, so the chunks'
  * base64 strings join into the base64 of the whole file.
+ *
+ * @alias
  */
 export const DOWNLOAD_CHUNK_BYTES = UPLOAD_CHUNK_BYTES;
 

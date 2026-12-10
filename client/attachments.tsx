@@ -53,6 +53,7 @@ function UploadFrame({ theme, taskId }: { theme: Theme; taskId: number }) {
   const frame = useRef<HtmlFrameHandle>(null);
   const toast = useToast();
   // A new page only when the colours change; rebuilding it would drop an upload in progress.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed by the colours' value; the theme object changes identity, and a new page would drop an upload in progress.
   const html = useMemo(() => uploadPage(theme), [JSON.stringify(theme.colors)]);
   const onMessage = useCallback(
     (raw: unknown) => {
@@ -82,6 +83,7 @@ const PREVIEWS_KEPT = 60;
 
 function usePreview(attachment: Attachment): string | null {
   const [url, setUrl] = useState(() => previews.get(attachment.id) ?? null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: an attachment never changes, so its id names the preview.
   useEffect(() => {
     if (previews.has(attachment.id)) return;
     let live = true;
@@ -108,9 +110,9 @@ interface TileProps {
   theme: Theme;
   attachment: Attachment;
   /** Absent in the item view, which removes nothing. */
-  remove?: { armed: boolean; onArm(): void; onRemove(): void };
+  remove?: { armed: boolean; onArm(): void; onRemove(): void } | undefined;
   /** Opens the image in the viewer; absent in the editor. */
-  onOpen?(): void;
+  onOpen?: (() => void) | undefined;
 }
 
 /** Remove, asking once: the first press arms it, the second deletes the file. */
@@ -186,7 +188,15 @@ function FileRow(props: TileProps) {
  * upload area. A new item gets the area once it has been saved. With `onOpenImage` (the item view)
  * it only lists them, and pressing an image opens it.
  */
-export function AttachmentsSection({ theme, task, onOpenImage }: { theme: Theme; task: Task | null; onOpenImage?(attachment: Attachment): void }) {
+export function AttachmentsSection({
+  theme,
+  task,
+  onOpenImage,
+}: {
+  theme: Theme;
+  task: Task | null;
+  onOpenImage?(attachment: Attachment): void;
+}) {
   const toast = useToast();
   const [armed, setArmed] = useState<number | null>(null);
   const attachments = task?.attachments ?? [];

@@ -55,10 +55,13 @@ export async function findProject(paseo: Paseo, reference: string): Promise<Proj
   const wanted = reference.trim();
   const lower = wanted.toLowerCase();
   const exact = projects.filter((p) => p.id === wanted || p.rootPath === wanted || p.name.toLowerCase() === lower);
-  if (exact.length === 1) return exact[0];
+  const [match] = exact;
+  if (match && exact.length === 1) return match;
   const known = projects.map((p) => `${p.name} (${p.id})`).join(", ");
   if (exact.length > 1) {
-    throw new Error(`"${reference}" names several projects; pass the id instead. Matches: ${exact.map((p) => `${p.name} (${p.id}, ${p.rootPath})`).join(", ")}`);
+    throw new Error(
+      `"${reference}" names several projects; pass the id instead. Matches: ${exact.map((p) => `${p.name} (${p.id}, ${p.rootPath})`).join(", ")}`,
+    );
   }
   throw new Error(`No project "${reference}". Known projects: ${known}`);
 }

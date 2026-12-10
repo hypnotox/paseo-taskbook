@@ -4,23 +4,23 @@ import { Pressable, Text, View } from "react-native";
 import {
   type Actor,
   type Assignee,
-  type Draft,
-  type ItemStatus,
-  type Kind,
-  type Project,
-  type Task,
-  type TaskEvent,
   actorLabel,
+  type Draft,
   describeEvent,
+  type ItemStatus,
   isUnfinished,
+  type Kind,
   keyLookup,
+  type Project,
   parseKey,
   resolveKey,
   sourcesOf,
   statusesOf,
+  type Task,
+  type TaskEvent,
 } from "../shared/tasks";
 import { AttachmentsSection } from "./attachments";
-import { type DraftSink, DraftWriter, type NewTask, draftScopeOf, formOf, isTask, restoreFrom } from "./drafts";
+import { type DraftSink, DraftWriter, draftScopeOf, formOf, isTask, type NewTask, restoreFrom } from "./drafts";
 import {
   assignTask,
   clearDraft,
@@ -36,7 +36,7 @@ import {
   useBoard,
 } from "./store";
 import { useAssigneeTitle } from "./task-row";
-import { Button, Chip, Label, StatusChip, type Theme, inputStyle } from "./ui";
+import { Button, Chip, inputStyle, Label, StatusChip, type Theme } from "./ui";
 
 interface EditorProps {
   theme: Theme;
@@ -46,11 +46,11 @@ interface EditorProps {
   onDone(task: Task | null): void;
   onCancel?(): void;
   /** Shown for an existing item; puts a reference to it into the agent's prompt. */
-  onInsert?(task: Task): void;
+  onInsert?: ((task: Task) => void) | undefined;
   /** Shown above the title field; "Title" when absent, for dialogs whose title names the item. */
-  heading?: string;
+  heading?: string | undefined;
   /** The session the editor was opened from; offers to assign the item to it. */
-  session?: Assignee;
+  session?: Assignee | undefined;
 }
 
 /** The description box grows from about 4 to about 15 lines. */
@@ -78,7 +78,7 @@ export function TaskEditor(props: EditorProps) {
   const scope = draftScopeOf(props.target);
   const scopeId = JSON.stringify(scope);
   const [loaded, setLoaded] = useState<{ scopeId: string; draft: Draft | null } | null>(null);
-  // Keyed by the scope's id: the scope itself is a new object every render.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed by the scope's id: the scope itself is a new object every render.
   useEffect(() => {
     let live = true;
     void loadDraft(scope).then((draft) => {
@@ -100,6 +100,7 @@ export function useItemsAround(item: Task | null): readonly Task[] {
   const { tasks } = useBoard();
   const [related, setRelated] = useState<readonly Task[]>([]);
   const version = item ? JSON.stringify(item) : "";
+  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed by the item's id and serialised content; the object changes identity on each board push.
   useEffect(() => {
     if (!item) return;
     let live = true;
@@ -107,7 +108,9 @@ export function useItemsAround(item: Task | null): readonly Task[] {
       .then((list) => {
         if (live) setRelated(list);
       })
-      .catch((err: unknown) => console.warn(`[taskbook] reading related items failed: ${err instanceof Error ? err.message : String(err)}`));
+      .catch((err: unknown) =>
+        console.warn(`[taskbook] reading related items failed: ${err instanceof Error ? err.message : String(err)}`),
+      );
     return () => {
       live = false;
     };
@@ -260,10 +263,7 @@ function TaskForm({ theme, projects, target, onDone, onCancel, onInsert, heading
           multiline
           // Grows with the text, then scrolls inside. The width does not depend on the height.
           onLayout={(event) => setDescriptionWidth(event.nativeEvent.layout.width)}
-          style={[
-            inputStyle(theme, true),
-            { height: descriptionHeight(description, descriptionWidth), lineHeight: LINE_HEIGHT },
-          ]}
+          style={[inputStyle(theme, true), { height: descriptionHeight(description, descriptionWidth), lineHeight: LINE_HEIGHT }]}
         />
       </View>
       <AttachmentsSection theme={theme} task={existing ? (items.find((item) => item.id === existing.id) ?? existing) : null} />
@@ -276,7 +276,16 @@ function TaskForm({ theme, projects, target, onDone, onCancel, onInsert, heading
         </View>
       </View>
       <ProjectPicker theme={theme} projects={projects} value={projectId} onChange={changeProject} />
-      {kind === "task" ? <EpicPicker theme={theme} items={items} selfId={existing?.id ?? null} projectId={projectId} value={parentId} onChange={setParentId} /> : null}
+      {kind === "task" ? (
+        <EpicPicker
+          theme={theme}
+          items={items}
+          selfId={existing?.id ?? null}
+          projectId={projectId}
+          value={parentId}
+          onChange={setParentId}
+        />
+      ) : null}
       {existing?.kind === "epic" ? <EpicProgress theme={theme} epic={existing} /> : null}
       {existing?.kind === "note" ? <ProducedLinks theme={theme} note={existing} items={items} /> : null}
       {sources.length > 0 ? (
@@ -329,7 +338,9 @@ function EpicPicker(props: {
 }) {
   const { theme, items, selfId, projectId, value, onChange } = props;
   const epics = items
-    .filter((item) => item.kind === "epic" && item.id !== selfId && item.projectId === projectId && (isUnfinished(item) || item.id === value))
+    .filter(
+      (item) => item.kind === "epic" && item.id !== selfId && item.projectId === projectId && (isUnfinished(item) || item.id === value),
+    )
     .sort((a, b) => a.number - b.number);
   return (
     <View>
@@ -412,9 +423,7 @@ function ProducedLinks({ theme, note, items }: { theme: Theme; note: Task; items
     <View>
       <Label theme={theme}>Produced</Label>
       <View style={{ gap: 6 }}>
-        {linked.length === 0 ? (
-          <Text style={{ fontSize: 12, color: colors.foregroundMuted }}>Nothing linked yet</Text>
-        ) : null}
+        {linked.length === 0 ? <Text style={{ fontSize: 12, color: colors.foregroundMuted }}>Nothing linked yet</Text> : null}
         {linked.map((item) => (
           <View key={item.id} style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
             <Text style={{ fontSize: 13, color: colors.foreground, flexShrink: 1 }} numberOfLines={1}>
@@ -423,7 +432,12 @@ function ProducedLinks({ theme, note, items }: { theme: Theme; note: Task; items
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={`Unlink ${item.key}`}
-              onPress={() => void save(note.produced.filter((id) => id !== item.id), `Unlinked ${item.key}`)}
+              onPress={() =>
+                void save(
+                  note.produced.filter((id) => id !== item.id),
+                  `Unlinked ${item.key}`,
+                )
+              }
             >
               <Icon name="X" size={14} color={colors.foregroundMuted} />
             </Pressable>
@@ -469,7 +483,7 @@ export function History(props: {
   theme: Theme;
   task: Task;
   items: readonly Task[];
-  session?: Assignee;
+  session?: Assignee | undefined;
   onUndone(task: Task): void;
   /** Leaves out the "History" label, for a place that has its own heading. */
   unlabelled?: boolean;
@@ -484,6 +498,7 @@ export function History(props: {
   const [undoing, setUndoing] = useState(false);
   // Reloads whenever the pushed task differs, so changes made elsewhere show up too.
   const version = JSON.stringify(task);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `version` is the serialised task, so a change made elsewhere reloads the history.
   useEffect(() => {
     let live = true;
     taskHistory(task.id)
@@ -522,9 +537,7 @@ export function History(props: {
           <View key={event.id} style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 8, rowGap: 4, alignItems: "center" }}>
             <Text style={{ fontSize: 12, color: colors.foregroundMuted }}>{`${when(event.at)} · ${who(event.actor, session)}`}</Text>
             <Text style={{ fontSize: 12, color: colors.foreground, flexShrink: 1 }}>{describeEvent(event, keyOf)}</Text>
-            {event.undoable ? (
-              <Button theme={theme} icon="Undo2" label="Undo" disabled={undoing} onPress={() => undo(event)} />
-            ) : null}
+            {event.undoable ? <Button theme={theme} icon="Undo2" label="Undo" disabled={undoing} onPress={() => undo(event)} /> : null}
           </View>
         ))}
       </View>
@@ -538,7 +551,7 @@ export function History(props: {
 }
 
 /** Who works on the task, with assign and release buttons. Saves at once, apart from the form. */
-export function AssigneeLine({ theme, task, session }: { theme: Theme; task: Task; session?: Assignee }) {
+export function AssigneeLine({ theme, task, session }: { theme: Theme; task: Task; session?: Assignee | undefined }) {
   const toast = useToast();
   const title = useAssigneeTitle(task.assignee);
   const mine = !!session && task.assignee?.agentId === session.agentId;

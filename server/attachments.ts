@@ -1,6 +1,6 @@
-import { type Hash, createHash, randomUUID } from "node:crypto";
+import { createHash, type Hash, randomUUID } from "node:crypto";
 import { createReadStream, rmSync } from "node:fs";
-import { type FileHandle, copyFile, mkdir, open, rm, stat } from "node:fs/promises";
+import { copyFile, type FileHandle, mkdir, open, rm, stat } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { sizeProblem } from "../shared/attachments.js";
 
@@ -14,7 +14,7 @@ import { sizeProblem } from "../shared/attachments.js";
  */
 const STAGING = ".staging";
 
-export const stagingDir = (root: string) => join(root, STAGING);
+const stagingDir = (root: string) => join(root, STAGING);
 export const itemDir = (root: string, itemId: number) => join(root, String(itemId));
 
 /** The stored file of an attachment. Changing this rule would lose the files stored under the old one. */
@@ -22,7 +22,7 @@ export const attachmentPath = (root: string, itemId: number, attachment: { id: n
   join(itemDir(root, itemId), `${attachment.id}-${safeName(attachment.name)}`);
 
 /** A file name safe on any file system: letters, digits, `.`, `_` and `-`, no leading dot, the end kept. */
-export function safeName(name: string): string {
+function safeName(name: string): string {
   const cleaned = basename(name.replace(/\\/g, "/"))
     .replace(/[^A-Za-z0-9._-]+/g, "_")
     .replace(/^\.+/, "")
@@ -50,7 +50,7 @@ const MIME_TYPES: Readonly<Record<string, string>> = {
 };
 
 /** The type of a file an agent attaches, from its extension. */
-export const mimeOf = (name: string) => MIME_TYPES[extname(name).toLowerCase()] ?? "application/octet-stream";
+const mimeOf = (name: string) => MIME_TYPES[extname(name).toLowerCase()] ?? "application/octet-stream";
 
 /** A complete file in the staging folder, ready to be moved to its item. */
 export interface StagedFile {

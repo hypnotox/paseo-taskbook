@@ -1,20 +1,20 @@
 import {
+  defineRpc,
   type PluginAttachmentItem,
   type PluginAttachmentSearchPayload,
   PluginAttachmentSearchPayloadSchema,
-  defineRpc,
 } from "@getpaseo/plugin";
 import { z } from "zod";
 import {
-  type ItemRef,
-  KIND_LABEL,
-  STATUS_LABEL,
-  type Task,
   attachedTicket,
   byRecent,
   epicOf,
+  type ItemRef,
   isUnfinished,
+  KIND_LABEL,
   matchesText,
+  STATUS_LABEL,
+  type Task,
   ticketProject,
 } from "./tasks.js";
 
@@ -29,7 +29,7 @@ export const attachSearchRpc = defineRpc({
 });
 
 /** The most items one search returns. */
-export const ATTACH_LIMIT = 30;
+const ATTACH_LIMIT = 30;
 
 /**
  * How well an item matches the query, best first: 0 its key or a former key, 1 a key starting with
@@ -41,7 +41,13 @@ function rank(task: Task, text: string): 0 | 1 | 2 | 3 | null {
   if (keys.includes(upper)) return 0;
   if (keys.some((key) => key.startsWith(upper))) return 1;
   const named = `${keys.join(" ")} ${task.title}`.toLowerCase();
-  if (text.toLowerCase().split(/\s+/).every((word) => named.includes(word))) return 2;
+  if (
+    text
+      .toLowerCase()
+      .split(/\s+/)
+      .every((word) => named.includes(word))
+  )
+    return 2;
   return matchesText(task, text) ? 3 : null;
 }
 
@@ -52,7 +58,7 @@ function rank(task: Task, text: string): 0 | 1 | 2 | 3 | null {
  * last: they are hidden there and must not take the places of shown ones. `items` must not hold
  * archived ones; the pushed board never does.
  */
-export function findAttachable(items: readonly Task[], query: string, limit = ATTACH_LIMIT): Task[] {
+function findAttachable(items: readonly Task[], query: string, limit = ATTACH_LIMIT): Task[] {
   const text = query.trim().replace(/^#/, "");
   const offered = items.filter(isUnfinished);
   if (!text) return [...offered].sort(byRecent).slice(0, limit);
@@ -72,7 +78,7 @@ export function findAttachable(items: readonly Task[], query: string, limit = AT
  * it has no link to a plugin screen, and a `paseo://` link it cannot route does nothing, which
  * beats sending the user to a browser or to a handler prompt for a made-up scheme.
  */
-export function attachmentItem(task: Task, epic: ItemRef | null): PluginAttachmentItem {
+function attachmentItem(task: Task, epic: ItemRef | null): PluginAttachmentItem {
   const project = ticketProject(task);
   return {
     id: task.key,

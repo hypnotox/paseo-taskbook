@@ -2,31 +2,31 @@ import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { useSyncExternalStore } from "react";
 import {
   type Assignee,
+  archivedTasksRpc,
+  assignTaskRpc,
   type Board,
   type Boards,
   type CreateInput,
-  type Draft,
-  type DraftScope,
-  type FormFields,
-  type ItemRef,
-  type Project,
-  type Task,
-  type TaskEvent,
-  type UpdatePatch,
-  archivedTasksRpc,
-  assignTaskRpc,
   claimTaskRpc,
   createTaskRpc,
+  type Draft,
+  type DraftScope,
   deleteTaskRpc,
   draftClearRpc,
   draftGetRpc,
   draftPutRpc,
+  type FormFields,
   getTaskRpc,
+  type ItemRef,
+  type Project,
   projectsRpc,
   relatedTasksRpc,
   resolveTaskRpc,
   setBoardKeyRpc,
+  type Task,
+  type TaskEvent,
   taskHistoryRpc,
+  type UpdatePatch,
   undoTaskRpc,
   updateTaskRpc,
   watchTasks,
@@ -64,7 +64,11 @@ function subscribe(listener: () => void) {
 }
 
 export function useBoard(): BoardState {
-  return useSyncExternalStore(subscribe, () => state, () => state);
+  return useSyncExternalStore(
+    subscribe,
+    () => state,
+    () => state,
+  );
 }
 
 /** The board as this client has it now, for code outside components such as `/ptask`. */

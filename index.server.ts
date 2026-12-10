@@ -1,6 +1,12 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { taskTools } from "./server/agent-tools.js";
+import { ARCHIVE_CHECK_MS } from "./server/archive.js";
+import { Uploads } from "./server/attachments.js";
+import { attachmentReadApproval, ownToolApproval } from "./server/permissions.js";
+import { listProjects, nameResolver, projectOfAgent } from "./server/projects.js";
+import { HeldError, message, TaskStore, UnknownKeyError } from "./server/store.js";
 import { attachSearchRpc, searchAttachments } from "./shared/attach.js";
 import {
   readAttachmentRpc,
@@ -12,31 +18,25 @@ import {
   uploadFinishRpc,
 } from "./shared/attachments.js";
 import { DEFAULT_SETTINGS, taskbookSettings } from "./shared/settings.js";
-import { taskTools } from "./server/agent-tools.js";
-import { ARCHIVE_CHECK_MS } from "./server/archive.js";
-import { Uploads } from "./server/attachments.js";
-import { attachmentReadApproval, ownToolApproval } from "./server/permissions.js";
-import { listProjects, nameResolver, projectOfAgent } from "./server/projects.js";
-import { HeldError, TaskStore, UnknownKeyError, message } from "./server/store.js";
 import {
-  type Boards,
-  GLOBAL_BOARD,
-  type Project,
-  USER,
   archivedTasksRpc,
   assignTaskRpc,
+  type Boards,
   claimTaskRpc,
   createTaskRpc,
   deleteTaskRpc,
   draftClearRpc,
   draftGetRpc,
   draftPutRpc,
+  GLOBAL_BOARD,
   getTaskRpc,
+  type Project,
   projectsRpc,
   relatedTasksRpc,
   resolveTaskRpc,
   setBoardKeyRpc,
   taskHistoryRpc,
+  USER,
   undoTaskRpc,
   updateTaskRpc,
   watchTasks,
@@ -66,8 +66,8 @@ function guidance(project: Project | null, boards: Boards): string {
     "When the user mentions a key, read it with task_read. The task_* tools list, search, create and update items across projects; task_list leaves notes out unless asked for kind note. A task can belong to an epic on its board (parent); an epic's progress counts its done tasks. task_read lists an item's attached files (such as screenshots) with paths you can read; task_attach adds a local file to an item. Finished items are archived after a while: task_read and task_search still find them, task_list shows them with archived.",
     "Work on a task assigned to you: keep it current; when finished, set it to review (the user sets done). Do not take over an item another session holds unless the user says so.",
     "Notes are ideas the user wrote down quickly. To ingest one, process it to the end: discuss it with the user as far as needed, create the tasks or epics it calls for with task_create, then set the note to processed with task_update, passing their keys in produced; or set it discarded once the user agrees nothing should come of it.",
-    "A user message that starts with `/ptask KEY` (optionally `--take` and instructions) hands you that item: take it with task_update (assign \"me\", and for a task or epic status in_progress; takeover only with --take), read it with task_read, then run it (a task or epic: orient yourself, ask if anything is unclear, otherwise start) or ingest it (a note). The app usually does the taking and sends the ticket itself; it cannot for a session's first message.",
-    "A ticket the user attached to a message (text starting \"The user attached … from their Paseo task board\") hands you that item the same way as /ptask: follow its steps, taking it yourself. What the user writes in the message comes first.",
+    'A user message that starts with `/ptask KEY` (optionally `--take` and instructions) hands you that item: take it with task_update (assign "me", and for a task or epic status in_progress; takeover only with --take), read it with task_read, then run it (a task or epic: orient yourself, ask if anything is unclear, otherwise start) or ingest it (a note). The app usually does the taking and sends the ticket itself; it cannot for a session\'s first message.',
+    'A ticket the user attached to a message (text starting "The user attached … from their Paseo task board") hands you that item the same way as /ptask: follow its steps, taking it yourself. What the user writes in the message comes first.',
   ].join("\n");
 }
 
@@ -229,7 +229,7 @@ export default function contribute(server: PluginServerContext) {
 
   return () => {
     clearInterval(archiveTimer);
-    removeSettings();
+    void removeSettings();
     removeCreate();
     removeArchive();
     removePermission();

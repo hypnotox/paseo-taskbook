@@ -1,5 +1,5 @@
 import type { PluginAgentCommandContext } from "@getpaseo/plugin/client";
-import { type ItemRef, type Task, epicOf, refOf, ticketProject, ticketPrompt } from "../shared/tasks";
+import { epicOf, type ItemRef, refOf, type Task, ticketProject, ticketPrompt } from "../shared/tasks";
 import { postNotice } from "./notices";
 import { claimTask, currentBoard, relatedTasks } from "./store";
 
@@ -42,7 +42,11 @@ async function run({ agent, args, paseo, rpc }: PluginAgentCommandContext & { ar
   const [ref] = words.filter((word) => word !== "--take");
   if (!ref) throw new Error(USAGE);
   // The instructions keep their own line breaks: cut the key and flag off the original text.
-  const extra = args.replace(/--take\b/, "").trim().slice(ref.length).trim();
+  const extra = args
+    .replace(/--take\b/, "")
+    .trim()
+    .slice(ref.length)
+    .trim();
 
   const result = await claimTask(rpc, ref, { agentId: agent.id, title: agent.title }, takeover);
   if (!result.ok) throw new Error(result.reason === "unknown" ? `${result.message} ${USAGE}` : result.message);

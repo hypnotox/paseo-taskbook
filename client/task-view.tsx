@@ -1,7 +1,7 @@
 import { Icon, Markdown } from "@getpaseo/plugin/client/ui";
 import { type ReactNode, useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { type Assignee, KIND_LABEL, type Project, type Task, epicOf, sourcesOf } from "../shared/tasks";
+import { type Assignee, epicOf, KIND_LABEL, type Project, sourcesOf, type Task } from "../shared/tasks";
 import { AttachmentsSection, isImage } from "./attachments";
 import { restoreFrom } from "./drafts";
 import { ImageViewer } from "./image-viewer";
@@ -16,15 +16,15 @@ interface PanelProps {
   /** The item as it is now; the panel follows changes made elsewhere. */
   task: Task;
   /** The session the panel was opened from; offers to assign the item to it. */
-  session?: Assignee;
+  session?: Assignee | undefined;
   /** Puts a reference to the item into the agent's prompt. */
-  onInsert?(task: Task): void;
+  onInsert?: ((task: Task) => void) | undefined;
   /** Shown above the editor's title field; "Title" when absent. */
   editHeading?: string;
   /** The item was deleted. */
   onClosed(): void;
   /** Shown in the view as Close, for a panel inside a list (the session's dialog). */
-  onBack?(): void;
+  onBack?: (() => void) | undefined;
 }
 
 type Mode = { kind: "view" } | { kind: "edit" } | { kind: "image"; id: number };
@@ -71,6 +71,7 @@ export function TaskPanel({ theme, projects, task, session, onInsert, editHeadin
 /** Whether the item has an unsaved draft that differs from it; rechecked when the item changes. */
 function useDraftPending(task: Task): [boolean, () => void] {
   const [pending, setPending] = useState(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed by the item's id and last change; the object changes identity on each board push.
   useEffect(() => {
     let live = true;
     void loadDraft({ taskId: task.id }).then((draft) => {
@@ -102,9 +103,9 @@ function TaskView(props: {
   theme: Theme;
   projects: readonly Project[];
   task: Task;
-  session?: Assignee;
-  onInsert?(task: Task): void;
-  onBack?(): void;
+  session?: Assignee | undefined;
+  onInsert?: ((task: Task) => void) | undefined;
+  onBack?: (() => void) | undefined;
   onEdit(): void;
   onOpenImage(id: number): void;
 }) {
@@ -159,10 +160,16 @@ function TaskView(props: {
 
       {task.projectId || epic || sources.length > 0 ? (
         <View style={{ gap: 4 }}>
-          {task.projectId ? <Fact theme={theme} label="Project">{projectLabel(projects, task)}</Fact> : null}
+          {task.projectId ? (
+            <Fact theme={theme} label="Project">
+              {projectLabel(projects, task)}
+            </Fact>
+          ) : null}
           {epic ? <Fact theme={theme} label="Epic">{`${epic.key} · ${epic.title}`}</Fact> : null}
           {sources.length > 0 ? (
-            <Fact theme={theme} label="From">{sources.map((note) => `${note.key} · ${note.title}`).join("\n")}</Fact>
+            <Fact theme={theme} label="From">
+              {sources.map((note) => `${note.key} · ${note.title}`).join("\n")}
+            </Fact>
           ) : null}
         </View>
       ) : null}

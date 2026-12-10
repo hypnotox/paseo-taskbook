@@ -1,4 +1,4 @@
-import { type Draft, type DraftScope, type FormFields, type ItemStatus, type Task, boardIdOf, defaultStatus } from "../shared/tasks";
+import { boardIdOf, type Draft, type DraftScope, defaultStatus, type FormFields, type ItemStatus, type Task } from "../shared/tasks";
 
 /** What a new item starts with: a task (or an epic, chosen in the form), or a note. */
 export interface NewTask {
@@ -25,7 +25,7 @@ export function formOf(target: Task | NewTask): FormFields {
   return { kind, title: "", description: "", status: target.status ?? defaultStatus(kind), projectId: target.projectId, parentId: null };
 }
 
-export function sameFields(a: FormFields, b: FormFields): boolean {
+function sameFields(a: FormFields, b: FormFields): boolean {
   return (
     a.kind === b.kind &&
     a.title === b.title &&
@@ -55,7 +55,7 @@ export function restoreFrom(draft: Draft | null, target: Task | NewTask): Restor
 }
 
 /** Typing pauses this long before the draft is written. */
-export const DRAFT_DELAY_MS = 500;
+const DRAFT_DELAY_MS = 500;
 
 /** Where one editor's draft goes; errors are the sink's to report. */
 export interface DraftSink {

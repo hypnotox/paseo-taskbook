@@ -1,6 +1,6 @@
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
-import { Image, Pressable, Text, View, useWindowDimensions } from "react-native";
+import { Image, Pressable, Text, useWindowDimensions, View } from "react-native";
 import { DOWNLOAD_CHUNK_BYTES, readAttachmentRpc, sizeText } from "../shared/attachments";
 import type { Attachment } from "../shared/tasks";
 import { connected } from "./store";
@@ -44,6 +44,7 @@ type Shown =
 
 function useFullImage(attachment: Attachment): Shown {
   const [shown, setShown] = useState<Shown>({ state: "loading", bytes: 0 });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: an attachment never changes, so its id is enough; the object changes identity on each board push.
   useEffect(() => {
     let live = true;
     setShown({ state: "loading", bytes: 0 });
@@ -79,12 +80,18 @@ function useFullImage(attachment: Attachment): Shown {
  */
 export function ImageViewer(props: { theme: Theme; images: readonly Attachment[]; startId: number; onClose(): void }) {
   const { theme, images, onClose } = props;
-  const [index, setIndex] = useState(() => Math.max(0, images.findIndex((image) => image.id === props.startId)));
+  const [index, setIndex] = useState(() =>
+    Math.max(
+      0,
+      images.findIndex((image) => image.id === props.startId),
+    ),
+  );
   const [actual, setActual] = useState(false);
   const [width, setWidth] = useState(0);
   const window = useWindowDimensions();
   // The item may lose images while the viewer is open.
   const attachment = images[Math.min(index, images.length - 1)];
+  // biome-ignore lint/correctness/useExhaustiveDependencies: closes when the image disappears, not when the parent passes a new callback.
   useEffect(() => {
     if (!attachment) onClose();
   }, [attachment]);
@@ -116,16 +123,15 @@ function ViewerBody(props: {
   width: number;
   onWidth(width: number): void;
   maxHeight: number;
-  onPrevious?(): void;
-  onNext?(): void;
+  onPrevious?: (() => void) | undefined;
+  onNext?: (() => void) | undefined;
   onClose(): void;
 }) {
   const { theme, attachment, actual, width, maxHeight } = props;
   const { colors } = theme;
   const shown = useFullImage(attachment);
   // Fitted: shrunk to the space, never enlarged. 1:1 only matters when fitting shrinks it.
-  const scale =
-    shown.state === "ready" && width > 0 ? Math.min(1, width / shown.width, maxHeight / shown.height) : 1;
+  const scale = shown.state === "ready" && width > 0 ? Math.min(1, width / shown.width, maxHeight / shown.height) : 1;
   const shrunk = scale < 1;
   return (
     <View style={{ gap: 12 }}>
@@ -164,7 +170,11 @@ function ViewerBody(props: {
           <ScrollView style={{ maxHeight, width: "100%" }}>
             <ScrollView horizontal>
               <Pressable accessibilityRole="button" accessibilityLabel="Fit to the space" onPress={props.onToggle}>
-                <Image source={{ uri: shown.url }} accessibilityLabel={attachment.name} style={{ width: shown.width, height: shown.height }} />
+                <Image
+                  source={{ uri: shown.url }}
+                  accessibilityLabel={attachment.name}
+                  style={{ width: shown.width, height: shown.height }}
+                />
               </Pressable>
             </ScrollView>
           </ScrollView>

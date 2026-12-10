@@ -1,10 +1,10 @@
 import { useAgent } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
-import { Pressable, Text, View, useWindowDimensions } from "react-native";
-import { type Assignee, type ItemRef, type ItemStatus, STATUS_LABEL, type Task, epicOf, statusesOf } from "../shared/tasks";
+import { Pressable, Text, useWindowDimensions, View } from "react-native";
+import { type Assignee, epicOf, type ItemRef, type ItemStatus, STATUS_LABEL, statusesOf, type Task } from "../shared/tasks";
 import { updateTask, useBoard } from "./store";
-import { StatusChip, type Theme, statusColor, tint } from "./ui";
+import { StatusChip, statusColor, type Theme, tint } from "./ui";
 
 interface RowProps {
   theme: Theme;

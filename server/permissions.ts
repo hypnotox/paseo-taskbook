@@ -21,10 +21,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * treated as denied by Paseo's `OmpQuestionUi`, so the response must supply the
  * chosen option label under `updatedInput.answers`.
  */
-function ompToolApproval(
-  request: AgentPermissionRequest,
-  toolNames: readonly string[],
-): AgentPermissionResponse | undefined {
+function ompToolApproval(request: AgentPermissionRequest, toolNames: readonly string[]): AgentPermissionResponse | undefined {
   if (request.provider !== "omp" || request.kind !== "question" || request.name !== "OMP select") {
     return undefined;
   }
@@ -48,11 +45,7 @@ function ompToolApproval(
     .filter(isRecord)
     .map((option) => option.label)
     .filter((label): label is string => typeof label === "string");
-  const choice = labels.includes("Approve Once")
-    ? "Approve Once"
-    : labels.includes("Approve")
-      ? "Approve"
-      : undefined;
+  const choice = labels.includes("Approve Once") ? "Approve Once" : labels.includes("Approve") ? "Approve" : undefined;
   if (choice === undefined) return undefined;
   return { behavior: "allow", updatedInput: { answers: { [header]: choice } } };
 }
@@ -65,10 +58,7 @@ function ompToolApproval(
  * metadata and the tool in the description; omp sends an `OMP select` question
  * for the native host tool.
  */
-export function ownToolApproval(
-  request: AgentPermissionRequest,
-  toolNames: readonly string[],
-): AgentPermissionResponse | undefined {
+export function ownToolApproval(request: AgentPermissionRequest, toolNames: readonly string[]): AgentPermissionResponse | undefined {
   // Paseo names the MCP server and tool when it knows them; Antigravity's requests carry only this
   // since Paseo 0.20 (`name: "paseo.task_read"`). Not in paseo-continuity 0.1.1.
   if (request.mcp) {
@@ -125,10 +115,7 @@ function isInside(path: string, dir: string): boolean {
  * else: other tools, relative paths, paths that do not exist, and paths that leave the folder
  * through `..` or a symlink.
  */
-export function attachmentReadApproval(
-  request: AgentPermissionRequest,
-  attachmentsDir: string,
-): AgentPermissionResponse | undefined {
+export function attachmentReadApproval(request: AgentPermissionRequest, attachmentsDir: string): AgentPermissionResponse | undefined {
   if (request.kind !== "tool") return undefined;
   const path = readPathOf(request);
   if (path === undefined || !isAbsolute(path)) return undefined;

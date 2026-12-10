@@ -59,14 +59,7 @@ export function StatusChip(props: { theme: Theme; status: ItemStatus; selected?:
 }
 
 /** A small round toggle for filters and choices. */
-export function Chip(props: {
-  theme: Theme;
-  label: string;
-  selected?: boolean;
-  dot?: string;
-  icon?: string;
-  onPress(): void;
-}) {
+export function Chip(props: { theme: Theme; label: string; selected?: boolean; dot?: string; icon?: string; onPress(): void }) {
   const { colors } = props.theme;
   return (
     <Pressable
@@ -86,12 +79,8 @@ export function Chip(props: {
       })}
     >
       {props.dot ? <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: props.dot }} /> : null}
-      {props.icon ? (
-        <Icon name={props.icon} size={13} color={props.selected ? colors.accentForeground : colors.foregroundMuted} />
-      ) : null}
-      <Text style={{ fontSize: 13, color: props.selected ? colors.accentForeground : colors.foreground }}>
-        {props.label}
-      </Text>
+      {props.icon ? <Icon name={props.icon} size={13} color={props.selected ? colors.accentForeground : colors.foregroundMuted} /> : null}
+      <Text style={{ fontSize: 13, color: props.selected ? colors.accentForeground : colors.foreground }}>{props.label}</Text>
     </Pressable>
   );
 }
@@ -132,11 +121,7 @@ export function Button(props: {
 }
 
 export function Label({ theme, children }: { theme: Theme; children: ReactNode }) {
-  return (
-    <Text style={{ fontSize: 12, fontWeight: "600", color: theme.colors.foregroundMuted, marginBottom: 6 }}>
-      {children}
-    </Text>
-  );
+  return <Text style={{ fontSize: 12, fontWeight: "600", color: theme.colors.foregroundMuted, marginBottom: 6 }}>{children}</Text>;
 }
 
 export function inputStyle(theme: Theme, multiline = false) {

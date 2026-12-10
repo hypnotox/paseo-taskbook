@@ -28,7 +28,8 @@ function isDark(foreground: string): boolean | null {
   const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(foreground.trim())?.[1];
   if (!hex) return null;
   const full = hex.length === 3 ? [...hex].map((c) => c + c).join("") : hex;
-  const [r, g, b] = [0, 2, 4].map((i) => Number.parseInt(full.slice(i, i + 2), 16));
+  const channel = (i: number) => Number.parseInt(full.slice(i, i + 2), 16);
+  const [r, g, b] = [channel(0), channel(2), channel(4)];
   return 0.2126 * r + 0.7152 * g + 0.0722 * b > 128;
 }
 

@@ -3,36 +3,31 @@ import { open, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { z } from "zod";
+import { DOWNLOAD_CHUNK_BYTES, UPLOAD_CHUNK_BYTES } from "../shared/attachments.js";
 import {
   type Actor,
   type Assignee,
   type Attachment,
   type Board,
   type Boards,
-  type Changes,
-  type CreateInput,
-  DEFAULT_GLOBAL_KEY,
-  type Draft,
-  type DraftScope,
-  EVENT_TYPES,
-  type EventType,
-  type FormFields,
-  GLOBAL_BOARD,
-  type ItemRef,
-  SYSTEM,
-  type Series,
-  type Task,
-  type TaskEvent,
-  UNDOABLE_EVENTS,
-  type UpdatePatch,
   boardIdOf,
   byRecent,
+  type Changes,
+  type CreateInput,
   changesSchema,
   childrenOf,
   cleanKey,
   createInput,
+  DEFAULT_GLOBAL_KEY,
+  type Draft,
+  type DraftScope,
   defaultStatus,
+  EVENT_TYPES,
+  type EventType,
+  type FormFields,
   formatKey,
+  GLOBAL_BOARD,
+  type ItemRef,
   isFinal,
   itemStatusSchema,
   kindSchema,
@@ -41,14 +36,19 @@ import {
   progressOf,
   refOf,
   resolveKey,
+  type Series,
+  SYSTEM,
   seriesOf,
   statusesOf,
   suggestKey,
+  type Task,
+  type TaskEvent,
+  UNDOABLE_EVENTS,
+  type UpdatePatch,
   updatePatch,
 } from "../shared/tasks.js";
-import { DOWNLOAD_CHUNK_BYTES, UPLOAD_CHUNK_BYTES } from "../shared/attachments.js";
 import { archiveDue } from "./archive.js";
-import { type StagedFile, attachmentPath, itemDir, stageCopy } from "./attachments.js";
+import { attachmentPath, itemDir, type StagedFile, stageCopy } from "./attachments.js";
 import { backupDaily } from "./backups.js";
 import { deleteDraft, readDraft, writeDraft } from "./drafts.js";
 import { migrate } from "./schema.js";
@@ -194,9 +194,7 @@ export class TaskStore {
     const archived = this.read()
       .tasks.filter((item) => item.archivedAt !== null)
       .sort((a, b) => (b.archivedAt ?? "").localeCompare(a.archivedAt ?? "") || b.id - a.id);
-    const matching = archived.filter(
-      (item) => (boardId === null || boardIdOf(item.projectId) === boardId) && matchesText(item, query),
-    );
+    const matching = archived.filter((item) => (boardId === null || boardIdOf(item.projectId) === boardId) && matchesText(item, query));
     // The first item of a project is its newest archived one, whose name is the latest known.
     const projects = new Map<string, string | null>();
     for (const item of archived) {
@@ -220,7 +218,12 @@ export class TaskStore {
     const ids = new Set<number | null>([item.parentId, ...item.produced]);
     for (const other of tasks) if (other.parentId === id || other.produced.includes(id)) ids.add(other.id);
     for (const { changes } of readEvents(this.connection(), id)) {
-      for (const named of [changes.parentId?.old, changes.parentId?.new, ...(changes.produced?.old ?? []), ...(changes.produced?.new ?? [])]) {
+      for (const named of [
+        changes.parentId?.old,
+        changes.parentId?.new,
+        ...(changes.produced?.old ?? []),
+        ...(changes.produced?.new ?? []),
+      ]) {
         if (named !== undefined) ids.add(named);
       }
     }
@@ -342,9 +345,7 @@ export class TaskStore {
       const moved = projectId !== before.projectId;
       const kind = patch.kind ?? before.kind;
       // Refresh the remembered name whenever the item is saved, so renames carry over.
-      const projectName = projectId
-        ? (names.get(projectId) ?? (projectId === before.projectId ? before.projectName : null))
-        : null;
+      const projectName = projectId ? (names.get(projectId) ?? (projectId === before.projectId ? before.projectName : null)) : null;
       // Only a task has an epic, and only on its own board: a move or a kind change drops it.
       const keepsParent = kind === "task" && !moved;
       const after: Task = {
@@ -446,9 +447,7 @@ export class TaskStore {
    * small PNG, JPEG, WebP or GIF; null otherwise.
    */
   async thumbnail(attachmentId: number): Promise<string | null> {
-    const found = this.connection()
-      .prepare("SELECT item_id, name, mime, size, thumbnail FROM attachments WHERE id = ?")
-      .get(attachmentId);
+    const found = this.connection().prepare("SELECT item_id, name, mime, size, thumbnail FROM attachments WHERE id = ?").get(attachmentId);
     if (!found) throw new Error(`Attachment ${attachmentId} does not exist`);
     const row = thumbnailRow.parse(found);
     if (row.thumbnail) return row.thumbnail;
@@ -462,9 +461,7 @@ export class TaskStore {
    * and type. Throws for an attachment that is not an image.
    */
   async imageChunk(attachmentId: number, offset: number): Promise<{ data: string; size: number; mime: string }> {
-    const found = this.connection()
-      .prepare("SELECT item_id, name, mime, size, thumbnail FROM attachments WHERE id = ?")
-      .get(attachmentId);
+    const found = this.connection().prepare("SELECT item_id, name, mime, size, thumbnail FROM attachments WHERE id = ?").get(attachmentId);
     if (!found) throw new Error(`Attachment ${attachmentId} does not exist`);
     const row = thumbnailRow.parse(found);
     if (!row.mime.startsWith("image/")) throw new Error(`${row.name} is not an image.`);
@@ -563,7 +560,9 @@ export class TaskStore {
          VALUES (?, ?, (SELECT coalesce(max(position) + 1, 0) FROM board_former_keys WHERE board_id = ?))`,
       ).run(board.key, boardId, boardId);
       db.prepare("UPDATE boards SET key = ? WHERE id = ?").run(key, boardId);
-      return readState(db).boards[boardId];
+      const renamed = readState(db).boards[boardId];
+      if (!renamed) throw new Error(`The board ${boardId} disappeared while its key was renamed.`);
+      return renamed;
     });
   }
 
@@ -998,7 +997,8 @@ function validate(state: State, before: Task | null, after: Task): void {
       throw new Error(`${before.key} is the epic of ${children.map((child) => child.key).join(", ")}; remove them from it first.`);
     }
   }
-  if (after.produced.length > 0 && after.kind !== "note") throw new Error(`Only notes link to items they produced; ${name} is ${article(after.kind)}.`);
+  if (after.produced.length > 0 && after.kind !== "note")
+    throw new Error(`Only notes link to items they produced; ${name} is ${article(after.kind)}.`);
   for (const id of after.produced) {
     const target = state.tasks.find((candidate) => candidate.id === id);
     if (!target) throw new Error(`Item ${id} does not exist.`);
