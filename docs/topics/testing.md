@@ -13,7 +13,7 @@ paths:
 
 ## Never the live data
 
-Every test that opens a database gets its own temporary directory from `tempStores()` in `tests/helpers.ts`, which hands out `TaskStore`s and plain `DatabaseSync` connections on that directory and removes it after the test. Do not construct `TaskStore` with any other paths.
+Every test that opens a database gets its own temporary directory from `tempStores()` in `tests/helpers.ts`, which hands out `TaskStore`s and plain `DatabaseSync` connections on that directory and removes it after the test.
 
 `tests/server.test.ts` loads the real `index.server.ts`, which takes its data directory from `XDG_DATA_HOME` when the module loads. The file stubs that variable to a temporary directory before the dynamic import; keep any new test of `index.server.ts` in that file, or repeat the stub before importing it.
 

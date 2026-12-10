@@ -1,3 +1,132 @@
 # paseo-taskbook
 
-A task board for every Paseo project, shared with your agents. The documentation is being rewritten for this repository.
+A task board for every [Paseo](https://paseo.sh) project, in the Paseo apps on desktop and phone, shared with your agents. Write down an idea mid-prompt without putting it in the prompt, plan work as tasks and epics, and hand an item to an agent with `/ptask WEB-12` or by attaching it to a message. Agents read and change the same board through `task_*` tools.
+
+Each project has its own board, plus a global board for items without a project. There are three kinds of item:
+
+- **Tasks:** Backlog → Todo → In progress → Review → Done, or Cancelled. **Review means the work is finished and waits for you**: agents set it, you set Done or send it back.
+- **Epics** group the tasks of one board, with the task statuses and a progress count.
+- **Notes** are ideas written down quickly, to turn into tasks or epics later: Open → Processed, or Discarded.
+
+## Requirements
+
+- **Paseo 0.20.3+** with `pluginsEnabled` and `daemon.tools.enabled` (the agent tools need it).
+- The daemon's runtime provides `node:sqlite`; nothing else to install.
+
+## Installation
+
+```bash
+paseo daemon config set pluginsEnabled true
+paseo daemon config set daemon.tools.enabled true
+paseo plugin install git:hypnotox/paseo-taskbook
+```
+
+Run `paseo plugin ls` to confirm `taskbook` is `running`. **Each app asks once whether to allow the plugin** (desktop and phone separately); until you press Allow there, that app shows no board, pill or `/ptask`. The agent tools run in the daemon and work without the apps' consent; sessions get them when they next open.
+
+- **Update:** `paseo plugin update taskbook`. A reload restarts the plugin in every app and closes an open item; the editor's text is kept as a draft.
+- **Remove:** `paseo plugin remove taskbook`. The database and attached files stay (see [Your data](#your-data)).
+
+## Using the board
+
+- **Open it** with **Tasks** in the sidebar or **Open task board** in the Command Center. **Tasks** and **Notes** switch between the two lists; filter by project, Global and text (keys too). The task list is grouped by status, with Done and Cancelled collapsed; **By epic** groups it by epic. The sidebar entry counts the items in Review across all projects.
+- **Change a status** with the badge on the right of a row. Pressing the rest of the row opens the item read-only: its project, epic, source note, description as Markdown, attachments, progress or produced items, assignee, and its history. **Edit** opens the editor in place.
+- **In a session,** the pill above the composer shows the key of the item the session works on, or **Tasks** with the project's count of open tasks. It opens a dialog with the session's items, a new task (or **New note**) for the project, and the project's other unfinished work. From there you can **Assign to this session**, **Take over** or **Unassign**, and **Insert in prompt** puts `WEB-12 ("Title")` into the composer. The New workspace page has a **Tasks** field with the same dialog.
+- **Drafts:** the editor keeps unsaved text in the daemon, so a plugin reload, an app restart or an accidental close loses at most the last half second of typing, and the desktop app and the phone share it. Reopening the item restores it with **Discard** to go back; Save, Delete, Discard and Undo clear it.
+- **History and Undo:** an item's changes show newest first with who made them (you, a session, or Paseo). **Undo** reverts the latest change it can by writing the old values back as a new change; pressing it again goes one further. Creating an item, renaming a board key, a session's release of its items, and attachments cannot be undone; a deleted item is gone with its history.
+
+### Epics and notes
+
+- **Epics:** **New task**, then **Epic**; **Task** and **Epic** turn an item into the other while it has no tasks. Put a task in an epic of the same board under **Epic** in its editor. Progress counts done tasks out of all but cancelled ones (`Epic · 3/7`). A task moved to another board leaves its epic, and an epic that moves or is deleted leaves its tasks without one.
+- **Notes:** capture one with **New note** in a session's dialog, on the board, or in the Command Center. Processing links a note to the tasks and epics it produced (**Produced**, with **Link**); they show `From note WEB-n3`. `/ptask WEB-n3` hands a note to an agent to work through with you.
+
+### Attachments
+
+Saved tasks, epics and notes take files of up to **50 MB** each (a new item needs **Add** first): **Image…** or **File…**, dropping files on the area, or pasting (a copied screenshot works). Images are shrunk before sending: re-encoded as WebP with the long side at most 2560 px; GIFs, SVGs and images that are already small go as they are. Images show as previews; pressing one opens it at full resolution with 1:1 zoom and Previous/Next. **Remove** deletes the file. Moving an item or renaming its board's key keeps its files; **deleting the item deletes them.**
+
+### Archive
+
+Done and Cancelled tasks and epics, and Processed and Discarded notes, leave the board once their status has not changed for **14 days**; change it to 3, 7, 30, 60 or 90 days, or Never, in *Settings → Plugins → Taskbook*. The plugin checks at start, hourly, and when the setting changes. **Archived** on the board lists them, 50 at a time; they open and can be edited as usual. A status that is not final brings an item back, and so does `/ptask` or Undo on its `archived` change. Epics keep counting their archived tasks.
+
+### Keys
+
+A task's or epic's key is its board's key and a number, `WEB-12`; a note's has an `n`, `WEB-n3`. Global items use `T`. **Numbers are never reused**, not after a delete or a move.
+
+- **Board keys are upper-case:** `web-12` is not a key, and `/ptask` and the tools refuse it. The note marker may be typed `N`.
+- **A new board gets a suggested key** from the project name: the initials of a multi-word name (`paseo-continuity` → `PC`), else its first three letters (`webshop` → `WEB`). **Rename** it on the board while filtered to the project (or Global): 1–10 letters and digits, starting with a letter.
+- **Old keys keep working.** A renamed board keeps its former keys reserved, and an item moved to another board keeps answering to its old key.
+
+## Handing items to agents
+
+### /ptask
+
+`/ptask WEB-12 [instructions]` in a session's composer assigns the item to that session, sets a task or epic In progress (a note keeps its status), and sends the agent the whole ticket: key, title, kind, status, project, epic, description, the names of attached files, your instructions, and what to do. For a task or epic that is **run it**: orient, ask if anything is unclear, otherwise work, keep the item current, and set Review when done. For a note it is **ingest it**: discuss it with you, create the tasks or epics it calls for, and set it Processed with links to them, or Discarded once you agree.
+
+- **An item another session holds is refused** with that session's name; `/ptask WEB-12 --take` takes it over. Running it again in the holding session only resends the ticket. The message waits for a running turn instead of interrupting it.
+- An unknown or malformed key changes nothing: the error shows as a toast and the command goes back into the composer.
+- **As a new session's first message** the app cannot run `/ptask` (the session does not exist yet), so the agent receives the text; its system prompt tells it to take the item itself.
+- **Assignment follows the session.** Archiving a session releases its items. A session that continues another through [paseo-continuity](https://github.com/hypnotox/paseo-continuity)'s `handoff_session` takes over its predecessor's items.
+
+### Attaching items to a message
+
+**+ → Attach task or note** in any composer (New workspace, a new session, or a running one) searches the unfinished tasks and epics and open notes of every board by key or words (without a query, the 30 most recently changed items), and adds the picked items as chips. The agent receives each item's ticket with the same steps as `/ptask` and takes the item itself; **your message comes first**, so "only discuss it" or "don't take it" overrides the steps. If another session holds the item, the agent leaves it and tells you.
+
+Paseo filters the results again on key, title and the subtitle line, so a word that occurs only in an item's description usually finds nothing.
+
+### Agent tools
+
+Every interactive session gets these tools and a few lines in its system prompt about the board, its project's key, and how to treat keys, `/ptask` and attached tickets. The plugin approves its own tools, and agents' reads of attached files, in harness modes that ask first.
+
+| Tool | Does |
+|---|---|
+| `task_list` | Lists items, newest change first: by default the session project's tasks and epics in Backlog, Todo or In progress (Review excluded). `kind`, `status`, `mine`, `project` (`all`, `global`, a name, id or path) and `archived` narrow or widen it. |
+| `task_search` | Finds items whose key, title or description contains every query word, in every project, status and kind, archived ones too. |
+| `task_read` | One item by key with its description, assignee, epic or tasks and progress, produced items, former keys, last changes, and attached files with their paths. |
+| `task_create` | Adds a task, epic or note, to the session's project unless told otherwise. |
+| `task_update` | Changes the fields passed, including `assign` (`me`, `none` or a session id), `parent` and a note's `produced` links. Taking a held item needs `takeover`. |
+| `task_attach` | Copies a local file to an item. |
+| `task_delete` | Deletes an item for good, with its files. |
+| `task_projects` | Lists the projects with their keys and counts of open tasks and notes. |
+
+## Your data
+
+The daemon keeps everything in one SQLite database, `$XDG_DATA_HOME/paseo-taskbook/taskbook.db` (by default `~/.local/share/paseo-taskbook/`), with attached files beside it in `attachments/`. The archive setting lives in Paseo's plugin settings. Every app subscribes to the daemon, so the desktop app, the phone and agents see the same board live.
+
+You can read or edit the database with `sqlite3` while the plugin runs. Agents' tools see a hand edit at once; the apps see it with the next change made through the plugin. Keep write transactions short: the plugin waits at most a second for a lock, then its change fails. A hand edit writes no history, and Undo of an earlier change to the same field puts that change's old value back over it. The rules the plugin keeps that SQLite does not check are in [docs/topics/store.md](docs/topics/store.md).
+
+### Backups and restoring one
+
+The plugin copies the database once per calendar day to `backups/taskbook-<date>.db`, at start and at the first hourly check after midnight, and keeps the newest 7. To restore a copy while the plugin runs:
+
+```bash
+cd ~/.local/share/paseo-taskbook
+sqlite3 taskbook.db ".restore 'backups/taskbook-<date>.db'"
+```
+
+This replaces everything, the number counters too, so numbers given out since the copy can be given out again. **The copies hold the database, not the attached files**: after a restore, files attached since stay in `attachments/` without a row, and attachments removed since come back as rows whose files are gone. Copy `attachments/` yourself to keep them in step. To revert one item's change, use Undo instead.
+
+### Going back to an older version
+
+A version with a new database schema migrates the database when it first opens it, and an older version then refuses to open it. The day's backup is made after that migration, so **copy the database yourself before updating** across a schema change:
+
+```bash
+sqlite3 ~/.local/share/paseo-taskbook/taskbook.db ".backup '/somewhere/safe/taskbook.db'"
+```
+
+To go back, restore that copy (or an older day's) with `.restore` as above, then switch to the older version with `paseo plugin update taskbook --ref <tag or commit>`. Items and changes made since are lost.
+
+## Development
+
+Development requires **Node.js 22.18+**. No lockfile is committed.
+
+```bash
+npm install
+npm run format    # apply formatting and import order
+npm run check     # format, lint, typecheck, dead code, tests
+./awf check       # docs and workflow files
+```
+
+See [AGENTS.md](AGENTS.md) for contributor rules and `docs/topics/` for how the plugin works inside.
+
+## License
+
+[AGPL-3.0-only](LICENSE). See [NOTICE](NOTICE).
