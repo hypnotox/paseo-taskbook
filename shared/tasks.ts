@@ -14,7 +14,6 @@ export const KIND_LABEL: Record<Kind, string> = { task: "Task", epic: "Epic", no
 /** Task and epic statuses in workflow order. */
 export const STATUSES = ["backlog", "todo", "in_progress", "review", "done", "cancelled"] as const;
 export type Status = (typeof STATUSES)[number];
-export const statusSchema = z.enum(STATUSES);
 
 /** Note statuses: open until processed into tasks or epics, or discarded. */
 export const NOTE_STATUSES = ["open", "processed", "discarded"] as const;
@@ -176,10 +175,11 @@ export type Board = z.infer<typeof boardSchema>;
 export type Boards = Record<string, Board>;
 
 /**
- * What a history event did. `created` and `migrated` (imported from tasks.json) start an item's
- * history; `undone` reverts an earlier event; `attached` and `detached` add or remove a file, which
- * Undo skips; `archived` is the plugin archiving a finished item. The others are changes Undo can
- * revert, and so is `archived`, which brings the item back.
+ * What a history event did. `created` and `migrated` start an item's history; `migrated` marks an
+ * item imported from the `tasks.json` of versions before SQLite and is no longer written. `undone`
+ * reverts an earlier event; `attached` and `detached` add or remove a file, which Undo skips;
+ * `archived` is the plugin archiving a finished item. The others are changes Undo can revert, and
+ * so is `archived`, which brings the item back.
  */
 export const EVENT_TYPES = [
   "created",

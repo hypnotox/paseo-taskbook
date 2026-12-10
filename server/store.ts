@@ -51,7 +51,6 @@ import { archiveDue } from "./archive.js";
 import { type StagedFile, attachmentPath, itemDir, stageCopy } from "./attachments.js";
 import { backupDaily } from "./backups.js";
 import { deleteDraft, readDraft, writeDraft } from "./drafts.js";
-import { importLegacy, readLegacy } from "./legacy.js";
 import { migrate } from "./schema.js";
 
 /** Resolves a project id to its current name; null when unknown. */
@@ -107,8 +106,6 @@ export interface ArchivedPage {
 export interface StoreFiles {
   /** The SQLite database. */
   database: string;
-  /** The old JSON store, imported once when the database does not exist yet. */
-  legacy: string;
   /** Directory of the daily copies. */
   backups: string;
   /** Directory of the attachment files, one folder per item; see `server/attachments.ts`. */
@@ -707,20 +704,17 @@ function configure(db: DatabaseSync): void {
 }
 
 /**
- * Builds a new database under a temporary name, importing `tasks.json` when it exists, then moves
- * it into place and renames `tasks.json` to `tasks.json.migrated`. A failure leaves both as they
- * were, and the next open tries again.
+ * Builds a new database under a temporary name with the global board, then moves it into place.
+ * A failure leaves nothing behind, and the next open tries again.
  */
 function createDatabase(files: StoreFiles): void {
   const temp = `${files.database}.new`;
   removeDatabase(temp);
-  const legacy = existsSync(files.legacy) ? readLegacy(files.legacy) : null;
   const db = new DatabaseSync(temp);
   try {
     configure(db);
     migrate(db);
-    if (legacy) importLegacy(db, legacy, now());
-    else db.prepare("INSERT INTO boards (id, key) VALUES (?, ?)").run(GLOBAL_BOARD, DEFAULT_GLOBAL_KEY);
+    db.prepare("INSERT INTO boards (id, key) VALUES (?, ?)").run(GLOBAL_BOARD, DEFAULT_GLOBAL_KEY);
   } catch (err) {
     db.close();
     removeDatabase(temp);
@@ -729,7 +723,6 @@ function createDatabase(files: StoreFiles): void {
   // Closing checkpoints the WAL into the file, so renaming the file alone moves everything.
   db.close();
   renameSync(temp, files.database);
-  if (legacy) renameSync(files.legacy, `${files.legacy}.migrated`);
 }
 
 function removeDatabase(path: string): void {

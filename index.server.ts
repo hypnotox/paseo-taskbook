@@ -46,7 +46,6 @@ const DATA_HOME = process.env.XDG_DATA_HOME || join(homedir(), ".local/share");
 const DATA_DIR = join(DATA_HOME, "paseo-taskbook");
 const FILES = {
   database: join(DATA_DIR, "taskbook.db"),
-  legacy: join(DATA_DIR, "tasks.json"),
   backups: join(DATA_DIR, "backups"),
   attachments: join(DATA_DIR, "attachments"),
 };
