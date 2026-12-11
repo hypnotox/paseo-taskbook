@@ -132,15 +132,38 @@ describe("task_create and task_update", () => {
     expect((await store.resolve("ALP-2"))?.parentId).toBeNull();
   });
 
-  it("add produced keys to a note's links", async () => {
+  it("add produced keys to a note's links, also when updates overlap", async () => {
     const { store } = await temp.board();
     const call = tools(store);
     await call("task_create", { title: "idea", kind: "note" });
     await call("task_create", { title: "one" });
     await call("task_create", { title: "two" });
+    await call("task_create", { title: "three" });
     await call("task_update", { key: "ALP-n1", produced: ["ALP-1"] });
-    await call("task_update", { key: "ALP-n1", produced: ["ALP-2"] });
-    expect((await store.resolve("ALP-n1"))?.produced).toHaveLength(2);
+    const [first, second] = await Promise.all([
+      call("task_update", { key: "ALP-n1", produced: ["ALP-2"] }),
+      call("task_update", { key: "ALP-n1", produced: ["ALP-3"] }),
+    ]);
+    expect(first.isError).toBeFalsy();
+    expect(second.isError).toBeFalsy();
+    expect((await store.resolve("ALP-n1"))?.produced).toHaveLength(3);
+  });
+
+  it("leaves the assignee unchanged when an update fails validation", async () => {
+    const { store } = await temp.board();
+    const call = tools(store);
+    await call("task_create", { title: "task" });
+    const task = await store.resolve("ALP-1");
+    const failed = await call("task_update", { key: "ALP-1", assign: "me", status: "processed" });
+    expect(failed.isError).toBe(true);
+    expect((await store.resolve("ALP-1"))?.assignee).toBeNull();
+    expect(await store.history(task?.id ?? 0)).toHaveLength(1);
+
+    // Unassigning fails atomically with an invalid field change too.
+    await call("task_update", { key: "ALP-1", assign: "me" });
+    const failedUnassign = await call("task_update", { key: "ALP-1", assign: "none", status: "processed" });
+    expect(failedUnassign.isError).toBe(true);
+    expect((await store.resolve("ALP-1"))?.assignee?.agentId).toBe("a1");
   });
 
   it("record the agent as actor and refuse taking a held item without takeover, changing nothing", async () => {

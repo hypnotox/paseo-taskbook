@@ -194,7 +194,7 @@ export async function updateItem(store: TaskStore, paseo: Paseo, id: number, pat
   const places = before === null ? null : await placesForMove(store, paseo, before, patch);
   const { result, released } =
     places === null
-      ? { result: await store.update(id, patch, USER, dryRun), released: [] }
+      ? { result: await store.update(id, patch, USER, { dryRun }), released: [] }
       : await store.updateReleasing(id, patch, USER, { places, actor: USER, dryRun });
   // The user and the agent know the item by the key it had before the move.
   const key = before?.key ?? result.key;

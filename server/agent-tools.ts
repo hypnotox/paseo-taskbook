@@ -373,16 +373,17 @@ export function taskTools(store: TaskStore) {
         const current = await itemOf(access, store, key);
         const target = project === undefined ? undefined : targetOf(access, project);
         const parentId = parent === undefined ? undefined : await parentIdOf(access, store, parent);
-        const links =
+        const addProduced =
           produced === undefined
             ? undefined
-            : [...current.produced, ...(await Promise.all(produced.map((ref) => itemOf(access, store, ref)))).map((item) => item.id)];
+            : (await Promise.all(produced.map((ref) => itemOf(access, store, ref)))).map((item) => item.id);
         // Whoever holds the item when the call is done must reach the project it is in then.
         const assignee = assign === undefined ? undefined : await assigneeFor(access, store, context, assign, current, target);
         if (assign === undefined && target) await checkHolderReaches(access, store, context.paseo, current, target);
-        // Assign first: an item held elsewhere stays unchanged.
-        if (assignee !== undefined) await store.assign(current.id, assignee, takeover, actorOf(context));
-        const task = await store.update(current.id, { ...patch, projectId: target?.id, parentId, produced: links }, actorOf(context));
+        const task = await store.update(current.id, { ...patch, projectId: target?.id, parentId }, actorOf(context), {
+          addProduced,
+          assignment: assignee === undefined ? undefined : { assignee, takeover },
+        });
         return `Updated:\n${full(task, await store.list(), access)}`;
       }),
     }),

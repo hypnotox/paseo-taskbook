@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
-import { assignRefusal, predecessorOf, reachesNothing, settledAccess } from "./server/access.js";
+import { assignWithAccess, predecessorOf, reachesNothing, settledAccess } from "./server/access.js";
 import { taskTools } from "./server/agent-tools.js";
 import { ARCHIVE_CHECK_MS } from "./server/archive.js";
 import { Uploads } from "./server/attachments.js";
@@ -114,12 +114,7 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(deleteTaskRpc, async ({ id }) => ({ deleted: await store.delete(id, USER) }));
   // The receiving session must reach the item's project, whoever assigns it; `/ptask` widens instead.
-  server.handle(assignTaskRpc, async ({ id, assignee, takeover }, { paseo }) => {
-    const task = assignee ? await store.get(id) : null;
-    const refusal = task && assignee ? await assignRefusal(store, paseo, assignee.agentId, task) : null;
-    if (refusal !== null) throw new Error(refusal);
-    return store.assign(id, assignee, takeover, USER);
-  });
+  server.handle(assignTaskRpc, ({ id, assignee, takeover }, { paseo }) => assignWithAccess(store, paseo, id, assignee, takeover, USER));
   // A new link gets its folder's name and root path now; without Paseo's list, at the next read.
   const withFolderNames = async (linked: Project, paseo: PluginHandlerContext["paseo"]): Promise<Project> => {
     await paseoProjects(paseo, store).catch(report);

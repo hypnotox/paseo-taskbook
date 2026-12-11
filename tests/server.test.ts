@@ -923,6 +923,41 @@ describe("the apps' changes that release items for lost access", () => {
     expect((await hold("ALP-1")).assignee).toEqual(first);
   });
 
+  it("rechecks access against the item's current project when a move lands during assignment", async () => {
+    const base = fakePaseo({ a1: "first session" });
+    let onLookup: (() => Promise<void>) | null = null;
+    const paseo = {
+      ...base,
+      agents: {
+        ref: (id: string) => {
+          const ref = base.agents.ref(id);
+          return {
+            ...ref,
+            refresh: async () => {
+              const run = onLookup;
+              onLookup = null;
+              if (run) await run();
+              return ref.refresh();
+            },
+          };
+        },
+      },
+    } as typeof base;
+    const { call } = start(ready(0), paseo);
+    const alpha = (await call<ProjectChange>(createProjectRpc, { name: "alpha", key: "ALP", paseoProjectId: "prj_a" })).project;
+    const beta = (await call<ProjectChange>(createProjectRpc, { name: "beta", key: "BET" })).project;
+    const task = await call<Task>(createTaskRpc, { title: "moves mid-assign", projectId: alpha.id });
+
+    // Move the item into beta while assignTaskRpc is awaiting Paseo for a1's folder.
+    onLookup = async () => {
+      await call(updateTaskRpc, { id: task.id, patch: { projectId: beta.id } });
+    };
+    await expect(call(assignTaskRpc, { id: task.id, assignee: first })).rejects.toThrow(
+      /BET-1 is in the project beta \(BET\), which is outside the access of “first session”/,
+    );
+    expect((await call<{ task: Task }>(getTaskRpc, { id: task.id })).task.assignee).toBeNull();
+  });
+
   it("previews an access change from the Access row as the change then releases it, and sets it by project id", async () => {
     const { call, beta, gamma, hold, preview, keysOf, item, watch } = await board();
     await call(setAccessRpc, { agentId: "a1", access: "all" });

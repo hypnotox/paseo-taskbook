@@ -12,7 +12,7 @@ import {
   sameName,
   type TaskProjectId,
 } from "../shared/projects.js";
-import { type Assignee, projectKeyOf, projectOfKey, SYSTEM, type Task } from "../shared/tasks.js";
+import { type Actor, type Assignee, projectKeyOf, projectOfKey, SYSTEM, type Task } from "../shared/tasks.js";
 import { noProjectReason, sessionLocation, sessionPlace } from "./projects.js";
 import { ArchivedProjectError, type TaskStore, UnknownKeyError } from "./store.js";
 
@@ -345,27 +345,56 @@ export async function checkHolderReaches(access: Access, store: TaskStore, paseo
   );
 }
 
+/** Internal signal: the receiving session's stored access alone does not cover the item, so ask Paseo where it is. */
+class NeedsSessionPlace extends Error {}
+
 /**
- * Why the user cannot assign `task` to the session `agentId`; null when that session's access
- * covers the item's project. Assigning checks the receiving session's access, whoever assigns. Paseo
- * is asked only when the added projects or `all` do not cover the project already, for the
- * session's own project. Leaves an archived item or project to the store, whose refusal says what
- * to restore. Throws, naming the session, when a Paseo call fails.
+ * Assigns `id` to `assignee` (or unassigns with null) while checking inside the store's write
+ * transaction that the receiving session's access covers the item's current project, so a
+ * concurrent move, unlink or access change cannot leave an item held outside its holder's access.
+ * Paseo is asked where the session is only when `all` or added projects do not cover the project
+ * already. Leaves missing, archived-item and archived-project errors to the store, and throws,
+ * naming the session, when a Paseo call fails.
  */
-export async function assignRefusal(store: TaskStore, paseo: Paseo, agentId: string, task: Task): Promise<string | null> {
-  const projects = await store.projects();
-  const project = projects.find((candidate) => candidate.id === task.projectId);
-  if (!project || project.archivedAt !== null || task.archivedAt !== null) return null;
-  if (accessCovers((await store.access(agentId)).access, { kind: "none" }, project)) return null;
-  const found = await sessionPlace(paseo, agentId);
-  if (!found) return `Paseo no longer knows the session ${agentId}, so ${task.key} cannot be assigned to it.`;
-  const session = await settledAccess({ id: agentId, metadata: found.session.metadata }, store);
-  if (accessCovers(session, projectOfPaseo(projects, found.paseoProjectId), project)) return null;
-  const name = `“${found.session.title ?? agentId}”`;
-  return (
-    `${task.key} is in the project ${projectText(project)}, which is outside the access of ${name}. ` +
-    `Add ${project.key} under Access in that session's Tasks dialog, or type ${widenCommand(session, projects, project.key)} or /ptask ${task.key} in that session.`
-  );
+export async function assignWithAccess(
+  store: TaskStore,
+  paseo: Paseo,
+  id: number,
+  assignee: Assignee | null,
+  takeover: boolean,
+  actor: Actor,
+): Promise<Task> {
+  if (!assignee) return store.assign(id, null, takeover, actor);
+  const fast = await store
+    .assign(id, assignee, takeover, actor, ({ task, projects, access }) => {
+      const project = projects.find((candidate) => candidate.id === task.projectId);
+      if (!project || !access || !accessCovers(access, { kind: "none" }, project)) throw new NeedsSessionPlace();
+    })
+    .catch((err: unknown) => {
+      if (err instanceof NeedsSessionPlace) return null;
+      throw err;
+    });
+  if (fast !== null) return fast;
+
+  const found = await sessionPlace(paseo, assignee.agentId);
+  if (!found) {
+    // Run through `store.assign` so missing or archived errors still win if the item changed meanwhile.
+    return store.assign(id, assignee, takeover, actor, ({ task }) => {
+      throw new Error(`Paseo no longer knows the session ${assignee.agentId}, so ${task.key} cannot be assigned to it.`);
+    });
+  }
+  await settledAccess({ id: assignee.agentId, metadata: found.session.metadata }, store);
+  return store.assign(id, assignee, takeover, actor, ({ task, projects, access }) => {
+    const project = projects.find((candidate) => candidate.id === task.projectId);
+    if (!project) throw new Error(`Project ${task.projectId} does not exist.`);
+    if (access && accessCovers(access, projectOfPaseo(projects, found.paseoProjectId), project)) return;
+    const session = access ?? { all: false, added: [] };
+    const name = `“${found.session.title ?? assignee.agentId}”`;
+    throw new Error(
+      `${task.key} is in the project ${projectText(project)}, which is outside the access of ${name}. ` +
+        `Add ${project.key} under Access in that session's Tasks dialog, or type ${widenCommand(session, projects, project.key)} or /ptask ${task.key} in that session.`,
+    );
+  });
 }
 
 /**

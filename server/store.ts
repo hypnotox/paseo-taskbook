@@ -173,6 +173,24 @@ export interface Releasing<T> {
   released: Task[];
 }
 
+/** Extra behavior for `TaskStore.update` inside the same write transaction. */
+export interface UpdateOptions {
+  /** Rolls back the transaction and returns the item as the change would leave it. */
+  dryRun?: boolean | undefined;
+  /** Assigns or unassigns the item in the same transaction; fails the whole update on `HeldError` or validation error. */
+  assignment?: { assignee: Assignee | null; takeover: boolean } | undefined;
+  /** Item ids added to a note's `produced` links inside the transaction, preserving links added concurrently. */
+  addProduced?: readonly number[] | undefined;
+}
+
+/** The current item, projects and receiving session's access inside `TaskStore.assign`'s transaction. */
+export interface AssignState {
+  task: Task;
+  projects: readonly Project[];
+  /** The receiving session's current access; null when unassigning. */
+  access: SessionAccess | null;
+}
+
 export interface ArchivedQuery {
   query: string;
   /** One project; null for every project. */
@@ -419,12 +437,12 @@ export class TaskStore {
    * Changes the fields `patch` names. A move to another project, which must exist and not be
    * archived, gives a new number there and removes the epic unless the patch names one in the
    * target project; an epic that moves leaves its tasks behind without an epic. Throws
-   * `ArchivedItemError` for an archived item, whatever the patch. With `dryRun`, writes nothing and
-   * returns the item as the change would leave it.
+   * `ArchivedItemError` for an archived item, whatever the patch. `options` can also assign the
+   * item, add `produced` links to the current ones, or run as a `dryRun` in the same transaction.
    */
-  async update(id: number, patchInput: UpdatePatch, actor: Actor, dryRun = false): Promise<Task> {
+  async update(id: number, patchInput: UpdatePatch, actor: Actor, options: UpdateOptions = {}): Promise<Task> {
     const patch = updatePatch.parse(patchInput);
-    return this.transaction((db) => updateItem(db, id, patch, actor), dryRun);
+    return this.transaction((db) => updateItem(db, id, patch, actor, options), options.dryRun);
   }
 
   /**
@@ -563,11 +581,20 @@ export class TaskStore {
 
   /**
    * Assigns the item to `assignee`, or unassigns it with null. Throws `HeldError` when another
-   * session holds it and `takeover` is false.
+   * session holds it and `takeover` is false. `guard`, if given, runs inside the write transaction
+   * against the item's current state and can throw to abort without writing.
    */
-  async assign(id: number, assignee: Assignee | null, takeover: boolean, actor: Actor): Promise<Task> {
+  async assign(
+    id: number,
+    assignee: Assignee | null,
+    takeover: boolean,
+    actor: Actor,
+    guard?: (state: AssignState) => void,
+  ): Promise<Task> {
     return this.transaction((db) => {
-      const before = changeable(readState(db), id);
+      const state = readState(db);
+      const before = changeable(state, id);
+      guard?.({ task: before, projects: state.projects, access: assignee ? readAccess(db, assignee.agentId).access : null });
       if (assignee && !takeover && before.assignee && before.assignee.agentId !== assignee.agentId) throw new HeldError(before);
       commit(db, before, { ...before, assignee, releasedFrom: null }, { type: "assigned", actor, at: now() });
       return taskById(db, id);
@@ -1524,15 +1551,28 @@ function validate(state: State, before: Task | null, after: Task): void {
 /**
  * Changes the fields `patch` names (see `TaskStore.update`) and returns the item as it is afterwards.
  */
-function updateItem(db: DatabaseSync, id: number, patch: z.infer<typeof updatePatch>, actor: Actor): Task {
+function updateItem(
+  db: DatabaseSync,
+  id: number,
+  patch: z.infer<typeof updatePatch>,
+  actor: Actor,
+  options: Pick<UpdateOptions, "assignment" | "addProduced"> = {},
+): Task {
   const state = readState(db);
   const before = changeable(state, id);
+  const { assignment, addProduced } = options;
+  if (assignment?.assignee && !assignment.takeover && before.assignee && before.assignee.agentId !== assignment.assignee.agentId) {
+    throw new HeldError(before);
+  }
   const at = now();
   const project = activeProject(state.projects, patch.projectId ?? before.projectId);
   const moved = project.id !== before.projectId;
   const kind = patch.kind ?? before.kind;
   // Only a task has an epic, and only in its own project: a move or a kind change drops it.
   const keepsParent = kind === "task" && !moved;
+  const baseProduced = patch.produced ?? before.produced;
+  const produced =
+    patch.produced === undefined && addProduced === undefined ? before.produced : [...new Set([...baseProduced, ...(addProduced ?? [])])];
   const after: Task = {
     ...before,
     kind,
@@ -1540,9 +1580,11 @@ function updateItem(db: DatabaseSync, id: number, patch: z.infer<typeof updatePa
     description: patch.description ?? before.description,
     status: patch.status ?? before.status,
     parentId: patch.parentId !== undefined ? patch.parentId : keepsParent ? before.parentId : null,
-    produced: patch.produced === undefined ? before.produced : [...new Set(patch.produced)],
+    produced,
     projectId: project.id,
     projectName: project.name,
+    assignee: assignment === undefined ? before.assignee : assignment.assignee,
+    releasedFrom: assignment === undefined ? before.releasedFrom : null,
   };
   validate(state, before, after);
   if (moved) {
@@ -1550,7 +1592,9 @@ function updateItem(db: DatabaseSync, id: number, patch: z.infer<typeof updatePa
     after.number = allocate(db, project.id, seriesOf(kind));
     if (before.kind === "epic") unparentChildren(db, state, before, actor, at);
   }
-  commit(db, before, after, { type: "updated", actor, at });
+  const onlyAssign =
+    assignment !== undefined && Object.keys(diff(before, after)).every((field) => field === "assignee" || field === "releasedFrom");
+  commit(db, before, after, { type: onlyAssign ? "assigned" : "updated", actor, at });
   return taskById(db, id);
 }
 
