@@ -148,7 +148,7 @@ describe("the editor's draft writer", () => {
     expect(calls).toEqual(["put typed"]);
   });
 
-  it("clears on Save, Delete, Discard and Undo, and nothing writes the draft back after Save or Delete", () => {
+  it("clears on Save, Delete and Discard, and nothing writes the draft back after Save or Delete", () => {
     const saved = writer();
     saved.draftWriter.edit(fields("typed"));
     saved.draftWriter.finish();
@@ -163,12 +163,13 @@ describe("the editor's draft writer", () => {
     discarded.elapse();
     expect(discarded.calls).toEqual(["clear"]);
 
-    const undone = writer();
-    undone.draftWriter.edit(fields("typed"));
-    undone.draftWriter.rebase(fields("undone"), "t1");
-    undone.elapse();
-    undone.draftWriter.edit(fields("undone"));
-    undone.draftWriter.flush();
-    expect(undone.calls).toEqual(["clear"]);
+    // The form's Discard shows the stored item again, which may have changed since.
+    const rebased = writer();
+    rebased.draftWriter.edit(fields("typed"));
+    rebased.draftWriter.rebase(fields("stored since"), "t1");
+    rebased.elapse();
+    rebased.draftWriter.edit(fields("stored since"));
+    rebased.draftWriter.flush();
+    expect(rebased.calls).toEqual(["clear"]);
   });
 });

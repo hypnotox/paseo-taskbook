@@ -31,8 +31,8 @@ Run `paseo plugin ls` to confirm `taskbook` is `running`. **Each app asks once w
 - **Open it** with **Tasks** in the sidebar or **Open task board** in the Command Center. **Tasks** and **Notes** switch between the two lists; filter by project, Global and text (keys too). The task list is grouped by status, with Done and Cancelled collapsed; **By epic** groups it by epic. The sidebar entry counts the items in Review across all projects.
 - **Change a status** with the badge on the right of a row. Pressing the rest of the row opens the item read-only: its project, epic, source note, description as Markdown, attachments, progress or produced items, assignee, and its history. **Edit** opens the editor in place.
 - **In a session,** the pill above the composer shows the key of the item the session works on, or **Tasks** with the project's count of open tasks. It opens a dialog with the session's items, a new task (or **New note**) for the project, and the project's other unfinished work. From there you can **Assign to this session**, **Take over** or **Unassign**, and **Insert in prompt** puts `WEB-12 ("Title")` into the composer. The New workspace page has a **Tasks** field with the same dialog.
-- **Drafts:** the editor keeps unsaved text in the daemon, so a plugin reload, an app restart or an accidental close loses at most the last half second of typing, and the desktop app and the phone share it. Reopening the item restores it with **Discard** to go back; Save, Delete, Discard and Undo clear it.
-- **History and Undo:** an item's changes show newest first with who made them (you, a session, or Paseo). **Undo** reverts the latest change it can by writing the old values back as a new change; pressing it again goes one further. Creating an item, renaming a board key, a session's release of its items, and attachments cannot be undone; a deleted item is gone with its history.
+- **Drafts:** the editor keeps unsaved text in the daemon, so a plugin reload, an app restart or an accidental close loses at most the last half second of typing, and the desktop app and the phone share it. Reopening the item restores it with **Discard** to go back; Save, Delete and Discard clear it.
+- **History:** an item's changes show newest first with who made them (you, a session, or Paseo). The apps cannot revert a change; the old values stay in the database's event records (see [Your data](#your-data)). A deleted item is gone with its history.
 
 ### Epics and notes
 
@@ -45,7 +45,7 @@ Saved tasks, epics and notes take files of up to **50 MB** each (a new item need
 
 ### Archive
 
-Done and Cancelled tasks and epics, and Processed and Discarded notes, leave the board once their status has not changed for **14 days**; change it to 3, 7, 30, 60 or 90 days, or Never, in *Settings → Plugins → Taskbook*. The plugin checks at start, hourly, and when the setting changes. **Archived** on the board lists them, 50 at a time; they open and can be edited as usual. A status that is not final brings an item back, and so does `/ptask` or Undo on its `archived` change. Epics keep counting their archived tasks.
+Done and Cancelled tasks and epics, and Processed and Discarded notes, leave the board once their status has not changed for **14 days**; change it to 3, 7, 30, 60 or 90 days, or Never, in *Settings → Plugins → Taskbook*. The plugin checks at start, hourly, and when the setting changes. **Archived** on the board lists them, 50 at a time; they open and can be edited as usual. **Restore** in an archived item's view brings it back with its status unchanged; it is archived again once the set days have passed since the restore. A status that is not final brings an item back too, and so does `/ptask`. Epics keep counting their archived tasks.
 
 ### Keys
 
@@ -91,7 +91,7 @@ Every interactive session gets these tools and a few lines in its system prompt 
 
 The daemon keeps everything in one SQLite database, `$XDG_DATA_HOME/paseo-taskbook/taskbook.db` (by default `~/.local/share/paseo-taskbook/`), with attached files beside it in `attachments/`. The archive setting lives in Paseo's plugin settings. Every app subscribes to the daemon, so the desktop app, the phone and agents see the same board live.
 
-You can read or edit the database with `sqlite3` while the plugin runs. Agents' tools see a hand edit at once; the apps see it with the next change made through the plugin. Keep write transactions short: the plugin waits at most a second for a lock, then its change fails. A hand edit writes no history, and Undo of an earlier change to the same field puts that change's old value back over it. The rules the plugin keeps that SQLite does not check are in [docs/topics/store.md](docs/topics/store.md).
+You can read or edit the database with `sqlite3` while the plugin runs. Agents' tools see a hand edit at once; the apps see it with the next change made through the plugin. Keep write transactions short: the plugin waits at most a second for a lock, then its change fails. A hand edit writes no history. Every change made through the plugin is a row in the `events` table, with the changed fields' old and new values as JSON in `changes`. The rules the plugin keeps that SQLite does not check are in [docs/topics/store.md](docs/topics/store.md).
 
 ### Backups and restoring one
 
@@ -102,7 +102,7 @@ cd ~/.local/share/paseo-taskbook
 sqlite3 taskbook.db ".restore 'backups/taskbook-<date>.db'"
 ```
 
-This replaces everything, the number counters too, so numbers given out since the copy can be given out again. **The copies hold the database, not the attached files**: after a restore, files attached since stay in `attachments/` without a row, and attachments removed since come back as rows whose files are gone. Copy `attachments/` yourself to keep them in step. To revert one item's change, use Undo instead.
+This replaces everything, the number counters too, so numbers given out since the copy can be given out again. **The copies hold the database, not the attached files**: after a restore, files attached since stay in `attachments/` without a row, and attachments removed since come back as rows whose files are gone. Copy `attachments/` yourself to keep them in step. To revert one item's change, look up the old value in its `events` rows and set it again in the app.
 
 ### Going back to an older version
 

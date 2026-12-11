@@ -122,7 +122,7 @@ export class DraftWriter {
     this.sink.clear();
   }
 
-  /** The form now shows `base` from the store (Discard, Undo): clears the draft. */
+  /** The form now shows `base` from the store (Discard): clears the draft. */
   rebase(base: FormFields, baseUpdatedAt: string | null): void {
     this.base = base;
     this.baseUpdatedAt = baseUpdatedAt;

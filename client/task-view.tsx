@@ -1,11 +1,11 @@
-import { Icon, Markdown } from "@getpaseo/plugin/client/ui";
+import { Icon, Markdown, useToast } from "@getpaseo/plugin/client/ui";
 import { type ReactNode, useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { type Assignee, epicOf, KIND_LABEL, type Project, sourcesOf, type Task } from "../shared/tasks";
 import { AttachmentsSection, isImage } from "./attachments";
 import { restoreFrom } from "./drafts";
 import { ImageViewer } from "./image-viewer";
-import { clearDraft, loadDraft, projectLabel, useBoard } from "./store";
+import { clearDraft, loadDraft, projectLabel, restoreTask, useBoard } from "./store";
 import { AssigneeLine, EpicProgress, History, TaskEditor, useItemsAround, when } from "./task-editor";
 import { MoveTo, StatusBadge, useMove } from "./task-row";
 import { Button, Label, type Theme } from "./ui";
@@ -117,6 +117,15 @@ function TaskView(props: {
   const [picking, setPicking] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [draftPending, discardDraft] = useDraftPending(task);
+  const toast = useToast();
+  const [restoring, setRestoring] = useState(false);
+  const restore = () => {
+    setRestoring(true);
+    restoreTask(task.id)
+      .then((restored) => toast.show(`Restored ${restored.key}`, { variant: "success" }))
+      .catch((err: unknown) => toast.error(`Restoring ${task.key} failed: ${err instanceof Error ? err.message : String(err)}`))
+      .finally(() => setRestoring(false));
+  };
 
   const epic = task.kind === "task" ? epicOf(task, items, archivedEpics) : null;
   const produced = task.produced.flatMap((id) => items.filter((item) => item.id === id));
@@ -133,9 +142,12 @@ function TaskView(props: {
         </View>
       ) : null}
       {task.archivedAt ? (
-        <Text style={{ fontSize: 12, color: colors.foregroundMuted }}>
-          {`Archived ${when(task.archivedAt)}. A status that is not final brings it back to the board.`}
-        </Text>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+          <Text style={{ fontSize: 12, color: colors.foregroundMuted, flexShrink: 1 }}>
+            {`Archived ${when(task.archivedAt)}. A status that is not final brings it back to the board.`}
+          </Text>
+          <Button theme={theme} icon="ArchiveRestore" label="Restore" disabled={restoring} onPress={restore} />
+        </View>
       ) : null}
 
       <View style={{ gap: 8 }}>
@@ -214,8 +226,7 @@ function TaskView(props: {
         </Pressable>
         {showHistory ? (
           <View style={{ marginTop: 8 }}>
-            {/* The view shows the pushed item, so an undo needs nothing more here. */}
-            <History theme={theme} task={task} items={items} session={session} onUndone={() => undefined} unlabelled />
+            <History theme={theme} task={task} items={items} session={session} unlabelled />
           </View>
         ) : null}
       </View>

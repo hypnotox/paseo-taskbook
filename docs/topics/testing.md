@@ -26,13 +26,13 @@ Every test that opens a database gets its own temporary directory from `tempStor
 
 ## What the suite covers
 
-Store behavior (numbering, keys, moves, renames, claims and handoffs, history and undo, epics, notes and links, drafts, archive and the archive page, backups, attachments and uploads), the schema migrations from each older version, the permission rules, the composer's attachment search and ticket text, the client's draft logic (`client/drafts.ts`), the agent tools, and the server's RPC handlers, settings and session hooks.
+Store behavior (numbering, keys, moves, renames, claims and handoffs, history, epics, notes and links, drafts, archive, Restore and the archive page, backups, attachments and uploads), the schema migrations from each older version, the permission rules, the composer's attachment search and ticket text, the client's draft logic (`client/drafts.ts`), the agent tools, and the server's RPC handlers, settings and session hooks.
 
 ## Still checked by hand
 
 These need a running Paseo and its apps, so they are checked by hand before a release that touches them:
 
-- All UI: the board, the item view and editor, History and Undo, the image viewer, the Archived view, the settings screen, the session pill's dialog, the Command Center's New note, and the phone layouts (web at 390×844 and the native Android app).
+- All UI: the board, the item view and editor, History, Restore on an archived item, the image viewer, the Archived view, the settings screen, the session pill's dialog, the Command Center's New note, and the phone layouts (web at 390×844 and the native Android app).
 - The upload page (`client/upload-page.ts`) inside the app's frame: picking, dropping and pasting files, image shrinking, previews, and the frame's height and colours.
 - `/ptask` from the composer, including as a session's first message and with `--take`; the client side of `/ptask` (`client/task-command.ts`) has no automated test.
 - Attaching items through the composer's `+` menu, and how Paseo filters and orders the results the search returns.

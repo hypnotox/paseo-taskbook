@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { HeldError, UnknownKeyError } from "../server/store.ts";
-import { DEFAULT_GLOBAL_KEY, GLOBAL_BOARD, SYSTEM, USER } from "../shared/tasks.ts";
+import { DEFAULT_GLOBAL_KEY, describeEvent, GLOBAL_BOARD, SYSTEM, USER } from "../shared/tasks.ts";
 import { agent, nameOf, session, tempStores } from "./helpers.ts";
 
 const temp = tempStores();
@@ -205,7 +205,7 @@ describe("sessions ending and continuing", () => {
     expect(released?.assignee).toBeNull();
     expect(released?.releasedFrom).toBe("a1");
     expect(released?.updatedAt).toBe(held.updatedAt);
-    expect((await store.history(task.id))[0]).toMatchObject({ type: "released", actor: SYSTEM, undoable: false });
+    expect((await store.history(task.id))[0]).toMatchObject({ type: "released", actor: SYSTEM });
   });
 
   it("hands a session's items to its successor, before or after the session was archived", async () => {
@@ -242,55 +242,26 @@ describe("history", () => {
       type: "updated",
       actor: { kind: "agent", agentId: "a1", title: "Agent" },
       changes: { title: { old: "before", new: "after" }, status: { old: "backlog", new: "todo" } },
-      undoable: true,
     });
+  });
+
+  it("still reads an `undone` event from an older database", async () => {
+    const store = temp.open();
+    const task = await store.create({ title: "after" }, nameOf, USER);
+    const [created] = await store.history(task.id);
+    const changes = JSON.stringify({ title: { old: "after", new: "before" } });
+    temp
+      .sqlite()
+      .prepare("INSERT INTO events (item_id, at, actor, type, changes, undoes) VALUES (?, ?, 'user', 'undone', ?, ?)")
+      .run(task.id, "2026-01-02T03:04:05.000Z", changes, created?.id ?? null);
+
+    const [undone] = await store.history(task.id);
+    expect(undone).toMatchObject({ type: "undone", actor: USER, changes: { title: { old: "after", new: "before" } } });
+    expect(undone && describeEvent(undone, () => null)).toBe('undo: title "after" → "before"');
   });
 
   it("refuses the history of an unknown item", async () => {
     await expect(temp.open().history(99)).rejects.toThrow(/does not exist/);
-  });
-});
-
-describe("undo", () => {
-  it("walks back change by change and refuses a stale event", async () => {
-    const store = temp.open();
-    const task = await store.create({ title: "one" }, nameOf, USER);
-    await store.update(task.id, { title: "two" }, nameOf, USER);
-    await store.update(task.id, { title: "three", status: "todo" }, nameOf, USER);
-    const [latest, previous] = await store.history(task.id);
-
-    await expect(store.undo(task.id, previous?.id ?? 0, USER)).rejects.toThrow(/changed meanwhile/);
-    const once = await store.undo(task.id, latest?.id ?? 0, USER);
-    expect([once.title, once.status]).toEqual(["two", "backlog"]);
-
-    const next = (await store.history(task.id)).find((event) => event.undoable);
-    expect(next?.id).toBe(previous?.id);
-    expect((await store.undo(task.id, next?.id ?? 0, USER)).title).toBe("one");
-    await expect(store.undo(task.id, 0, USER)).rejects.toThrow(/no change to undo/);
-  });
-
-  it("brings a moved item back to its old key, which stops being a former one", async () => {
-    const store = temp.open();
-    const task = await store.create({ title: "m", projectId: "prj_a" }, nameOf, USER);
-    await store.update(task.id, { projectId: "prj_b" }, nameOf, USER);
-    const [move] = await store.history(task.id);
-    const back = await store.undo(task.id, move?.id ?? 0, USER);
-    expect(back.key).toBe("ALP-1");
-    expect(back.formerKeys).toEqual(["BET-1"]);
-    expect((await store.resolve("BET-1"))?.id).toBe(task.id);
-  });
-
-  it("undoes an assignment and a claim", async () => {
-    const store = temp.open();
-    const task = await store.create({ title: "a" }, nameOf, USER);
-    await store.assign(task.id, session("a1"), false, USER);
-    const [assigned] = await store.history(task.id);
-    expect((await store.undo(task.id, assigned?.id ?? 0, USER)).assignee).toBeNull();
-
-    await store.claim("T-1", session("a2"), false, agent("a2"));
-    const [claimed] = await store.history(task.id);
-    const undone = await store.undo(task.id, claimed?.id ?? 0, USER);
-    expect([undone.assignee, undone.status]).toEqual([null, "backlog"]);
   });
 });
 

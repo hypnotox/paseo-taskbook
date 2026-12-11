@@ -31,7 +31,6 @@ import {
   relatedTasks,
   resolveTask,
   taskHistory,
-  undoTask,
   updateTask,
   useBoard,
 } from "./store";
@@ -163,10 +162,7 @@ function TaskForm({ theme, projects, target, onDone, onCancel, onInsert, heading
     writer.edit({ kind, title, description, status, projectId, parentId });
   }, [writer, kind, title, description, status, projectId, parentId]);
 
-  /**
-   * Shows `stored` as it is now, dropping unsaved edits and the draft: on Discard, and after an
-   * undo, so Save does not reapply them.
-   */
+  /** Shows `stored` as it is now, dropping unsaved edits and the draft: on Discard. */
   const showStored = (stored: Task | NewTask) => {
     const fields = formOf(stored);
     setKind(fields.kind);
@@ -318,7 +314,7 @@ function TaskForm({ theme, projects, target, onDone, onCancel, onInsert, heading
           />
         ) : null}
       </View>
-      {existing ? <History theme={theme} task={existing} items={items} session={session} onUndone={showStored} /> : null}
+      {existing ? <History theme={theme} task={existing} items={items} session={session} /> : null}
     </View>
   );
 }
@@ -478,24 +474,21 @@ function who(actor: Actor, session?: Assignee): string {
   return actorLabel(actor);
 }
 
-/** The item's changes, newest first, with Undo on the one it would revert. */
+/** The item's changes, newest first. */
 export function History(props: {
   theme: Theme;
   task: Task;
   items: readonly Task[];
   session?: Assignee | undefined;
-  onUndone(task: Task): void;
   /** Leaves out the "History" label, for a place that has its own heading. */
   unlabelled?: boolean;
 }) {
-  const { theme, task, items, session, onUndone } = props;
+  const { theme, task, items, session } = props;
   const keyOf = keyLookup(items);
   const { colors } = theme;
-  const toast = useToast();
   const [events, setEvents] = useState<readonly TaskEvent[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
-  const [undoing, setUndoing] = useState(false);
   // Reloads whenever the pushed task differs, so changes made elsewhere show up too.
   const version = JSON.stringify(task);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `version` is the serialised task, so a change made elsewhere reloads the history.
@@ -515,17 +508,6 @@ export function History(props: {
     };
   }, [task.id, version]);
 
-  const undo = (event: TaskEvent) => {
-    setUndoing(true);
-    undoTask(task.id, event.id)
-      .then((undone) => {
-        toast.show(`Undone on ${undone.key}: ${describeEvent(event, keyOf)}`, { variant: "success" });
-        onUndone(undone);
-      })
-      .catch((err: unknown) => toast.error(`Undo failed: ${err instanceof Error ? err.message : String(err)}`))
-      .finally(() => setUndoing(false));
-  };
-
   const shown = events && !showAll ? events.slice(0, HISTORY_SHOWN) : events;
   return (
     <View>
@@ -537,7 +519,6 @@ export function History(props: {
           <View key={event.id} style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 8, rowGap: 4, alignItems: "center" }}>
             <Text style={{ fontSize: 12, color: colors.foregroundMuted }}>{`${when(event.at)} · ${who(event.actor, session)}`}</Text>
             <Text style={{ fontSize: 12, color: colors.foreground, flexShrink: 1 }}>{describeEvent(event, keyOf)}</Text>
-            {event.undoable ? <Button theme={theme} icon="Undo2" label="Undo" disabled={undoing} onPress={() => undo(event)} /> : null}
           </View>
         ))}
       </View>

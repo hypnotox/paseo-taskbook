@@ -22,12 +22,12 @@ import {
   projectsRpc,
   relatedTasksRpc,
   resolveTaskRpc,
+  restoreTaskRpc,
   setBoardKeyRpc,
   type Task,
   type TaskEvent,
   taskHistoryRpc,
   type UpdatePatch,
-  undoTaskRpc,
   updateTaskRpc,
   watchTasks,
 } from "../shared/tasks";
@@ -118,9 +118,9 @@ export async function taskHistory(id: number): Promise<TaskEvent[]> {
   return (await connected().rpc(taskHistoryRpc, { id })).events;
 }
 
-/** Reverts the change `eventId`, which must be the task's latest undoable one. */
-export function undoTask(id: number, eventId: number): Promise<Task> {
-  return connected().rpc(undoTaskRpc, { id, eventId });
+/** Brings an archived item back to the board with its status unchanged. */
+export function restoreTask(id: number): Promise<Task> {
+  return connected().rpc(restoreTaskRpc, { id });
 }
 
 /** A page of archived items matching `query` on one board (a project id or `global`) or all (null). */

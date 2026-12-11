@@ -43,7 +43,6 @@ import {
   suggestKey,
   type Task,
   type TaskEvent,
-  UNDOABLE_EVENTS,
   type UpdatePatch,
   updatePatch,
 } from "../shared/tasks.js";
@@ -129,8 +128,7 @@ const BUSY_TIMEOUT_MS = 1000;
 /**
  * The tasks, in a SQLite database that this plugin process alone writes. Every read goes to the
  * database. Each change runs in one synchronous transaction, so changes never interleave; project
- * names are resolved before it starts. Every change to a task writes a history event that Undo can
- * revert.
+ * names are resolved before it starts. Every change to a task writes a history event.
  */
 export class TaskStore {
   private db: DatabaseSync | null = null;
@@ -429,7 +427,7 @@ export class TaskStore {
     return this.attach(taskId, await stageCopy(this.files.attachments, source, name), null, actor);
   }
 
-  /** Removes an attachment with a `detached` event; its file goes once that has committed. Undo cannot bring it back. */
+  /** Removes an attachment with a `detached` event; its file goes once that has committed. */
   async detach(taskId: number, attachmentId: number, actor: Actor): Promise<void> {
     const removed = this.transaction((db) => {
       const attachment = readAttachments(db, attachmentId).get(taskId)?.[0];
@@ -513,6 +511,20 @@ export class TaskStore {
     });
   }
 
+  /**
+   * Brings an archived item back to the board with its status unchanged, as a `restored` event.
+   * `archiveDue` counts a final status's days from that event. Leaves `updatedAt` alone, as archiving
+   * does. Throws for an item that is not archived.
+   */
+  async restore(id: number, actor: Actor): Promise<Task> {
+    return this.transaction((db) => {
+      const before = find(readState(db), id);
+      if (before.archivedAt === null) throw new Error(`${before.key} is not archived.`);
+      commit(db, before, { ...before, archivedAt: null }, { type: "restored", actor, at: now(), keepUpdatedAt: true });
+      return taskById(db, id);
+    });
+  }
+
   /** An archived session lets go of its items; a session continuing it can take them back. */
   async release(agentId: string): Promise<void> {
     this.transaction((db) => {
@@ -563,48 +575,6 @@ export class TaskStore {
       const renamed = readState(db).boards[boardId];
       if (!renamed) throw new Error(`The board ${boardId} disappeared while its key was renamed.`);
       return renamed;
-    });
-  }
-
-  /**
-   * Reverts the task's latest undoable change by applying its old values as a new, recorded
-   * change. `eventId` must be that change, so a stale view cannot undo something else.
-   */
-  async undo(id: number, eventId: number, actor: Actor): Promise<Task> {
-    return this.transaction((db) => {
-      const state = readState(db);
-      const before = find(state, id);
-      const target = readEvents(db, id).find((event) => event.undoable);
-      if (!target) throw new Error(`${before.key} has no change to undo.`);
-      if (target.id !== eventId) throw new Error(`${before.key} changed meanwhile; look at its history again.`);
-      const { changes: c } = target;
-      const exists = (itemId: number) => state.tasks.some((item) => item.id === itemId && item.kind !== "note");
-      const after: Task = {
-        ...before,
-        kind: c.kind ? c.kind.old : before.kind,
-        title: c.title ? c.title.old : before.title,
-        description: c.description ? c.description.old : before.description,
-        status: c.status ? c.status.old : before.status,
-        parentId: c.parentId ? c.parentId.old : before.parentId,
-        // Links to items deleted since cannot come back.
-        produced: c.produced ? c.produced.old.filter(exists) : before.produced,
-        projectId: c.projectId ? c.projectId.old : before.projectId,
-        projectName: c.projectName ? c.projectName.old : before.projectName,
-        number: c.number ? c.number.old : before.number,
-        assignee: c.assignee ? c.assignee.old : before.assignee,
-        releasedFrom: c.releasedFrom ? c.releasedFrom.old : before.releasedFrom,
-        archivedAt: c.archivedAt ? c.archivedAt.old : before.archivedAt,
-      };
-      // An epic deleted or moved since cannot take the task back: it stays without one.
-      if (after.parentId !== null && parentProblem(state, after) !== null) after.parentId = null;
-      validate(state, before, after);
-      const at = now();
-      // Undoing an epic's move leaves the tasks that joined it on the other board without an epic.
-      if (before.kind === "epic" && boardIdOf(before.projectId) !== boardIdOf(after.projectId)) {
-        unparentChildren(db, state, before, actor, at);
-      }
-      commit(db, before, after, { type: "undone", actor, at, undoes: target.id });
-      return taskById(db, id);
     });
   }
 
@@ -765,7 +735,6 @@ const eventRow = z.object({
   actor_title: z.string().nullable(),
   type: z.enum(EVENT_TYPES),
   changes: z.string(),
-  undoes: z.number().nullable(),
 });
 const attachmentRow = z.object({
   id: z.number(),
@@ -872,10 +841,10 @@ function readAttachments(db: DatabaseSync, attachmentId?: number): Map<number, A
   return byItem;
 }
 
-/** The task's events, newest first, with the one Undo would revert marked. */
+/** The task's events, newest first. */
 function readEvents(db: DatabaseSync, id: number): TaskEvent[] {
-  const sql = "SELECT id, item_id, at, actor, actor_title, type, changes, undoes FROM events WHERE item_id = ? ORDER BY id DESC";
-  const events = rows(db, eventRow, sql, id).map(
+  const sql = "SELECT id, item_id, at, actor, actor_title, type, changes FROM events WHERE item_id = ? ORDER BY id DESC";
+  return rows(db, eventRow, sql, id).map(
     (row): TaskEvent => ({
       id: row.id,
       taskId: row.item_id,
@@ -883,17 +852,8 @@ function readEvents(db: DatabaseSync, id: number): TaskEvent[] {
       actor: actorOf(row.actor, row.actor_title),
       type: row.type,
       changes: changesSchema.parse(JSON.parse(row.changes)),
-      undoes: row.undoes,
-      undoable: false,
     }),
   );
-  // Undo walks back: the newest undoable change that no later event undid. An event that changed
-  // nothing but tags, which are gone, has nothing left to revert.
-  const undone = new Set(events.flatMap((event) => (event.undoes === null ? [] : [event.undoes])));
-  const revertible = (event: TaskEvent) => Object.keys(event.changes).some((field) => field !== "tags");
-  const next = events.find((event) => UNDOABLE_EVENTS.includes(event.type) && !undone.has(event.id) && revertible(event));
-  if (next) next.undoable = true;
-  return events;
 }
 
 function actorOf(actor: string, title: string | null): Actor {
@@ -1017,8 +977,6 @@ interface Change {
   type: EventType;
   actor: Actor;
   at: string;
-  /** For `undone`: the event it reverts. Recorded even when nothing differs, so Undo moves on. */
-  undoes?: number;
   /**
    * A session's archive and handoff change only the assignment, and archiving an item only takes it
    * off the board; they leave the item's place in "newest change first".
@@ -1057,13 +1015,13 @@ function diff(before: Task, after: Task): Changes {
 
 /**
  * Writes `after` over `before` with an event holding the changed fields' old and new values.
- * Writes nothing when no field differs, unless the change is an undo. An archived item whose status
- * is no longer final leaves the archive in the same change.
+ * Writes nothing when no field differs. An archived item whose status is no longer final leaves the
+ * archive in the same change.
  */
 function commit(db: DatabaseSync, before: Task, proposed: Task, change: Change): void {
   const after = isFinal(proposed) ? proposed : { ...proposed, archivedAt: null };
   const changes = diff(before, after);
-  if (Object.keys(changes).length === 0 && change.undoes === undefined) return;
+  if (Object.keys(changes).length === 0) return;
   if (changes.projectId || changes.number) place(db, before, boardIdOf(after.projectId), after.number);
   if (changes.produced) link(db, before.id, after.produced, change.at);
   db.prepare(
@@ -1088,16 +1046,10 @@ function commit(db: DatabaseSync, before: Task, proposed: Task, change: Change):
 
 /**
  * Puts the item at a board and number in its series. The place it leaves becomes a former place, so
- * its key keeps finding the item; a former place it returns to, as an undone move does, stops being one.
+ * its key keeps finding the item. The number is newly given out, so it is never one of its former places.
  */
 function place(db: DatabaseSync, task: Task, boardId: string, number: number): void {
   const series = seriesOf(task.kind);
-  db.prepare("DELETE FROM item_former_places WHERE item_id = ? AND board_id = ? AND series = ? AND number = ?").run(
-    task.id,
-    boardId,
-    series,
-    number,
-  );
   db.prepare(
     `INSERT INTO item_former_places (item_id, position, board_id, series, number)
      VALUES (?, (SELECT coalesce(max(position) + 1, 0) FROM item_former_places WHERE item_id = ?), ?, ?, ?)`,
@@ -1119,12 +1071,11 @@ function actorColumns(actor: Actor): [string, string | null] {
 }
 
 function record(db: DatabaseSync, itemId: number, change: Change, changes: Changes): void {
-  db.prepare("INSERT INTO events (item_id, at, actor, actor_title, type, changes, undoes) VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+  db.prepare("INSERT INTO events (item_id, at, actor, actor_title, type, changes) VALUES (?, ?, ?, ?, ?, ?)").run(
     itemId,
     change.at,
     ...actorColumns(change.actor),
     change.type,
     JSON.stringify(changes),
-    change.undoes ?? null,
   );
 }

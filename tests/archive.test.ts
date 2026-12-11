@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TaskStore } from "../server/store.ts";
-import { SYSTEM, type Task, USER } from "../shared/tasks.ts";
+import { describeEvent, SYSTEM, type Task, USER } from "../shared/tasks.ts";
 import { nameOf, session, tempStores } from "./helpers.ts";
 
 const temp = tempStores();
@@ -32,7 +32,7 @@ describe("archiving", () => {
     expect(stored?.archivedAt).toBe(after(since, 14).toISOString());
     expect(stored?.updatedAt).toBe(archived[0]?.updatedAt);
     expect(stored?.updatedAt).not.toBe(stored?.archivedAt);
-    expect((await store.history(task.id))[0]).toMatchObject({ type: "archived", actor: SYSTEM, undoable: true });
+    expect((await store.history(task.id))[0]).toMatchObject({ type: "archived", actor: SYSTEM });
     expect(await store.archive(after(since, 15), 14)).toEqual([]);
   });
 
@@ -86,7 +86,7 @@ describe("leaving the archive", () => {
     return task;
   }
 
-  it("happens with a status that is not final, in the same event, which undo reverts", async () => {
+  it("happens with a status that is not final, in the same event", async () => {
     const store = temp.open();
     const task = await archivedTask(store);
     const reopened = await store.update(task.id, { status: "todo" }, nameOf, USER);
@@ -94,9 +94,6 @@ describe("leaving the archive", () => {
     const [change] = await store.history(task.id);
     expect(change?.changes.status).toEqual({ old: "done", new: "todo" });
     expect(change?.changes.archivedAt?.new).toBeNull();
-
-    const undone = await store.undo(task.id, change?.id ?? 0, USER);
-    expect([undone.status, undone.archivedAt]).toEqual(["done", change?.changes.archivedAt?.old]);
   });
 
   it("does not happen when the status moves between final ones", async () => {
@@ -115,15 +112,42 @@ describe("leaving the archive", () => {
     expect([claimedNote.archivedAt, claimedNote.status]).toEqual([null, "processed"]);
   });
 
-  it("happens when the archiving is undone, which restarts the wait", async () => {
+  it("happens with Restore, which keeps the status, is the user's change and restarts the wait", async () => {
     const store = temp.open();
-    const task = await archivedTask(store);
-    const [archiving] = await store.history(task.id);
-    const back = await store.undo(task.id, archiving?.id ?? 0, USER);
-    expect(back.archivedAt).toBeNull();
-    const undoneAt = await lastEventAt(store, back);
-    expect(await store.archive(after(undoneAt, 14, -1), 14)).toEqual([]);
-    expect(await store.archive(after(undoneAt, 14), 14)).toHaveLength(1);
+    const task = await store.create({ title: "finished long ago" }, nameOf, USER);
+    await store.update(task.id, { status: "done" }, nameOf, USER);
+    const note = await store.create({ title: "note", kind: "note", status: "discarded" }, nameOf, USER);
+    // The task reached its status 30 days ago, so the wait can only count from the restore.
+    const longAgo = new Date(Date.now() - 30 * DAY).toISOString();
+    temp.sqlite().prepare("UPDATE events SET at = ? WHERE item_id = ?").run(longAgo, task.id);
+    await store.archive(after(Date.now(), 15), 14);
+    const archived = await store.get(task.id);
+    const archivedAt = archived?.archivedAt;
+
+    const back = await store.restore(task.id, USER);
+    expect([back.status, back.archivedAt]).toEqual(["done", null]);
+    // Like archiving, Restore does not count as a change of the item: its place in the order stays.
+    expect(back.updatedAt).toBe(archived?.updatedAt);
+    expect((await store.snapshot()).tasks.map((item) => item.id)).toEqual([task.id]);
+    const [restoring, ...earlier] = await store.history(task.id);
+    expect(restoring).toMatchObject({ type: "restored", actor: USER, changes: { archivedAt: { old: archivedAt, new: null } } });
+    expect(restoring && describeEvent(restoring, () => null)).toMatch(/restored/);
+    expect(earlier.map((event) => event.type)).toEqual(["archived", "updated", "created"]);
+
+    const restoredAt = await lastEventAt(store, back);
+    expect(await store.archive(after(restoredAt, 14, -1), 14)).toEqual([]);
+    expect((await store.archive(after(restoredAt, 14), 14)).map((item) => item.id)).toEqual([task.id]);
+
+    const backNote = await store.restore(note.id, USER);
+    expect([backNote.status, backNote.archivedAt]).toEqual(["discarded", null]);
+  });
+
+  it("is refused by Restore for an item on the board and for an unknown one, with nothing written", async () => {
+    const store = temp.open();
+    const task = await store.create({ title: "on the board", status: "done" }, nameOf, USER);
+    await expect(store.restore(task.id, USER)).rejects.toThrow(`${task.key} is not archived.`);
+    await expect(store.restore(task.id + 1, USER)).rejects.toThrow(/does not exist/);
+    expect((await store.history(task.id)).map((event) => event.type)).toEqual(["created"]);
   });
 });
 

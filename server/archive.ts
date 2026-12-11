@@ -6,9 +6,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Since when the item has sat on the board in its current status: the latest event that set that
- * status or brought the item back from the archive (an undone archiving restarts the wait). Falls
- * back to `updatedAt` for an item whose history has neither, such as one created already done or
- * imported from an early version's tasks.json.
+ * status or brought the item back from the archive (Restore restarts the wait). Falls back to
+ * `updatedAt` for an item whose history has neither, such as one created already done or imported
+ * from an early version's tasks.json.
  */
 function finalSince(item: Pick<Task, "status" | "updatedAt">, events: readonly TaskEvent[]): string {
   const newestFirst = [...events].sort((a, b) => b.id - a.id);

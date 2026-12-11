@@ -34,10 +34,10 @@ import {
   projectsRpc,
   relatedTasksRpc,
   resolveTaskRpc,
+  restoreTaskRpc,
   setBoardKeyRpc,
   taskHistoryRpc,
   USER,
-  undoTaskRpc,
   updateTaskRpc,
   watchTasks,
 } from "./shared/tasks.js";
@@ -84,7 +84,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(assignTaskRpc, ({ id, assignee, takeover }) => store.assign(id, assignee, takeover, USER));
   server.handle(setBoardKeyRpc, ({ projectId, key }) => store.setBoardKey(projectId, key));
   server.handle(taskHistoryRpc, async ({ id }) => ({ events: await store.history(id) }));
-  server.handle(undoTaskRpc, ({ id, eventId }) => store.undo(id, eventId, USER));
+  server.handle(restoreTaskRpc, ({ id }) => store.restore(id, USER));
   server.handle(draftGetRpc, async ({ scope }) => ({ draft: await store.draft(scope) }));
   server.handle(draftPutRpc, async ({ scope, fields, baseUpdatedAt }) => {
     await store.saveDraft(scope, fields, baseUpdatedAt);

@@ -14,7 +14,10 @@ import {
   getTaskRpc,
   relatedTasksRpc,
   resolveTaskRpc,
+  restoreTaskRpc,
   type Task,
+  type TaskEvent,
+  taskHistoryRpc,
   updateTaskRpc,
 } from "../shared/tasks.ts";
 import { fakePaseo } from "./helpers.ts";
@@ -221,6 +224,26 @@ describe("requests from the apps", () => {
     const task = await call<Task>(createTaskRpc, { title: "t" });
     await call(deleteTaskRpc, { id: task.id });
     await expect(call(uploadBeginRpc, { taskId: task.id, name: "f.png", mime: "image/png", size: 1 })).rejects.toThrow(/was deleted/);
+  });
+
+  it("restore an archived item as the user's change, and refuse one that is on the board", async () => {
+    const first = start(ready(0));
+    const task = await first.call<Task>(createTaskRpc, { title: "old", status: "done" });
+    first.stop();
+    age(task.id, 30);
+
+    const { call, changeSettings } = start(ready(14));
+    await settle();
+    expect((await call<{ task: Task }>(getTaskRpc, { id: task.id })).task.archivedAt).not.toBeNull();
+    const restored = await call<Task>(restoreTaskRpc, { id: task.id });
+    expect([restored.status, restored.archivedAt]).toEqual(["done", null]);
+    const { events } = await call<{ events: TaskEvent[] }>(taskHistoryRpc, { id: task.id });
+    expect(events[0]).toMatchObject({ type: "restored", actor: { kind: "user" } });
+
+    // The next check leaves it on the board: its days count from the restore.
+    await changeSettings(ready(14));
+    expect((await call<{ task: Task }>(getTaskRpc, { id: task.id })).task.archivedAt).toBeNull();
+    await expect(call(restoreTaskRpc, { id: task.id })).rejects.toThrow(/is not archived/);
   });
 
   it("record the user as the actor", async () => {

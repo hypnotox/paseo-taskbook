@@ -1,7 +1,7 @@
 ---
 type: Project Topic
 title: Task store
-description: How the daemon keeps the board in SQLite (tables, keys, history and undo, archive, attachments, drafts, backups) and the rules the code keeps that SQLite does not; read before changing server/ storage code, shared/tasks.ts contracts, or the schema.
+description: How the daemon keeps the board in SQLite (tables, keys, history, archive, attachments, drafts, backups) and the rules the code keeps that SQLite does not; read before changing server/ storage code, shared/tasks.ts contracts, or the schema.
 paths:
   - 'index.server.ts'
   - 'client/drafts.ts'
@@ -39,7 +39,7 @@ paths:
 | `items` | Tasks, epics and notes (`kind`): board, series (`task` or `note`), number, `parent_id`, title, description, status, the project name at the last save, assignee, `released_from`, timestamps, `archived_at` |
 | `item_links` | The tasks and epics a note produced; deleted with either item |
 | `item_former_places` | Board, series and number before each move |
-| `events` | Every change: time, actor (`user`, `system` or an agent id), type, the changed fields' old and new values as JSON, and for an undo the event it reverts |
+| `events` | Every change: time, actor (`user`, `system` or an agent id), type, and the changed fields' old and new values as JSON. The `undoes` column is neither read nor written |
 | `attachments` | Files on items: name, type, size, sha256, an optional preview data URL, who added it and when |
 | `drafts` | The editor's unsaved fields per item, or per board and series for a new item |
 
@@ -55,21 +55,22 @@ The code (`validate` and friends in `server/store.ts`) keeps these, and a hand e
 - `parent_id` is set only on a task and names an epic on the same board.
 - `item_links` go from a note to tasks and epics.
 - `next_task` and `next_note` only grow, so numbers are never reused.
-- `archived_at` is set only on an item in a final status. Clearing it by hand puts the item back until the next hourly check; set a status instead.
+- `archived_at` is set only on an item in a final status. Clearing it by hand puts the item back until the next hourly check; use Restore in the apps or set a status instead.
 - An attachment's file is at `attachments/<item id>/<attachment id>-<safe name>`. The rule in `server/attachments.ts` must not change, or files stored under the old one are lost.
 
-## History and undo
+## History
 
-`commit` writes the new values and one event with the old and new values of every recorded field that changed, and writes nothing for a change that changes nothing. Undo (`undo`) applies the old values of the latest undoable event as a new `undone` event; `eventId` must name that event, so a stale view cannot undo something else.
+`commit` writes the new values and one event with the old and new values of every recorded field that changed, and writes nothing for a change that changes nothing.
 
-- Undoable: `updated`, `assigned`, `claimed`, `inherited`, `archived`. Not undoable: `created`, `released` (it would hand the item back to a session that no longer runs), `attached` and `detached` (a removed file is gone), and events that changed only the dropped `tags` field. Undo skips past them to the change before.
-- Undoing a move puts the item back at its old place, which stops being a former place; the place it leaves becomes one.
-- An epic deleted or moved since cannot take a task back, and links to deleted items do not come back. Undoing an epic's move removes it from the tasks that joined it on the other board.
-- Archiving, a session's release and a handoff leave `updatedAt` alone, so they do not reorder "newest change first". Attaching leaves it alone too, so a restored draft does not read as overtaken.
+- History is a read-only record: nothing in the plugin reverts a change, and the old values stay in the events.
+- The event types are `EVENT_TYPES` in `shared/tasks.ts`. The plugin writes no `undone` event, but a database can hold them, so the type stays readable and is shown in the history.
+- Archiving, Restore, a session's release and a handoff leave `updatedAt` alone, so they do not reorder "newest change first". Attaching leaves it alone too, so a restored draft does not read as overtaken.
 
 ## Archive
 
-`server/archive.ts` decides which items are due: on the board, in a final status, for at least the set days since the latest event that set the current status or brought the item back from the archive, falling back to `updatedAt` for an item created in a final status. `archive(now, days)` takes the clock as an argument. Any change that leaves a final status clears `archived_at` in the same event, so undoing that change archives the item again; `/ptask`'s claim brings a note back explicitly, since it keeps the note's status.
+`server/archive.ts` decides which items are due: on the board, in a final status, for at least the set days since the latest event that set the current status or brought the item back from the archive, falling back to `updatedAt` for an item created in a final status. `archive(now, days)` takes the clock as an argument.
+
+An archived item comes back in three ways. `restore` clears `archived_at` and keeps the status, as a `restored` event by the user, and fails for an item that is not archived; a restored item in a final status is due again the set days after that event. Any change that leaves a final status clears `archived_at` in the same event. `/ptask`'s claim brings a note back explicitly, since it keeps the note's status.
 
 The setting is the SDK's plugin settings (`shared/settings.ts`, id `taskbook`, scope `host`): the daemon reads it with `server.registerSettings` and re-checks when `subscribe` reports a change; the apps edit it in a screen added with `addSettingsScreen` and `useSettings`. Invalid settings fall back to 14 days with an error line in the plugin's log. The timer and the RPCs live in `index.server.ts`.
 

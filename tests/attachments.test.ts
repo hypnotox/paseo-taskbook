@@ -143,7 +143,7 @@ describe("previews and image reads", () => {
 });
 
 describe("removing and keeping files", () => {
-  it("removes a detached file with an event that undo skips", async () => {
+  it("removes a detached file with a `detached` event", async () => {
     const store = temp.open();
     const uploads = new Uploads(temp.files.attachments);
     const task = await store.create({ title: "t" }, nameOf, USER);
@@ -157,7 +157,6 @@ describe("removing and keeping files", () => {
     expect((await store.get(task.id))?.attachments).toEqual([]);
     const history = await store.history(task.id);
     expect(history.map((event) => event.type)).toEqual(["detached", "attached", "updated", "created"]);
-    expect(history.find((event) => event.undoable)?.type).toBe("updated");
   });
 
   it("keeps files through a move and a key rename, and deletes them with their item only", async () => {

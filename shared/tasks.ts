@@ -177,9 +177,9 @@ export type Boards = Record<string, Board>;
 /**
  * What a history event did. `created` and `migrated` start an item's history; `migrated` marks an
  * item imported from the `tasks.json` of versions before SQLite and is no longer written. `undone`
- * reverts an earlier event; `attached` and `detached` add or remove a file, which Undo skips;
- * `archived` is the plugin archiving a finished item. The others are changes Undo can revert, and
- * so is `archived`, which brings the item back.
+ * reverted an earlier event in versions that had Undo: it is read and shown, never written.
+ * `attached` and `detached` add or remove a file; `archived` is the plugin archiving a finished
+ * item, and `restored` the user bringing an archived item back with its status unchanged.
  */
 export const EVENT_TYPES = [
   "created",
@@ -193,18 +193,14 @@ export const EVENT_TYPES = [
   "attached",
   "detached",
   "archived",
+  "restored",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
-/**
- * Changes Undo can revert. Not `released`: it follows a session's archiving, and undoing it would
- * hand the item back to an archived session, or stand in front of an `archived` event to undo.
- */
-export const UNDOABLE_EVENTS: readonly EventType[] = ["updated", "assigned", "claimed", "inherited", "archived"];
 
 const change = <T extends z.ZodType>(value: T) => z.object({ old: value, new: value });
 /**
  * The fields an event changed, with their values before and after. A move changes projectId and
- * number. `tags` appears only in events from before tags were dropped: it is shown, never undone.
+ * number. `tags` appears only in events from before tags were dropped.
  */
 export const changesSchema = z
   .object({
@@ -222,7 +218,7 @@ export const changesSchema = z
     releasedFrom: change(z.string().nullable()),
     /** The file an `attached` event added (old null) or a `detached` event removed (new null). */
     attachment: change(z.object({ id: itemId, name: z.string() }).nullable()),
-    /** Set by an `archived` event; back to null when a status change or an undo brings the item back. */
+    /** Set by an `archived` event; back to null when Restore, a status that is not final or `/ptask` brings the item back. */
     archivedAt: change(z.string().nullable()),
   })
   .partial();
@@ -235,10 +231,6 @@ const taskEventSchema = z.object({
   actor: actorSchema,
   type: z.enum(EVENT_TYPES),
   changes: changesSchema,
-  /** The event an `undone` event reverted. */
-  undoes: itemId.nullable(),
-  /** True for the one event Undo reverts now: the latest undoable change not undone yet. */
-  undoable: z.boolean(),
 });
 export type TaskEvent = z.infer<typeof taskEventSchema>;
 
@@ -331,13 +323,10 @@ export const taskHistoryRpc = defineRpc({
   output: z.object({ events: z.array(taskEventSchema) }),
 });
 
-/**
- * Reverts the item's latest undoable change by applying its old values as a new change. `eventId`
- * is the event the user saw as undoable; it fails when that is no longer the one Undo would revert.
- */
-export const undoTaskRpc = defineRpc({
-  name: "taskbook.undo",
-  input: z.object({ id: z.number().int(), eventId: z.number().int() }),
+/** Brings an archived item back to the board with its status unchanged; fails for an item that is not archived. */
+export const restoreTaskRpc = defineRpc({
+  name: "taskbook.restore",
+  input: z.object({ id: z.number().int() }),
   output: taskSchema,
 });
 
@@ -679,6 +668,7 @@ export function describeEvent(event: TaskEvent, keyOf: KeyOf): string {
   if (event.type === "attached") return `attached ${changes.attachment?.new?.name ?? "a file"}`;
   if (event.type === "detached") return `removed attachment ${changes.attachment?.old?.name ?? "a file"}`;
   if (event.type === "archived") return "archived";
+  if (event.type === "restored") return "restored from the archive";
   const parts: string[] = [];
   if (changes.kind) parts.push(`${KIND_LABEL[changes.kind.old].toLowerCase()} → ${KIND_LABEL[changes.kind.new].toLowerCase()}`);
   if (changes.title) parts.push(`title ${quoted(changes.title.old)} → ${quoted(changes.title.new)}`);

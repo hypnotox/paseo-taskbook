@@ -56,8 +56,6 @@ describe("epics", () => {
     expect(moved.parentId).toBeNull();
     const [move] = await store.history(first.id);
     expect(move?.changes.parentId).toEqual({ old: epic.id, new: null });
-    const back = await store.undo(first.id, move?.id ?? 0, USER);
-    expect([back.projectId, back.parentId]).toEqual(["prj_a", epic.id]);
 
     const joined = await store.update(second.id, { projectId: "prj_b", parentId: target.id }, nameOf, USER);
     expect(joined.parentId).toBe(target.id);
@@ -74,9 +72,10 @@ describe("epics", () => {
 
     const deleting = await epicWithTasks(store);
     expect(await store.delete(deleting.epic.id, USER)).toBe(true);
-    const [unparented] = await store.history(deleting.first.id);
-    // Undo cannot bring a deleted epic back: the task stays without one.
-    expect((await store.undo(deleting.first.id, unparented?.id ?? 0, USER)).parentId).toBeNull();
+    for (const task of [deleting.first, deleting.second]) {
+      expect((await store.get(task.id))?.parentId).toBeNull();
+      expect((await store.history(task.id))[0]?.changes.parentId).toEqual({ old: deleting.epic.id, new: null });
+    }
   });
 
   it("turn into tasks only without tasks, and a task turning into an epic leaves its epic and keeps its key", async () => {
@@ -87,8 +86,7 @@ describe("epics", () => {
     const promoted = await store.update(first.id, { kind: "epic" }, nameOf, USER);
     expect([promoted.kind, promoted.parentId, promoted.key]).toEqual(["epic", null, first.key]);
     const [change] = await store.history(first.id);
-    const undone = await store.undo(first.id, change?.id ?? 0, USER);
-    expect([undone.kind, undone.parentId]).toEqual(["task", epic.id]);
+    expect(change?.changes).toEqual({ kind: { old: "task", new: "epic" }, parentId: { old: epic.id, new: null } });
   });
 });
 
@@ -123,15 +121,13 @@ describe("notes", () => {
     await expect(store.update(task.id, { produced: [epic.id] }, nameOf, USER)).rejects.toThrow(/Only notes link/);
   });
 
-  it("lose the link to a deleted item, which undo does not bring back", async () => {
+  it("lose the link to a deleted item", async () => {
     const store = temp.open();
     const note = await store.create({ title: "n", kind: "note" }, nameOf, USER);
     const kept = await store.create({ title: "kept" }, nameOf, USER);
     const gone = await store.create({ title: "gone" }, nameOf, USER);
     await store.update(note.id, { produced: [kept.id, gone.id] }, nameOf, USER);
-    await store.update(note.id, { produced: [kept.id] }, nameOf, USER);
     await store.delete(gone.id, USER);
-    const [unlinked] = await store.history(note.id);
-    expect((await store.undo(note.id, unlinked?.id ?? 0, USER)).produced).toEqual([kept.id]);
+    expect((await store.get(note.id))?.produced).toEqual([kept.id]);
   });
 });
