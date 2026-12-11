@@ -19,8 +19,10 @@ import {
   type Task,
   type TaskEvent,
 } from "../shared/tasks";
+import { accessIn, assignBlock, assigneeOf, type DialogSession } from "./access";
 import { AttachmentsSection } from "./attachments";
 import { type DraftSink, DraftWriter, draftScopeOf, formOf, isTask, type NewTask, restoreFrom } from "./drafts";
+import { ReleaseConfirm, useReleaseConfirmation } from "./release-confirm";
 import {
   assignTask,
   clearDraft,
@@ -49,7 +51,7 @@ interface EditorProps {
   /** Shown above the title field; "Title" when absent, for dialogs whose title names the item. */
   heading?: string | undefined;
   /** The session the editor was opened from; offers to assign the item to it. */
-  session?: Assignee | undefined;
+  session?: DialogSession | undefined;
 }
 
 /** The description box grows from about 4 to about 15 lines. */
@@ -129,6 +131,7 @@ const schedule = (run: () => void, ms: number) => {
 function TaskForm({ theme, projects, target, onDone, onCancel, onInsert, heading, session, draft }: EditorProps & { draft: Draft | null }) {
   const existing = isTask(target) ? target : null;
   const toast = useToast();
+  const confirmation = useReleaseConfirmation();
   const items = useItemsAround(existing);
   // Read once: the form starts from the stored item, or from a draft that differs from it.
   const [restored] = useState(() => restoreFrom(draft, target));
@@ -139,7 +142,7 @@ function TaskForm({ theme, projects, target, onDone, onCancel, onInsert, heading
   const [status, setStatus] = useState<ItemStatus>(initial.status);
   const [projectId, setProjectId] = useState<TaskProjectId>(initial.projectId);
   const [parentId, setParentId] = useState<number | null>(initial.parentId);
-  const [saving, setSaving] = useState(false);
+  const saving = confirmation.busy;
   const [descriptionWidth, setDescriptionWidth] = useState(400);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [notice, setNotice] = useState(restored ? { taskChanged: restored.taskChanged } : null);
@@ -189,16 +192,30 @@ function TaskForm({ theme, projects, target, onDone, onCancel, onInsert, heading
 
   const save = () => {
     if (!title.trim() || saving) return;
-    setSaving(true);
     const fields = { kind, title, description, status, projectId, parentId: kind === "task" ? parentId : null };
-    (existing ? updateTask(existing.id, fields) : createTask(fields))
-      .then((task) => {
+    // The store's refusal, worded as a failed save.
+    const saved = <T,>(write: Promise<T>) =>
+      write.catch((err: unknown) => {
+        throw new Error(`Saving failed: ${err instanceof Error ? err.message : String(err)}`);
+      });
+    if (!existing) {
+      void confirmation.write(async () => {
+        const task = await saved(createTask(fields));
         writer.finish();
-        toast.show(existing ? `Saved ${task.key}` : `Added ${task.key}`, { variant: "success" });
+        toast.show(`Added ${task.key}`, { variant: "success" });
         onDone(task);
-      })
-      .catch((err: unknown) => toast.error(`Saving failed: ${err instanceof Error ? err.message : String(err)}`))
-      .finally(() => setSaving(false));
+      });
+      return;
+    }
+    const commit = async () => {
+      const outcome = await saved(updateTask(existing.id, fields));
+      writer.finish();
+      confirmation.report(`Saved ${outcome.task.key}`, outcome);
+      onDone(outcome.task);
+    };
+    // Moving a held item can take it out of its holder's access, which releases it: ask first.
+    const moves = existing.assignee !== null && projectId !== existing.projectId;
+    void (moves ? confirmation.request({ kind: "update", id: existing.id, patch: fields }, "move", commit) : confirmation.write(commit));
   };
 
   const remove = () => {
@@ -310,6 +327,7 @@ function TaskForm({ theme, projects, target, onDone, onCancel, onInsert, heading
           />
         ) : null}
       </View>
+      <ReleaseConfirm theme={theme} confirmation={confirmation} />
       {existing ? <History theme={theme} task={existing} items={items} session={session} /> : null}
     </View>
   );
@@ -469,7 +487,7 @@ export function when(at: string): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-function who(actor: Actor, session?: Assignee): string {
+function who(actor: Actor, session?: DialogSession): string {
   if (actor.kind === "user") return "You";
   if (actor.kind === "agent" && actor.agentId === session?.agentId) return "This session";
   return actorLabel(actor);
@@ -480,7 +498,7 @@ export function History(props: {
   theme: Theme;
   task: Task;
   items: readonly Task[];
-  session?: Assignee | undefined;
+  session?: DialogSession | undefined;
   /** Leaves out the "History" label, for a place that has its own heading. */
   unlabelled?: boolean;
 }) {
@@ -536,11 +554,15 @@ export function History(props: {
  * Who works on the task, with assign and release buttons. Saves at once, apart from the form.
  * `readOnly` leaves the buttons out, for an archived item, which no session can take or let go.
  */
-export function AssigneeLine(props: { theme: Theme; task: Task; session?: Assignee | undefined; readOnly?: boolean }) {
+export function AssigneeLine(props: { theme: Theme; task: Task; session?: DialogSession | undefined; readOnly?: boolean }) {
   const { theme, task, session, readOnly } = props;
   const toast = useToast();
+  const board = useBoard();
   const title = useAssigneeTitle(task.assignee);
   const mine = !!session && task.assignee?.agentId === session.agentId;
+  // The session can take only items its access covers; the daemon checks again and its refusal shows.
+  const blocked =
+    session && !mine ? assignBlock(task, accessIn(board.sessionAccess, session.agentId), session.ownProjectId, board.projects) : null;
   const [confirmTakeover, setConfirmTakeover] = useState(false);
   const run = (assignee: Assignee | null, takeover = false) =>
     assignTask(task.id, assignee, takeover)
@@ -559,11 +581,13 @@ export function AssigneeLine(props: { theme: Theme; task: Task; session?: Assign
             theme={theme}
             icon="UserCheck"
             label={held ? (confirmTakeover ? "Really take over?" : "Take over") : "Assign to this session"}
-            onPress={() => (held && !confirmTakeover ? setConfirmTakeover(true) : run(session, held))}
+            disabled={blocked !== null}
+            onPress={() => (held && !confirmTakeover ? setConfirmTakeover(true) : run(assigneeOf(session), held))}
           />
         ) : null}
         {task.assignee && !readOnly ? <Button theme={theme} icon="UserX" label="Unassign" onPress={() => run(null)} /> : null}
       </View>
+      {blocked && !readOnly ? <Text style={{ fontSize: 12, color: theme.colors.foregroundMuted, marginTop: 6 }}>{blocked}</Text> : null}
     </View>
   );
 }

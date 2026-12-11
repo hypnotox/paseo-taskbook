@@ -1,6 +1,8 @@
 import type { PluginAgentCommandContext } from "@getpaseo/plugin/client";
-import { type AccessRequest, accessNotice, accessReach, setAccessRpc } from "../shared/tasks";
+import type { AccessRequest } from "../shared/tasks";
+import { accessUntoldText } from "./access";
 import { commandFailed } from "./notices";
+import { setSessionAccess } from "./store";
 
 const USAGE =
   "Usage: /pboard own (this session's own project only), /pboard all (every project), or /pboard KEY… (its own project plus the projects with those keys).";
@@ -36,15 +38,7 @@ export async function runBoardCommand(context: PluginAgentCommandContext & { arg
 async function run({ agent, args, paseo, rpc }: PluginAgentCommandContext & { args: string }) {
   const wanted = parseBoardCommand(args);
   if (!wanted) throw new Error(USAGE);
-  const result = await rpc(setAccessRpc, { agentId: agent.id, access: wanted });
+  const result = await setSessionAccess({ rpc, paseo }, agent.id, wanted);
   if (!result.ok) throw new Error(`${result.message} ${USAGE}`);
-  try {
-    await paseo.agents.ref(agent.id).send(accessNotice(result.access, result.released), { activeTurnBehavior: "queue" });
-  } catch (err) {
-    const lost = result.released.length > 0 ? ` and no longer holds ${result.released.join(", ")}` : "";
-    const reason = err instanceof Error ? err.message : String(err);
-    throw new Error(
-      `This session's agent now reaches ${accessReach(result.access)}${lost}, but telling it failed (${reason}). Run the command again.`,
-    );
-  }
+  if (result.untold !== null) throw new Error(accessUntoldText(result.access, result.released, result.untold, "Run the command again."));
 }

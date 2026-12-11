@@ -1,13 +1,33 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
-import { predecessorOf, settledAccess } from "./server/access.js";
+import { assignRefusal, predecessorOf, settledAccess } from "./server/access.js";
 import { taskTools } from "./server/agent-tools.js";
 import { ARCHIVE_CHECK_MS } from "./server/archive.js";
 import { Uploads } from "./server/attachments.js";
 import { attachmentReadApproval, ownToolApproval } from "./server/permissions.js";
 import { holderPlace, paseoProjects, sessionProject } from "./server/projects.js";
-import { ArchivedItemError, ArchivedProjectError, HeldError, message, TaskStore, UnknownKeyError } from "./server/store.js";
+import {
+  accessByKey,
+  changeAccess,
+  linkChangeText,
+  moveText,
+  placesForUpdate,
+  placesOfHolders,
+  previewRelease,
+  releasedItems,
+  tellReleased,
+} from "./server/releases.js";
+import {
+  ArchivedItemError,
+  ArchivedProjectError,
+  HeldError,
+  type HolderPlaces,
+  message,
+  type Releasing,
+  TaskStore,
+  UnknownKeyError,
+} from "./server/store.js";
 import { attachSearchRpc, searchAttachments } from "./shared/attach.js";
 import {
   readAttachmentRpc,
@@ -18,11 +38,9 @@ import {
   uploadChunkRpc,
   uploadFinishRpc,
 } from "./shared/attachments.js";
-import { OWN_ONLY, type Project, type ProjectResolution, type SessionAccess, type TaskProjectId } from "./shared/projects.js";
+import type { Project, ProjectResolution, SessionAccess } from "./shared/projects.js";
 import { DEFAULT_SETTINGS, taskbookSettings } from "./shared/settings.js";
 import {
-  type AccessByKey,
-  type AccessRequest,
   archivedTasksRpc,
   archiveProjectRpc,
   archiveTaskRpc,
@@ -36,8 +54,9 @@ import {
   draftPutRpc,
   getTaskRpc,
   linkProjectRpc,
+  type ProjectChange,
   paseoProjectsRpc,
-  projectOfKey,
+  previewReleaseRpc,
   relatedTasksRpc,
   renameProjectRpc,
   resolveTaskRpc,
@@ -92,25 +111,6 @@ function reachOf(access: SessionAccess, projects: readonly Project[]): string {
   return `The user has added ${keys.join(", ")} to this session with /pboard, so the task_* tools work in this session's project and in ${keys.length === 1 ? "that one" : "those"}`;
 }
 
-/** The access `/pboard` asks for, with keys resolved through current and former keys in any case; the first unknown key instead. */
-function requestedAccess(request: AccessRequest, projects: readonly Project[]): SessionAccess | { unknown: string } {
-  if (request === "all") return { all: true };
-  if (request === "own") return OWN_ONLY;
-  const added: TaskProjectId[] = [];
-  for (const key of request.keys) {
-    const project = projectOfKey(projects, key.toUpperCase());
-    if (!project) return { unknown: key };
-    if (!added.includes(project.id)) added.push(project.id);
-  }
-  return { all: false, added };
-}
-
-/** An access by the current keys of its added projects, as `/pboard`'s answer names it. */
-function accessByKey(access: SessionAccess, projects: readonly Project[]): AccessByKey {
-  if (access.all) return { all: true };
-  return { all: false, added: access.added.flatMap((id) => projects.find((project) => project.id === id)?.key ?? []) };
-}
-
 export default function contribute(server: PluginServerContext) {
   const store = new TaskStore(FILES, report);
   store.start();
@@ -119,45 +119,69 @@ export default function contribute(server: PluginServerContext) {
 
   // Requests from the apps are the user's changes.
   server.handle(createTaskRpc, (input) => store.create(input, USER));
-  server.handle(updateTaskRpc, ({ id, patch }) => store.update(id, patch, USER));
+  // A move of a held item out of its holder's access releases it, and its agent is told.
+  server.handle(updateTaskRpc, async ({ id, patch }, { paseo }) => {
+    const places = await placesForUpdate(store, paseo, id, patch);
+    if (places === null) return { task: await store.update(id, patch, USER), released: [], untold: [] };
+    const { result, released } = await store.updateReleasing(id, patch, USER, { places, actor: USER });
+    const untold = await tellReleased(paseo, released, places, () => moveText(result));
+    return { task: result, released: releasedItems(released), untold };
+  });
   server.handle(deleteTaskRpc, async ({ id }) => ({ deleted: await store.delete(id, USER) }));
-  server.handle(assignTaskRpc, ({ id, assignee, takeover }) => store.assign(id, assignee, takeover, USER));
+  // The receiving session must reach the item's project, whoever assigns it; `/ptask` widens instead.
+  server.handle(assignTaskRpc, async ({ id, assignee, takeover }, { paseo }) => {
+    const task = assignee ? await store.get(id) : null;
+    const refusal = task && assignee ? await assignRefusal(store, paseo, assignee.agentId, task) : null;
+    if (refusal !== null) throw new Error(refusal);
+    return store.assign(id, assignee, takeover, USER);
+  });
   // A new link gets its folder's name and root path now; without Paseo's list, at the next read.
   const withFolderNames = async (linked: Project, paseo: PluginHandlerContext["paseo"]): Promise<Project> => {
     await paseoProjects(paseo, store).catch(report);
     return (await store.projects()).find((project) => project.id === linked.id) ?? linked;
   };
+  /**
+   * A change to a folder's link, made with every holder's place: the project as Paseo's list names
+   * its folders, what it released, and the sessions whose agents could not be told.
+   */
+  const linkChange = async (
+    paseo: PluginHandlerContext["paseo"],
+    write: (places: HolderPlaces) => Promise<Releasing<Project>>,
+  ): Promise<ProjectChange> => {
+    const places = await placesOfHolders(store, paseo);
+    const { result, released } = await write(places);
+    const project = await withFolderNames(result, paseo);
+    const untold = await tellReleased(paseo, released, places, linkChangeText(await store.projects(), places));
+    return { project, released: releasedItems(released), untold };
+  };
   // Projects are the user's alone to manage: agents have no tool for these.
   server.handle(createProjectRpc, async (input, { paseo }) => {
-    const created = await store.createProject(input);
-    return input.paseoProjectId === undefined ? created : withFolderNames(created, paseo);
+    if (input.paseoProjectId === undefined) return { project: await store.createProject(input), released: [], untold: [] };
+    return linkChange(paseo, (places) => store.createProjectReleasing(input, { places, actor: USER }));
   });
   server.handle(renameProjectRpc, ({ id, name }) => store.renameProject(id, name));
   server.handle(setProjectKeyRpc, ({ id, key }) => store.setProjectKey(id, key));
-  server.handle(linkProjectRpc, async ({ id, paseoProjectId }, { paseo }) =>
-    withFolderNames(await store.linkProject(id, paseoProjectId), paseo),
+  server.handle(linkProjectRpc, ({ id, paseoProjectId }, { paseo }) =>
+    linkChange(paseo, (places) => store.linkProjectReleasing(id, paseoProjectId, { places, actor: USER })),
   );
-  server.handle(unlinkProjectRpc, ({ paseoProjectId }) => store.unlinkProject(paseoProjectId));
+  server.handle(unlinkProjectRpc, ({ paseoProjectId }, { paseo }) =>
+    linkChange(paseo, (places) => store.unlinkProjectReleasing(paseoProjectId, { places, actor: USER })),
+  );
   server.handle(archiveProjectRpc, ({ id }) => store.archiveProject(id, USER));
   server.handle(restoreProjectRpc, ({ id }) => store.restoreProject(id));
-  // `/pboard`: only the user sets a session's access; agents have no tool for it.
-  server.handle(setAccessRpc, async ({ agentId, access: request }, { paseo }) => {
-    const projects = await store.projects();
-    const wanted = requestedAccess(request, projects);
-    if ("unknown" in wanted) return { ok: false as const, message: `No project has the key "${wanted.unknown}".` };
-    // Paseo is asked before the write, and only for a session that holds items: one holding none releases nothing.
-    const places = (await store.holders()).includes(agentId) ? new Map([[agentId, await holderPlace(paseo, agentId)]]) : new Map();
-    try {
-      const released = await store.setAccess(agentId, wanted, { places, actor: USER });
-      return { ok: true as const, access: accessByKey(wanted, projects), released: released.map((task) => task.key) };
-    } catch (err) {
-      if (!(err instanceof ArchivedProjectError)) throw err;
-      const { name, key } = err.project;
-      return {
-        ok: false as const,
-        message: `The project ${name} (${key}) is archived; restore it in the task board's Projects view to add it.`,
-      };
+  // `/pboard` and the Access row: only the user sets a session's access; agents have no tool for it.
+  server.handle(setAccessRpc, async ({ agentId, access }, { paseo }) => {
+    const changed = await changeAccess(store, paseo, agentId, access, false);
+    if (!changed.ok) return changed;
+    return { ok: true as const, access: accessByKey(changed.access, changed.projects), released: changed.released.map((task) => task.key) };
+  });
+  // What a change would release, for its confirmation: the change itself, rolled back.
+  server.handle(previewReleaseRpc, async (change, { paseo }) => {
+    if (change.kind === "access") {
+      const changed = await changeAccess(store, paseo, change.agentId, change.access, true);
+      return changed.ok ? { ok: true as const, released: releasedItems(changed.released) } : changed;
     }
+    return { ok: true as const, released: releasedItems(await previewRelease(store, paseo, change)) };
   });
   server.handle(taskHistoryRpc, async ({ id }) => ({ events: await store.history(id) }));
   // Archive and Restore are the user's alone: agents have no tool for either.

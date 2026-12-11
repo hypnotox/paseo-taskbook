@@ -5,7 +5,7 @@ import { ArchivedProjectError, type Snapshot } from "../server/store.ts";
 import { searchAttachments } from "../shared/attach.ts";
 import type { TaskProjectId } from "../shared/projects.ts";
 import { describeEvent, USER } from "../shared/tasks.ts";
-import { paseoId, session, tempStores } from "./helpers.ts";
+import { link, paseoId, session, tempStores } from "./helpers.ts";
 
 const temp = tempStores();
 const DAY = 24 * 60 * 60 * 1000;
@@ -115,11 +115,11 @@ describe("archiving a project", () => {
 
   it("keeps the project's links, and a link moved away while it was archived stays away after Restore", async () => {
     const { store, alpha, beta } = await temp.board();
-    await store.linkProject(alpha, paseoId("prj_x"));
+    await link(store, alpha, "prj_x");
     const archived = await store.archiveProject(alpha, USER);
     expect(archived.links.map((link) => link.paseoProjectId)).toEqual(["prj_a", "prj_x"]);
 
-    const taker = await store.linkProject(beta, paseoId("prj_a"));
+    const taker = await link(store, beta, "prj_a");
     expect(taker.links.map((link) => link.paseoProjectId).sort()).toEqual(["prj_a", "prj_b"]);
     const restored = await store.restoreProject(alpha);
     expect(restored.links.map((link) => link.paseoProjectId)).toEqual(["prj_x"]);
@@ -129,7 +129,7 @@ describe("archiving a project", () => {
   it("takes no new link while it is archived, which would leave that folder's sessions without a project", async () => {
     const { store, alpha, beta } = await temp.board();
     await store.archiveProject(alpha, USER);
-    await expect(store.linkProject(alpha, paseoId("prj_b"))).rejects.toBeInstanceOf(ArchivedProjectError);
+    await expect(link(store, alpha, "prj_b")).rejects.toBeInstanceOf(ArchivedProjectError);
     expect((await store.projects()).find((project) => project.id === beta)?.links.map((link) => link.paseoProjectId)).toEqual(["prj_b"]);
   });
 });

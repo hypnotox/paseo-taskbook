@@ -280,10 +280,37 @@ export const createTaskRpc = defineRpc({
   output: taskSchema,
 });
 
+/**
+ * An item released for lost access by a change from the apps, or one a preview says the change
+ * would release: its key and title, and the session that held it.
+ */
+const releasedItemSchema = z.object({ key: z.string(), title: z.string(), assignee: assigneeSchema });
+export type ReleasedItem = z.infer<typeof releasedItemSchema>;
+
+/** A held item as a release names it; null for an item nobody holds, which no release takes. */
+export const releasedItem = ({ key, title, assignee }: Pick<Task, "key" | "title" | "assignee">): ReleasedItem | null =>
+  assignee ? { key, title, assignee } : null;
+
+/**
+ * What a change from the apps that can release items answers besides its result: the items it
+ * released for lost access, and the sessions, by title or agent id, whose agents could not be told.
+ * The change stands either way.
+ */
+const releaseOutcome = { released: z.array(releasedItemSchema), untold: z.array(z.string()) };
+
+/** A change to an item from the apps, and what it released for lost access (see `releaseOutcome`). */
+const itemChange = z.object({ task: taskSchema, ...releaseOutcome });
+export type ItemChange = z.infer<typeof itemChange>;
+
+/**
+ * Changes an item. A move of an item a session holds to a project outside that session's access
+ * releases it in the same write and tells its agent. Throws, changing nothing, when Paseo cannot say
+ * where that session is.
+ */
 export const updateTaskRpc = defineRpc({
   name: "taskbook.update",
   input: z.object({ id: z.number().int(), patch: updatePatch }),
-  output: taskSchema,
+  output: itemChange,
 });
 
 export const deleteTaskRpc = defineRpc({
@@ -292,7 +319,10 @@ export const deleteTaskRpc = defineRpc({
   output: z.object({ deleted: z.boolean() }),
 });
 
-/** Assigns an item to a session, or unassigns it with `assignee: null`. */
+/**
+ * Assigns an item to a session, or unassigns it with `assignee: null`. Fails for an item outside
+ * the receiving session's access, naming the project it lacks, and for a session Paseo does not know.
+ */
 export const assignTaskRpc = defineRpc({
   name: "taskbook.assign",
   input: z.object({ id: z.number().int(), assignee: assigneeSchema.nullable(), takeover: z.boolean().default(false) }),
@@ -308,14 +338,20 @@ const newProject = z.object({
 });
 export type NewProject = z.input<typeof newProject>;
 
+/** A change to a project from the apps, and what it released for lost access (see `releaseOutcome`). */
+const projectChange = z.object({ project: projectSchema, ...releaseOutcome });
+export type ProjectChange = z.infer<typeof projectChange>;
+
 /**
  * A new project, linked to a Paseo project when one is named: both or neither. Fails for a name
- * that is empty, reserved or taken (`nameProblem`), and for a key that is invalid or taken.
+ * that is empty, reserved or taken (`nameProblem`), and for a key that is invalid or taken. A link
+ * releases what falls outside the access of the sessions it gives another own project, as
+ * `linkProjectRpc` does.
  */
 export const createProjectRpc = defineRpc({
   name: "taskbook.project.create",
   input: newProject,
-  output: projectSchema,
+  output: projectChange,
 });
 
 export const renameProjectRpc = defineRpc({
@@ -331,18 +367,23 @@ export const setProjectKeyRpc = defineRpc({
   output: projectSchema,
 });
 
-/** Links a Paseo project to the project, moving its link when it was linked to another one. */
+/**
+ * Links a Paseo project to the project, moving its link when it was linked to another one. The
+ * sessions in that folder get another own project, so in the same write every item a session holds
+ * outside its access is released, and each agent that lost items is told. Throws, changing nothing,
+ * when Paseo cannot say where a session that holds items is.
+ */
 export const linkProjectRpc = defineRpc({
   name: "taskbook.project.link",
   input: z.object({ id: taskProjectIdSchema, paseoProjectId: paseoProjectIdSchema }),
-  output: projectSchema,
+  output: projectChange,
 });
 
-/** Removes a Paseo project's link; answers with the project it was linked to. */
+/** Removes a Paseo project's link, releasing as `linkProjectRpc` does; answers with the project it was linked to. */
 export const unlinkProjectRpc = defineRpc({
   name: "taskbook.project.unlink",
   input: z.object({ paseoProjectId: paseoProjectIdSchema }),
-  output: projectSchema,
+  output: projectChange,
 });
 
 /**
@@ -383,10 +424,16 @@ export const claimTaskRpc = defineRpc({
 });
 
 /**
- * What `/pboard` asks for: the session's own project only, every project, or its own project plus
- * the projects with these keys, current or former, in any case, as typed.
+ * An access as `/pboard` and the Tasks dialog's Access row ask for it: the session's own project
+ * only, every project, or its own project plus the projects with these keys, current or former, in
+ * any case, as typed (`/pboard`), or with these ids (the Access row).
  */
-const accessRequestSchema = z.union([z.literal("own"), z.literal("all"), z.object({ keys: z.array(z.string().min(1)).min(1) })]);
+const accessRequestSchema = z.union([
+  z.literal("own"),
+  z.literal("all"),
+  z.object({ keys: z.array(z.string().min(1)).min(1) }),
+  z.object({ projectIds: z.array(taskProjectIdSchema).min(1) }),
+]);
 export type AccessRequest = z.infer<typeof accessRequestSchema>;
 
 /** A session's access as the user and the agent read it: every project, or the current keys of the added projects. */
@@ -397,16 +444,42 @@ const accessByKeySchema = z.discriminatedUnion("all", [
 export type AccessByKey = z.infer<typeof accessByKeySchema>;
 
 /**
- * `/pboard`: sets the session's access to exactly what is asked, and in the same write releases the
- * items it holds outside the new access (`released`, by key). An unknown key, or an archived
- * project the access does not have already, changes nothing and answers why. Throws, changing
- * nothing, when Paseo cannot say where a session that holds items is.
+ * `/pboard` and the Access row: sets the session's access to exactly what is asked, and in the same
+ * write releases the items it holds outside the new access (`released`, by key). An unknown key or
+ * project, or an archived project the access does not have already, changes nothing and answers
+ * why. Throws, changing nothing, when Paseo cannot say where a session that holds items is. The
+ * app tells the agent (`accessNotice`).
  */
 export const setAccessRpc = defineRpc({
   name: "taskbook.access.set",
   input: z.object({ agentId: z.string().min(1), access: accessRequestSchema }),
   output: z.discriminatedUnion("ok", [
     z.object({ ok: z.literal(true), access: accessByKeySchema, released: z.array(z.string()) }),
+    z.object({ ok: z.literal(false), message: z.string() }),
+  ]),
+});
+
+/** A change from the apps that can release items for lost access, as its own request names it. */
+const releasingChangeSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("access"), agentId: z.string().min(1), access: accessRequestSchema }),
+  z.object({ kind: z.literal("link"), id: taskProjectIdSchema, paseoProjectId: paseoProjectIdSchema }),
+  z.object({ kind: z.literal("unlink"), paseoProjectId: paseoProjectIdSchema }),
+  z.object({ kind: z.literal("create"), project: newProject }),
+  z.object({ kind: z.literal("update"), id: z.number().int(), patch: updatePatch }),
+]);
+export type ReleasingChange = z.input<typeof releasingChangeSchema>;
+
+/**
+ * What a change would release for lost access, worked out as the change itself does but written
+ * nowhere: the preview its confirmation lists. An access the Access row cannot set answers why, as
+ * `setAccessRpc` does; any other refusal throws as the change would. At the real change the daemon
+ * works it out again, so what it releases can differ.
+ */
+export const previewReleaseRpc = defineRpc({
+  name: "taskbook.release.preview",
+  input: releasingChangeSchema,
+  output: z.discriminatedUnion("ok", [
+    z.object({ ok: z.literal(true), released: z.array(releasedItemSchema) }),
     z.object({ ok: z.literal(false), message: z.string() }),
   ]),
 });
@@ -755,12 +828,28 @@ export function accessReach(access: AccessByKey): string {
   return access.added.length === 0 ? "its own project only" : `its own project and ${access.added.join(", ")}`;
 }
 
+/** How every notice to an agent ends, so that it does not read as a new request. */
+const NOTICE_ASIDE = "This message is a notice, not a new request: continue with what the user asked for, if it was waiting on this.";
+
 /** What `/pboard` tells the session's agent after the app set its access: what it reaches now, and the items it lost. */
 export function accessNotice(access: AccessByKey, released: readonly string[]): string {
   const lines = [`The user set this session's access with /pboard: its task_* tools now reach ${accessReach(access)}.`];
   if (released.length > 0) lines.push(`It no longer holds ${released.join(", ")}, which are outside that access: stop working on them.`);
   lines.push("This message is a notice, not a new request: continue with what the user asked for, if it was waiting on this.");
   return lines.join(" ");
+}
+
+/**
+ * What an agent is told when a change the user made in the app, such as a folder's new link or an
+ * item's move, released items it held because they fell outside its access: the change, as
+ * `change` says it, and the items it lost.
+ */
+export function releaseNotice(change: string, released: readonly string[]): string {
+  return [
+    change,
+    `This session no longer holds ${released.join(", ")}, which are outside its access now: stop working on them.`,
+    NOTICE_ASIDE,
+  ].join(" ");
 }
 
 /**

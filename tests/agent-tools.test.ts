@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { TaskStore } from "../server/store.ts";
 import { MAX_ATTACHMENT_BYTES } from "../shared/attachments.ts";
 import { USER } from "../shared/tasks.ts";
-import { paseoId, sessionTools, tempStores } from "./helpers.ts";
+import { link, sessionTools, tempStores, unlink } from "./helpers.ts";
 
 const temp = tempStores();
 
@@ -256,7 +256,7 @@ describe("the project argument", () => {
 
   it("fails for current in a session without a project, by cause, and takes a named project once the session has the grant", async () => {
     const { store } = await temp.board();
-    await store.unlinkProject(paseoId("prj_c"));
+    await unlink(store, "prj_c");
     const unlinked = tools(store, "/work/gamma");
     const noLink = await unlinked("task_list");
     expect(noLink.isError).toBe(true);
@@ -297,8 +297,8 @@ describe("the project argument", () => {
 describe("task_projects", () => {
   it("lists the projects with key, counts and linked folders, and marks the session's own", async () => {
     const { store, alpha } = await temp.board();
-    await store.linkProject(alpha, paseoId("prj_b"));
-    await store.linkProject(alpha, paseoId("prj_gone"));
+    await link(store, alpha, "prj_b");
+    await link(store, alpha, "prj_gone");
     const call = await widened(store);
     await call("task_create", { title: "one" });
     await call("task_create", { title: "two", status: "done" });
@@ -314,7 +314,7 @@ describe("task_projects", () => {
 
   it("says why a session has no project", async () => {
     const { store } = await temp.board();
-    await store.unlinkProject(paseoId("prj_c"));
+    await unlink(store, "prj_c");
     await store.setAccess("a1", { all: true });
     const unlinked = (await tools(store, "/work/gamma")("task_projects")).text.split("\n");
     expect(unlinked).toHaveLength(5);

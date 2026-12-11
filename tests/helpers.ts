@@ -5,9 +5,9 @@ import { DatabaseSync } from "node:sqlite";
 import type { AgentToolContext } from "@getpaseo/plugin/server";
 import { afterEach, beforeEach } from "vitest";
 import { taskTools } from "../server/agent-tools.ts";
-import { type StoreFiles, TaskStore } from "../server/store.ts";
-import { paseoProjectIdSchema, type TaskProjectId } from "../shared/projects.ts";
-import type { Actor } from "../shared/tasks.ts";
+import { type HolderPlaces, type StoreFiles, TaskStore } from "../server/store.ts";
+import { type Project, paseoProjectIdSchema, type TaskProjectId } from "../shared/projects.ts";
+import { type Actor, type NewProject, USER } from "../shared/tasks.ts";
 
 /** The Paseo projects the tests' stand-in for Paseo lists, by id; each is rooted at `/work/<name>`. */
 const PASEO_PROJECTS: Readonly<Record<string, string>> = { prj_a: "alpha", prj_b: "beta", prj_c: "gamma" };
@@ -32,7 +32,7 @@ interface Board {
 async function seedProjects(store: TaskStore): Promise<Omit<Board, "store">> {
   const linked = async (name: string, paseoProjectId: string) => {
     const { id } = await store.createProject({ name });
-    await store.linkProject(id, paseoId(paseoProjectId));
+    await link(store, id, paseoProjectId);
     return id;
   };
   return {
@@ -41,6 +41,29 @@ async function seedProjects(store: TaskStore): Promise<Omit<Board, "store">> {
     gamma: await linked("gamma", "prj_c"),
     inbox: (await store.createProject({ name: "inbox", key: "T" })).id,
   };
+}
+
+/**
+ * Links a folder as the apps do, releasing what falls outside the holders' access. `places` are the
+ * holders' places, which a store whose sessions hold items needs; without holders it needs none.
+ */
+export async function link(
+  store: TaskStore,
+  id: TaskProjectId,
+  paseoProjectId: string,
+  places: HolderPlaces = new Map(),
+): Promise<Project> {
+  return (await store.linkProjectReleasing(id, paseoId(paseoProjectId), { places, actor: USER })).result;
+}
+
+/** Creates a project for a folder as the apps do; see `link`. */
+export async function createFor(store: TaskStore, input: NewProject, places: HolderPlaces = new Map()): Promise<Project> {
+  return (await store.createProjectReleasing(input, { places, actor: USER })).result;
+}
+
+/** Unlinks a folder as the apps do; see `link`. */
+export async function unlink(store: TaskStore, paseoProjectId: string, places: HolderPlaces = new Map()): Promise<Project> {
+  return (await store.unlinkProjectReleasing(paseoId(paseoProjectId), { places, actor: USER })).result;
 }
 
 export const session = (agentId: string) => ({ agentId, title: `session ${agentId}` });
@@ -122,16 +145,27 @@ const paseoProject = ([projectId, name]: [string, string]) => ({
 /** A session the stand-in for Paseo knows: its title, or its title with its folder and metadata. */
 export type FakeSession = string | { title: string; cwd: string; workspaceId?: string; metadata?: Record<string, string> };
 
+/** What the stand-in for Paseo was asked to send to agents, and the agents it fails to reach. */
+export interface Inbox {
+  /** Each message as agent id, text and options. */
+  sent: [string, string, unknown][];
+  /** Agent ids whose messages fail to send. */
+  unreachable: string[];
+}
+
+export const inbox = (unreachable: string[] = []): Inbox => ({ sent: [], unreachable });
+
 /**
  * A stand-in for the part of Paseo's API the plugin uses: the projects in `PASEO_PROJECTS`, the
  * workspaces in `workspaces` (id to Paseo project id), and the sessions in `sessions` by id. A
  * session given by its title alone works in `/work/alpha`. A workspace in `failing` throws when it
- * is looked up.
+ * is looked up. Messages to agents go to `messages`.
  */
 export function fakePaseo(
   sessions: Record<string, FakeSession> = {},
   workspaces: Record<string, string> = {},
   failing: readonly string[] = [],
+  messages: Inbox = inbox(),
 ): AgentToolContext["paseo"] {
   const agentOf = (id: string, known: FakeSession) => {
     const { title, cwd, workspaceId = null, metadata = {} } = typeof known === "string" ? { title: known, cwd: "/work/alpha" } : known;
@@ -152,6 +186,10 @@ export function fakePaseo(
         refresh: async () => {
           const known = sessions[id];
           return known === undefined ? null : { agent: agentOf(id, known), project: null };
+        },
+        send: async (text: string, options: unknown) => {
+          if (messages.unreachable.includes(id)) throw new Error(`${id} is offline`);
+          messages.sent.push([id, text, options]);
         },
       }),
     },

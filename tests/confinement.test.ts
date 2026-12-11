@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { TaskStore } from "../server/store.ts";
 import { OWN_ONLY, type TaskProjectId } from "../shared/projects.ts";
 import { SYSTEM, USER } from "../shared/tasks.ts";
-import { fakePaseo, paseoId, session, sessionTools, tempStores } from "./helpers.ts";
+import { fakePaseo, session, sessionTools, tempStores, unlink } from "./helpers.ts";
 
 /*
  * The confinement table of `docs/topics/agents.md`, row by row: a session in its own project only,
@@ -84,7 +84,7 @@ const CAUSES = [
   {
     cause: "its folder's Paseo project has no link",
     arrange: async (store: TaskStore) => {
-      await store.unlinkProject(paseoId("prj_c"));
+      await unlink(store, "prj_c");
       return "/work/gamma";
     },
     reason: "This session's folder is linked to no task project; the user can link it or create a project in the Paseo app.",

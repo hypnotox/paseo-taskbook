@@ -2,8 +2,11 @@ import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { useSyncExternalStore } from "react";
 import type { PaseoProject, PaseoProjectId, Project, SessionAccess, TaskProjectId } from "../shared/projects";
 import {
+  type AccessByKey,
+  type AccessRequest,
   type ArchivedProjectCounts,
   type Assignee,
+  accessNotice,
   archivedTasksRpc,
   archiveProjectRpc,
   archiveTaskRpc,
@@ -20,15 +23,20 @@ import {
   draftPutRpc,
   type FormFields,
   getTaskRpc,
+  type ItemChange,
   type ItemRef,
   linkProjectRpc,
   type NewProject,
+  type ProjectChange,
   paseoProjectsRpc,
+  previewReleaseRpc,
+  type ReleasingChange,
   relatedTasksRpc,
   renameProjectRpc,
   resolveTaskRpc,
   restoreProjectRpc,
   restoreTaskRpc,
+  setAccessRpc,
   setProjectKeyRpc,
   type Task,
   type TaskEvent,
@@ -106,7 +114,8 @@ export function createTask(input: CreateInput): Promise<Task> {
   return connected().rpc(createTaskRpc, input);
 }
 
-export function updateTask(id: number, patch: UpdatePatch): Promise<Task> {
+/** Changes the item; a move of a held item out of its holder's access releases it (see `updateTaskRpc`). */
+export function updateTask(id: number, patch: UpdatePatch): Promise<ItemChange> {
   return connected().rpc(updateTaskRpc, { id, patch });
 }
 
@@ -119,8 +128,8 @@ export function assignTask(id: number, assignee: Assignee | null, takeover = fal
   return connected().rpc(assignTaskRpc, { id, assignee, takeover });
 }
 
-/** A new project; with `paseoProjectId`, linked to that folder in the same step. */
-export function createProject(input: NewProject): Promise<Project> {
+/** A new project; with `paseoProjectId`, linked to that folder in the same step, which can release items. */
+export function createProject(input: NewProject): Promise<ProjectChange> {
   return connected().rpc(createProjectRpc, input);
 }
 
@@ -132,12 +141,13 @@ export function setProjectKey(id: TaskProjectId, key: string): Promise<Project> 
   return connected().rpc(setProjectKeyRpc, { id, key });
 }
 
-/** Links a folder to the project, moving its link when it had one to another project. */
-export function linkProject(id: TaskProjectId, paseoProjectId: PaseoProjectId): Promise<Project> {
+/** Links a folder to the project, moving its link when it had one to another project; can release items. */
+export function linkProject(id: TaskProjectId, paseoProjectId: PaseoProjectId): Promise<ProjectChange> {
   return connected().rpc(linkProjectRpc, { id, paseoProjectId });
 }
 
-export function unlinkProject(paseoProjectId: PaseoProjectId): Promise<Project> {
+/** Removes a folder's link; can release items. */
+export function unlinkProject(paseoProjectId: PaseoProjectId): Promise<ProjectChange> {
   return connected().rpc(unlinkProjectRpc, { paseoProjectId });
 }
 
@@ -228,6 +238,37 @@ export function putDraft(scope: DraftScope, fields: FormFields, baseUpdatedAt: s
 
 export function clearDraft(scope: DraftScope): void {
   void quietly("clearing the draft", () => connected().rpc(draftClearRpc, { scope }));
+}
+
+/**
+ * What a change would release for lost access, for its confirmation; an access the Access row
+ * cannot set answers why instead.
+ */
+export function previewRelease(change: ReleasingChange) {
+  return connected().rpc(previewReleaseRpc, change);
+}
+
+/** What setting a session's access did: refused, saying why, or set, with why telling its agent failed when it did. */
+export type AccessSet = { ok: false; message: string } | { ok: true; access: AccessByKey; released: string[]; untold: string | null };
+
+/**
+ * Sets a session's access exactly, for `/pboard` and the Access row, then tells its agent in a
+ * message that waits for a running turn instead of interrupting it. The access stands when telling
+ * fails.
+ */
+export async function setSessionAccess(
+  context: Pick<PluginClientContext, "rpc" | "paseo">,
+  agentId: string,
+  access: AccessRequest,
+): Promise<AccessSet> {
+  const result = await context.rpc(setAccessRpc, { agentId, access });
+  if (!result.ok) return result;
+  try {
+    await context.paseo.agents.ref(agentId).send(accessNotice(result.access, result.released), { activeTurnBehavior: "queue" });
+    return { ...result, untold: null };
+  } catch (err) {
+    return { ...result, untold: message(err) };
+  }
 }
 
 export function claimTask(rpc: PluginClientContext["rpc"], ref: string, assignee: Assignee, takeover: boolean) {

@@ -4,6 +4,7 @@ import { Text, View } from "react-native";
 import { activeProjects, nameProblem, type PaseoProjectId, type Project } from "../shared/projects";
 import { cleanKey, formatKey } from "../shared/tasks";
 import { suggestedKey } from "./projects";
+import { ReleaseConfirm, useReleaseConfirmation } from "./release-confirm";
 import { createProject, linkProject, restoreProject } from "./store";
 import { Button, Chip, inputStyle, Label, type Theme } from "./ui";
 
@@ -37,11 +38,11 @@ interface NewProjectProps {
  */
 export function NewProjectForm({ theme, projects, folder, onCreated, onCancel }: NewProjectProps) {
   const { colors } = theme;
-  const toast = useToast();
+  const confirmation = useReleaseConfirmation();
   const [name, setName] = useState(folder?.name ?? "");
   // The key as the user typed it; null while it follows the name.
   const [typedKey, setTypedKey] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const saving = confirmation.busy;
   const suggestion = suggestedKey(name, projects);
   const problem = name.trim()
     ? nameProblem(
@@ -53,16 +54,16 @@ export function NewProjectForm({ theme, projects, folder, onCreated, onCancel }:
   const key = cleanKey(typedKey?.trim() ? typedKey : suggestion);
   const muted = { fontSize: 12, color: colors.foregroundMuted };
 
+  // Linking the folder gives its sessions another own project, which can release items they hold.
   const create = () => {
     if (saving || !name.trim() || problem) return;
-    setSaving(true);
-    createProject({ name, key: typedKey?.trim() ? typedKey : undefined, paseoProjectId: folder?.paseoProjectId })
-      .then((created) => {
-        toast.show(folder ? `Created ${created.name} and linked this folder` : `Created ${created.name}`, { variant: "success" });
-        onCreated?.(created);
-      })
-      .catch((err: unknown) => toast.error(errorText(err)))
-      .finally(() => setSaving(false));
+    const input = { name, key: typedKey?.trim() ? typedKey : undefined, paseoProjectId: folder?.paseoProjectId };
+    const commit = async () => {
+      const outcome = await createProject(input);
+      confirmation.report(folder ? `Created ${outcome.project.name} and linked this folder` : `Created ${outcome.project.name}`, outcome);
+      onCreated?.(outcome.project);
+    };
+    void (folder ? confirmation.request({ kind: "create", project: input }, "create and link", commit) : confirmation.write(commit));
   };
 
   return (
@@ -112,6 +113,7 @@ export function NewProjectForm({ theme, projects, folder, onCreated, onCancel }:
         />
         {onCancel ? <Button theme={theme} label="Cancel" onPress={onCancel} /> : null}
       </View>
+      <ReleaseConfirm theme={theme} confirmation={confirmation} />
     </View>
   );
 }
@@ -130,7 +132,7 @@ export function LinkFolder({ theme, projects, folder }: { theme: Theme; projects
   const choices = activeProjects(projects);
   // Beside Restore, the new-project form opens only when asked for.
   const [creating, setCreating] = useState(choices.length === 0 && folder.archived === null);
-  const [linking, setLinking] = useState(false);
+  const confirmation = useReleaseConfirmation();
   const [restoring, setRestoring] = useState(false);
   const muted = { fontSize: 12, color: colors.foregroundMuted };
   const { archived } = folder;
@@ -145,13 +147,12 @@ export function LinkFolder({ theme, projects, folder }: { theme: Theme; projects
       .finally(() => setRestoring(false));
   };
 
+  // The folder's sessions get another own project, which can release items they hold.
   const link = (project: Project) => {
-    if (linking) return;
-    setLinking(true);
-    linkProject(project.id, folder.paseoProjectId)
-      .then(() => toast.show(`Linked this folder to ${project.name}`, { variant: "success" }))
-      .catch((err: unknown) => toast.error(errorText(err)))
-      .finally(() => setLinking(false));
+    if (confirmation.busy) return;
+    void confirmation.request({ kind: "link", id: project.id, paseoProjectId: folder.paseoProjectId }, "link", async () => {
+      confirmation.report(`Linked this folder to ${project.name}`, await linkProject(project.id, folder.paseoProjectId));
+    });
   };
 
   return (
@@ -197,6 +198,7 @@ export function LinkFolder({ theme, projects, folder }: { theme: Theme; projects
               <Chip key={project.id} theme={theme} icon="Folder" label={`${project.name} · ${project.key}`} onPress={() => link(project)} />
             ))}
           </View>
+          <ReleaseConfirm theme={theme} confirmation={confirmation} />
         </View>
       )}
     </View>

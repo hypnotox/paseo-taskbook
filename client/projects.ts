@@ -5,9 +5,11 @@ import {
   type Project,
   type ProjectResolution,
   projectOfPaseo,
+  type SessionAccess,
   type TaskProjectId,
 } from "../shared/projects";
 import { type ArchivedProjectCounts, suggestKey, takenKeys } from "../shared/tasks";
+import { addedBeyondOwn } from "./access";
 
 /** How a new item gets its project, which every item needs, where the place it is created from may name none. */
 export type NewItemStart =
@@ -46,7 +48,7 @@ export type FolderEntry =
   | { kind: "link"; paseoProjectId: PaseoProjectId }
   /** A Paseo project linked to an archived project: restore that one, or link the folder to another. */
   | { kind: "archived"; project: Project; paseoProjectId: PaseoProjectId }
-  /** No Paseo project, so nothing to link, but the session has something of its own to show: items it holds, or the grant. */
+  /** No Paseo project, so nothing to link, but the session has something of its own to show: items it holds, or a widened access. */
   | { kind: "session" }
   | { kind: "hidden" };
 
@@ -54,10 +56,11 @@ export type FolderEntry =
  * What the folder with this resolution offers. `held` is the number of unfinished items the
  * session holds; a place without a session, such as New workspace, passes 0. `loaded` is false
  * until the board has arrived: without the projects a missing link is not known, so none is offered.
- * `granted` is whether the session has the grant from `/pboard all`, which its pill shows in any folder.
+ * `widened` is whether the session's access is `all` or has added projects, which its pill shows in
+ * any folder.
  */
-export function folderEntry(resolution: ProjectResolution, held: number, loaded: boolean, granted = false): FolderEntry {
-  const withoutProject: FolderEntry = held > 0 || granted ? { kind: "session" } : { kind: "hidden" };
+export function folderEntry(resolution: ProjectResolution, held: number, loaded: boolean, widened = false): FolderEntry {
+  const withoutProject: FolderEntry = held > 0 || widened ? { kind: "session" } : { kind: "hidden" };
   switch (resolution.kind) {
     case "linked":
       return { kind: "project", project: resolution.project };
@@ -105,16 +108,35 @@ export function entryFace(entry: Exclude<FolderEntry, { kind: "hidden" }>, openT
   }
 }
 
+/** How many added projects' keys the pill names before it counts the rest. */
+const PILL_KEYS = 2;
+
 /**
- * A session's pill while its agent has the grant from `/pboard all`: what it showed anyway, marked,
- * with how to take the grant back. Without the grant the face stays as it is.
+ * A session's pill while its access reaches beyond its own project: what it showed anyway, marked
+ * with `all` or with the keys of the projects added besides its own (`+BET GAM`, then `+2` for the
+ * rest), and how to change it. Archived added projects count, as they stay in the access. Without
+ * either the face stays as it is.
  */
-export function grantedFace(face: EntryFace, granted: boolean): EntryFace {
-  if (!granted) return face;
+export function accessFace(
+  face: EntryFace,
+  access: SessionAccess,
+  ownProjectId: TaskProjectId | null,
+  projects: readonly Project[],
+): EntryFace {
+  if (access.all) {
+    return {
+      ...face,
+      label: `${face.label} · all`,
+      title: `${face.title}. This session's agent can work on every project; change that under Access in this dialog, or with /pboard own`,
+    };
+  }
+  const keys = addedBeyondOwn(access, ownProjectId).flatMap((id) => projects.find((project) => project.id === id)?.key ?? []);
+  if (keys.length === 0) return face;
+  const rest = keys.length - PILL_KEYS;
   return {
     ...face,
-    label: `${face.label} · all`,
-    title: `${face.title}. This session's agent can work on every project; /pboard own takes that back`,
+    label: `${face.label} · +${keys.slice(0, PILL_KEYS).join(" ")}${rest > 0 ? ` +${rest}` : ""}`,
+    title: `${face.title}. This session's agent also works on ${keys.join(", ")}; change that under Access in this dialog, or with /pboard`,
   };
 }
 

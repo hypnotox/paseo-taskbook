@@ -2,7 +2,8 @@ import { Icon, Markdown, useToast } from "@getpaseo/plugin/client/ui";
 import { type ReactNode, useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { Project } from "../shared/projects";
-import { type Assignee, epicOf, KIND_LABEL, sourcesOf, type Task } from "../shared/tasks";
+import { epicOf, KIND_LABEL, sourcesOf, type Task } from "../shared/tasks";
+import type { DialogSession } from "./access";
 import { AttachmentsSection, isImage } from "./attachments";
 import { restoreFrom } from "./drafts";
 import { ImageViewer } from "./image-viewer";
@@ -17,7 +18,7 @@ interface PanelProps {
   /** The item as it is now; the panel follows changes made elsewhere. */
   task: Task;
   /** The session the panel was opened from; offers to assign the item to it. */
-  session?: Assignee | undefined;
+  session?: DialogSession | undefined;
   /** Puts a reference to the item into the agent's prompt. */
   onInsert?: ((task: Task) => void) | undefined;
   /** Shown above the editor's title field; "Title" when absent. */
@@ -113,7 +114,7 @@ function Fact({ theme, label, children }: { theme: Theme; label: string; childre
 function TaskView(props: {
   theme: Theme;
   task: Task;
-  session?: Assignee | undefined;
+  session?: DialogSession | undefined;
   onInsert?: ((task: Task) => void) | undefined;
   onBack?: (() => void) | undefined;
   onDeleted(): void;

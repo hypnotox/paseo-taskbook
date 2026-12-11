@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  accessFace,
   entryFace,
   existingProject,
   folderEntry,
   folderRows,
-  grantedFace,
   linkRows,
   matchesProject,
   moveNote,
@@ -23,7 +23,7 @@ import {
   taskProjectIdSchema,
 } from "../shared/projects.ts";
 import { type CreateInput, USER } from "../shared/tasks.ts";
-import { fakePaseo, paseoId, tempStores, toolContext } from "./helpers.ts";
+import { fakePaseo, link, paseoId, tempStores, toolContext, unlink } from "./helpers.ts";
 
 const temp = tempStores();
 
@@ -126,7 +126,7 @@ describe("a session's project", () => {
 
   it("is the same for two checkouts linked to one project, which share its items and key", async () => {
     const { store, alpha } = await temp.board();
-    await store.linkProject(alpha, paseoId("prj_b"));
+    await link(store, alpha, "prj_b");
     const first = of("/work/alpha");
     const second = of("/work/beta");
     expect(await sessionProject(second.paseo, second.agent, store)).toEqual(await sessionProject(first.paseo, first.agent, store));
@@ -135,7 +135,7 @@ describe("a session's project", () => {
 
   it("is none, by cause, in a Paseo project without a link and in no Paseo project", async () => {
     const { store } = await temp.board();
-    await store.unlinkProject(paseoId("prj_c"));
+    await unlink(store, "prj_c");
     const unlinked = of("/work/gamma");
     expect(await sessionProject(unlinked.paseo, unlinked.agent, store)).toEqual({ kind: "unlinked", paseoProjectId: "prj_c" });
     const outside = of("/tmp/scratch");
@@ -151,7 +151,7 @@ describe("a session's project", () => {
     await store.restoreProject(alpha);
     expect(await sessionProject(paseo, agent, store)).toMatchObject({ kind: "linked", project: { id: alpha } });
     await store.archiveProject(alpha, USER);
-    await store.linkProject(beta, paseoId("prj_a"));
+    await link(store, beta, "prj_a");
     expect(await sessionProject(paseo, agent, store)).toMatchObject({ kind: "linked", project: { id: beta } });
   });
 
@@ -173,7 +173,7 @@ describe("a session's project", () => {
     const { paseo, agent } = of("/work/alpha");
     expect((await sessionProject(paseo, agent, store)).kind).toBe("unlinked");
     const { id } = await store.createProject({ name: "later" });
-    await store.linkProject(id, paseoId("prj_a"));
+    await link(store, id, "prj_a");
     expect(await sessionProject(paseo, agent, store)).toMatchObject({ kind: "linked", project: { id } });
   });
 
@@ -389,10 +389,10 @@ describe("what a folder's pill and New workspace field offer", () => {
     expect(folderEntry(unknown, 1, false)).toEqual({ kind: "session" });
   });
 
-  it("is shown for a session with the grant in any folder, also one without a project that holds no item", () => {
+  it("is shown for a session with a widened access in any folder, also one without a project that holds no item", () => {
     expect(folderEntry(projectOfPaseo([webshop], null), 0, true, true)).toEqual({ kind: "session" });
     expect(folderEntry(projectOfPaseo([], paseoId("prj_main")), 0, false, true)).toEqual({ kind: "session" });
-    // Where the folder has something to offer, the grant does not replace it.
+    // Where the folder has something to offer, the access does not replace it.
     expect(folderEntry(projectOfPaseo([webshop], paseoId("prj_main")), 0, true, true)).toEqual({ kind: "project", project: webshop });
     expect(folderEntry(projectOfPaseo([webshop], paseoId("prj_other")), 0, true, true)).toEqual({
       kind: "link",
@@ -401,17 +401,39 @@ describe("what a folder's pill and New workspace field offer", () => {
     expect(folderEntry(projectOfPaseo([archived(webshop)], paseoId("prj_main")), 0, true, true)).toMatchObject({ kind: "archived" });
   });
 
-  it("marks the pill of a session with the grant, whatever it shows, and says how to take the grant back", () => {
+  it("marks the pill of a session with all, whatever it shows, and says how to change it", () => {
     const tasks = entryFace({ kind: "project", project: webshop }, 3);
-    expect(grantedFace(tasks, false)).toEqual(tasks);
-    expect(grantedFace(tasks, true)).toEqual({
+    expect(accessFace(tasks, { all: false, added: [] }, webshop.id, [webshop])).toEqual(tasks);
+    expect(accessFace(tasks, { all: true }, webshop.id, [webshop])).toEqual({
       icon: "ListTodo",
       label: "Tasks 3 · all",
-      title: `${tasks.title}. This session's agent can work on every project; /pboard own takes that back`,
+      title: `${tasks.title}. This session's agent can work on every project; change that under Access in this dialog, or with /pboard own`,
     });
     const working = { icon: "SquareCheckBig", label: "WEB-12 +1", title: "Working on WEB-12, WEB-14" };
-    expect(grantedFace(working, true)).toMatchObject({ icon: "SquareCheckBig", label: "WEB-12 +1 · all" });
-    expect(grantedFace(entryFace({ kind: "session" }, 0), true).label).toBe("Tasks · all");
+    expect(accessFace(working, { all: true }, null, [])).toMatchObject({ icon: "SquareCheckBig", label: "WEB-12 +1 · all" });
+    expect(accessFace(entryFace({ kind: "session" }, 0), { all: true }, null, []).label).toBe("Tasks · all");
+  });
+
+  it("marks the pill with the added projects' keys, two at most and then how many more, leaving out the own project", () => {
+    const [beta, gamma, delta, epsilon] = ["beta", "gamma", "delta", "epsilon"].map((name) => project(name));
+    if (!beta || !gamma || !delta || !epsilon) throw new Error("missing project");
+    const projects = [webshop, beta, gamma, delta, archived(epsilon)];
+    const tasks = entryFace({ kind: "project", project: webshop }, 3);
+    const face = (added: Project[], own: Project | null = webshop) =>
+      accessFace(tasks, { all: false, added: added.map((one) => one.id) }, own?.id ?? null, projects);
+    expect(face([beta])).toMatchObject({ label: "Tasks 3 · +BET" });
+    expect(face([beta, gamma])).toMatchObject({ label: "Tasks 3 · +BET GAM" });
+    // Archived added projects stay in the access, so they count.
+    expect(face([beta, gamma, delta, epsilon])).toEqual({
+      icon: "ListTodo",
+      label: "Tasks 3 · +BET GAM +2",
+      title: `${tasks.title}. This session's agent also works on BET, GAM, DEL, EPS; change that under Access in this dialog, or with /pboard`,
+    });
+    // The own project stored as added widens nothing: it is in the access anyway.
+    expect(face([webshop])).toEqual(tasks);
+    expect(face([webshop, beta])).toMatchObject({ label: "Tasks 3 · +BET" });
+    // Without an own project, every added project counts.
+    expect(face([webshop], null)).toMatchObject({ label: "Tasks 3 · +WEB" });
   });
 });
 

@@ -12,10 +12,11 @@ import { useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { type Project, paseoProjectIdOf, projectOfPaseo } from "../shared/projects";
 import { isUnfinished, OPEN_STATUSES, type Task } from "../shared/tasks";
+import { accessIn, isWidened } from "./access";
 import { BOARD_SCREEN } from "./board-screen";
 import { onNotice } from "./notices";
 import type { LinkableFolder } from "./project-forms";
-import { entryFace, type FolderEntry, folderEntry, grantedFace } from "./projects";
+import { accessFace, entryFace, type FolderEntry, folderEntry } from "./projects";
 import { useBoard } from "./store";
 import { TaskDialog } from "./task-dialog";
 import { statusColor } from "./ui";
@@ -87,8 +88,8 @@ function dialogTarget(entry: ShownEntry, name: string, rootPath: string | null):
  * project's open-task count (tasks only, not epics or notes); pressing it opens the dialog. The
  * project is the one linked to the workspace's Paseo project. A Paseo project without a link gets
  * a pill that offers linking it, and one linked to an archived project a pill that names it and
- * offers Restore; a folder in no Paseo project gets none, unless the session holds an item or has
- * the grant from `/pboard all`, which every pill marks.
+ * offers Restore; a folder in no Paseo project gets none, unless the session holds an item or its
+ * access reaches beyond its own project (`all`, or added projects), which every pill marks.
  */
 export function TasksPill({ workspaceId, agentId, theme, openScreen }: PluginComposerPillItemProps) {
   const paseoProjectId = useWorkspace(workspaceId, (w) => w.projectId);
@@ -102,10 +103,10 @@ export function TasksPill({ workspaceId, agentId, theme, openScreen }: PluginCom
   useEffect(() => onNotice((target, text) => target === agentId && toast.error(text)), [agentId, toast]);
   const session = useMemo(() => ({ agentId, title: title ?? null }), [agentId, title]);
   const assigned = board.tasks.filter((t) => t.assignee?.agentId === agentId && isUnfinished(t));
-  // Until the pill shows added projects, it marks the sessions with `all`, as it marked the grant.
-  const granted = board.sessionAccess[agentId]?.all === true;
+  const access = accessIn(board.sessionAccess, agentId);
   const resolution = projectOfPaseo(board.projects, paseoProjectIdOf(paseoProjectId));
-  const entry = folderEntry(resolution, assigned.length, board.status === "ready", granted);
+  const ownProjectId = resolution.kind === "linked" ? resolution.project.id : null;
+  const entry = folderEntry(resolution, assigned.length, board.status === "ready", isWidened(access, ownProjectId));
   if (entry.kind === "hidden") return null;
   const { project, folder } = dialogTarget(entry, folderName ?? "", rootPath);
   const count = board.tasks.filter((t) => t.projectId === project?.id && t.kind === "task" && OPEN_STATUSES.includes(t.status)).length;
@@ -118,7 +119,7 @@ export function TasksPill({ workspaceId, agentId, theme, openScreen }: PluginCom
         title: `Working on ${assigned.map((t) => t.key).join(", ")}`,
       }
     : entryFace(entry, count);
-  const face = grantedFace(shown, granted);
+  const face = accessFace(shown, access, ownProjectId, board.projects);
   return (
     <>
       <ComposerPill icon={face.icon} label={face.label} title={face.title} onPress={() => setOpen(true)} />

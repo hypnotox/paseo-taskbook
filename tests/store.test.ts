@@ -3,7 +3,7 @@ import { MIGRATIONS } from "../server/schema.ts";
 import { HeldError, UnknownKeyError } from "../server/store.ts";
 import { taskProjectIdSchema } from "../shared/projects.ts";
 import { describeEvent, SYSTEM, USER } from "../shared/tasks.ts";
-import { agent, paseoId, session, tempStores } from "./helpers.ts";
+import { agent, createFor, link, paseoId, session, tempStores, unlink } from "./helpers.ts";
 
 const temp = tempStores();
 
@@ -109,7 +109,7 @@ describe("projects", () => {
       await expect(store.update(task.id, { projectId: id }, USER)).rejects.toThrow(/does not exist/);
       await expect(store.setProjectKey(id, "NEW")).rejects.toThrow(/does not exist/);
       await expect(store.renameProject(id, "new")).rejects.toThrow(/does not exist/);
-      await expect(store.linkProject(id, paseoId("prj_x"))).rejects.toThrow(/does not exist/);
+      await expect(link(store, id, "prj_x")).rejects.toThrow(/does not exist/);
       const fields = { kind: "task" as const, title: "typed", description: "", status: "backlog" as const, projectId: id, parentId: null };
       await expect(store.saveDraft({ projectId: id, series: "task" }, fields, null)).rejects.toThrow(/does not exist/);
     }
@@ -139,10 +139,10 @@ describe("links to Paseo projects", () => {
   it("are any number per project, and one per Paseo project: linking again moves the link with what is known of it", async () => {
     const { store, alpha, beta } = await temp.board();
     await store.refreshLinks([{ id: paseoId("prj_a"), name: "alpha checkout", rootPath: "/work/alpha" }]);
-    const second = await store.linkProject(alpha, paseoId("prj_a2"));
+    const second = await link(store, alpha, "prj_a2");
     expect(second.links.map((link) => link.paseoProjectId)).toEqual(["prj_a", "prj_a2"]);
 
-    const moved = await store.linkProject(beta, paseoId("prj_a"));
+    const moved = await link(store, beta, "prj_a");
     expect(moved.links).toEqual([
       { paseoProjectId: "prj_a", name: "alpha checkout", rootPath: "/work/alpha" },
       { paseoProjectId: "prj_b", name: null, rootPath: null },
@@ -153,9 +153,9 @@ describe("links to Paseo projects", () => {
 
   it("are removed by Paseo project, and a Paseo project without one is refused", async () => {
     const { store, alpha } = await temp.board();
-    expect(await store.unlinkProject(paseoId("prj_a"))).toMatchObject({ id: alpha, links: [] });
-    await expect(store.unlinkProject(paseoId("prj_a"))).rejects.toThrow(/not linked/);
-    await expect(store.unlinkProject(paseoId("prj_never"))).rejects.toThrow(/not linked/);
+    expect(await unlink(store, "prj_a")).toMatchObject({ id: alpha, links: [] });
+    await expect(unlink(store, "prj_a")).rejects.toThrow(/not linked/);
+    await expect(unlink(store, "prj_never")).rejects.toThrow(/not linked/);
   });
 
   it("are made with a new project in one change when its folder is named, moving a link the folder had", async () => {
@@ -164,13 +164,19 @@ describe("links to Paseo projects", () => {
     const pushes: number[] = [];
     store.onChange(({ projects }) => pushes.push(projects.length));
 
-    const fresh = await store.createProject({ name: "Fresh", paseoProjectId: paseoId("prj_new") });
+    const fresh = await createFor(store, { name: "Fresh", paseoProjectId: paseoId("prj_new") });
     expect(fresh).toMatchObject({ name: "Fresh", key: "FRE", links: [{ paseoProjectId: "prj_new", name: null, rootPath: null }] });
-    const taken = await store.createProject({ name: "Second home", key: "sh", paseoProjectId: paseoId("prj_a") });
+    const taken = await createFor(store, { name: "Second home", key: "sh", paseoProjectId: paseoId("prj_a") });
     expect(taken).toMatchObject({ key: "SH", links: [{ paseoProjectId: "prj_a", name: "alpha checkout", rootPath: "/work/alpha" }] });
     expect((await store.projects()).find((project) => project.id === alpha)?.links).toEqual([]);
     // One push per project: no app ever sees the project without its link.
     expect(pushes).toEqual([5, 6]);
+  });
+
+  it("are never made by the call that skips the release", async () => {
+    const { store } = await temp.board();
+    await expect(store.createProject({ name: "Fresh", paseoProjectId: paseoId("prj_new") })).rejects.toThrow(/createProjectReleasing/);
+    expect((await store.projects()).map((project) => project.name)).not.toContain("Fresh");
   });
 
   it("leave no project behind when the link of a new project fails", async () => {
@@ -180,12 +186,12 @@ describe("links to Paseo projects", () => {
     temp.sqlite().exec("CREATE TRIGGER refuse_links BEFORE INSERT ON board_links BEGIN SELECT RAISE(ABORT, 'link refused'); END");
     let pushes = 0;
     store.onChange(() => pushes++);
-    await expect(store.createProject({ name: "half", paseoProjectId: paseoId("prj_a") })).rejects.toThrow(/link refused/);
+    await expect(createFor(store, { name: "half", paseoProjectId: paseoId("prj_a") })).rejects.toThrow(/link refused/);
     expect((await store.projects()).map((project) => project.name)).toEqual(["kept"]);
     expect(pushes).toBe(0);
     // The name and the suggested key are free again.
     temp.sqlite().exec("DROP TRIGGER refuse_links");
-    expect(await store.createProject({ name: "half", paseoProjectId: paseoId("prj_a") })).toMatchObject({ key: "HAL" });
+    expect(await createFor(store, { name: "half", paseoProjectId: paseoId("prj_a") })).toMatchObject({ key: "HAL" });
   });
 
   it("write, and push, only when something differs", async () => {
@@ -199,7 +205,7 @@ describe("links to Paseo projects", () => {
     await store.refreshLinks(listed);
     expect(pushes).toBe(1);
     await store.refreshLinks(listed);
-    await store.linkProject(alpha, paseoId("prj_a"));
+    await link(store, alpha, "prj_a");
     expect(pushes).toBe(1);
 
     // A renamed or moved folder is followed; a link Paseo no longer lists keeps what it had.

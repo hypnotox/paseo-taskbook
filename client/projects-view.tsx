@@ -13,6 +13,7 @@ import {
   moveNote,
   projectsList,
 } from "./projects";
+import { ReleaseConfirm, useReleaseConfirmation } from "./release-confirm";
 import { archiveProject, linkProject, paseoProjects, renameProject, restoreProject, setProjectKey, unlinkProject } from "./store";
 import { Button, inputStyle, Label, type Theme } from "./ui";
 
@@ -148,6 +149,7 @@ interface CardProps {
 function ProjectCard({ theme, project, otherNames, links, items, onLink, onOpenBoard }: CardProps) {
   const { colors } = theme;
   const toast = useToast();
+  const confirmation = useReleaseConfirmation();
   const [editing, setEditing] = useState<"name" | "key" | null>(null);
   const [confirmArchive, setConfirmArchive] = useState(false);
   const muted = { fontSize: 12, color: colors.foregroundMuted };
@@ -155,10 +157,14 @@ function ProjectCard({ theme, project, otherNames, links, items, onLink, onOpenB
   const numbering = `Next ${formatKey(project.key, "task", project.next)}, note ${formatKey(project.key, "note", project.nextNote)}${former}`;
   const count = items === 0 ? "No items on the board" : `${items} item${items === 1 ? "" : "s"} on the board`;
 
+  // The folder's sessions lose their own project, which can release items they hold.
   const unlink = (link: LinkRow) =>
-    unlinkProject(link.paseoProjectId)
-      .then(() => toast.show(`Unlinked ${link.rootPath ?? link.name ?? "the folder"} from ${project.name}`))
-      .catch((err: unknown) => toast.error(errorText(err)));
+    confirmation.request({ kind: "unlink", paseoProjectId: link.paseoProjectId }, "unlink", async () => {
+      confirmation.report(
+        `Unlinked ${link.rootPath ?? link.name ?? "the folder"} from ${project.name}`,
+        await unlinkProject(link.paseoProjectId),
+      );
+    });
 
   // Archiving takes the items from the sessions that hold them, so it asks once more.
   const archive = () => {
@@ -216,9 +222,15 @@ function ProjectCard({ theme, project, otherNames, links, items, onLink, onOpenB
                 {link.dangling ? `${link.name ?? "Unknown name"} · no longer a project in Paseo` : (link.name ?? "Unknown name")}
               </Text>
             </View>
-            <Button theme={theme} label={link.dangling ? "Remove" : "Unlink"} onPress={() => void unlink(link)} />
+            <Button
+              theme={theme}
+              label={link.dangling ? "Remove" : "Unlink"}
+              disabled={confirmation.busy}
+              onPress={() => void unlink(link)}
+            />
           </View>
         ))}
+        <ReleaseConfirm theme={theme} confirmation={confirmation} />
       </View>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         <Button theme={theme} icon="Link" label="Link a folder" onPress={onLink} />
@@ -356,28 +368,28 @@ interface PickerProps {
  */
 function FolderPicker({ theme, project, projects, paseo, onDone }: PickerProps) {
   const { colors } = theme;
-  const toast = useToast();
-  const [linking, setLinking] = useState(false);
+  const confirmation = useReleaseConfirmation();
+  const linking = confirmation.busy;
   const muted = { fontSize: 12, color: colors.foregroundMuted };
   const rows = paseo.folders ? folderRows(paseo.folders, projects, project.id) : [];
 
   const notes = new Map(rows.map((row) => [row.folder.id, moveNote(row)]));
 
+  // The folder's sessions get another own project, which can release items they hold.
   const pick = ({ folder, linkedTo }: FolderRow) => {
     if (linking) return;
-    setLinking(true);
-    linkProject(project.id, folder.id)
-      .then(() => {
+    void confirmation.request(
+      { kind: "link", id: project.id, paseoProjectId: folder.id },
+      linkedTo ? "move the link" : "link",
+      async () => {
+        const outcome = await linkProject(project.id, folder.id);
         const done = linkedTo
           ? `Moved ${folder.rootPath} from ${linkedTo.name} to ${project.name}`
           : `Linked ${folder.rootPath} to ${project.name}`;
-        toast.show(done, { variant: "success" });
+        confirmation.report(done, outcome);
         onDone();
-      })
-      .catch((err: unknown) => {
-        toast.error(errorText(err));
-        setLinking(false);
-      });
+      },
+    );
   };
 
   return (
@@ -391,6 +403,7 @@ function FolderPicker({ theme, project, projects, paseo, onDone }: PickerProps) 
           <Button theme={theme} icon="RotateCcw" label="Try again" disabled={paseo.loading} onPress={paseo.reload} />
         </View>
       ) : null}
+      <ReleaseConfirm theme={theme} confirmation={confirmation} />
       {paseo.folders === null && paseo.loading ? <Text style={muted}>Reading Paseo's projects…</Text> : null}
       {paseo.folders !== null && rows.length === 0 ? (
         <Text style={muted}>

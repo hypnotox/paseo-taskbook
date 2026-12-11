@@ -726,19 +726,22 @@ export class TaskStore {
   }
 
   /**
-   * A new project without items. The key is `key` when given, else one suggested from the name that
-   * no project uses or used. With `paseoProjectId`, that Paseo project is linked to it in the same
-   * change, as `linkProject` links it, so the project never exists without the link. Throws for a
-   * name that is empty, reserved or taken, and for a key that is invalid or taken.
+   * A new project without items and without a folder. The key is `key` when given, else one
+   * suggested from the name that no project uses or used. Throws for a name that is empty, reserved
+   * or taken, for a key that is invalid or taken, and for a Paseo project to link, which only
+   * `createProjectReleasing` links, so that no link skips the release.
    */
   async createProject(input: NewProject): Promise<Project> {
+    if (input.paseoProjectId !== undefined) throw new Error("A project for a folder is created with createProjectReleasing.");
     return this.transaction((db) => newProject(db, input));
   }
 
   /**
-   * `createProject` for a folder, which in the same change releases the items that fall outside
-   * their holders' access because the folder's sessions get this project as their own.
-   * `release.places` needs every holder's place (`holders`).
+   * A new project as `createProject` makes it; with `paseoProjectId`, that Paseo project is linked
+   * to it in the same change, as `linkProjectReleasing` links it, so the project never exists
+   * without the link. In the same change it releases the items that fall outside their holders'
+   * access because the folder's sessions get this project as their own. `release.places` needs
+   * every holder's place (`holders`).
    */
   async createProjectReleasing(input: NewProject, release: Release): Promise<Releasing<Project>> {
     return this.transaction((db) => releasingForAll(db, newProject(db, input), release), release.dryRun);
@@ -810,30 +813,20 @@ export class TaskStore {
 
   /**
    * Links a Paseo project to the project. A Paseo project has one link at most, so a link it has
-   * to another project moves here, keeping its last-known name and root path.
-   */
-  async linkProject(id: TaskProjectId, paseoProjectId: PaseoProjectId): Promise<Project> {
-    return this.transaction((db) => linkActive(db, id, paseoProjectId));
-  }
-
-  /**
-   * `linkProject`, which in the same change releases the items that fall outside their holders'
-   * access because the folder's sessions get another own project. `release.places` needs every
-   * holder's place (`holders`).
+   * to another project moves here, keeping its last-known name and root path. In the same change
+   * it releases the items that fall outside their holders' access because the folder's sessions get
+   * another own project; there is no link without that. `release.places` needs every holder's place
+   * (`holders`).
    */
   async linkProjectReleasing(id: TaskProjectId, paseoProjectId: PaseoProjectId, release: Release): Promise<Releasing<Project>> {
     return this.transaction((db) => releasingForAll(db, linkActive(db, id, paseoProjectId), release), release.dryRun);
   }
 
-  /** Removes a Paseo project's link and returns the project it was linked to; throws when it has none. */
-  async unlinkProject(paseoProjectId: PaseoProjectId): Promise<Project> {
-    return this.transaction((db) => unlink(db, paseoProjectId));
-  }
-
   /**
-   * `unlinkProject`, which in the same change releases the items that fall outside their holders'
-   * access because the folder's sessions lose their own project. `release.places` needs every
-   * holder's place (`holders`).
+   * Removes a Paseo project's link and returns the project it was linked to; throws when it has
+   * none. In the same change it releases the items that fall outside their holders' access because
+   * the folder's sessions lose their own project. `release.places` needs every holder's place
+   * (`holders`).
    */
   async unlinkProjectReleasing(paseoProjectId: PaseoProjectId, release: Release): Promise<Releasing<Project>> {
     return this.transaction((db) => releasingForAll(db, unlink(db, paseoProjectId), release), release.dryRun);
