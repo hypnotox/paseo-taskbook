@@ -1,12 +1,13 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { useSyncExternalStore } from "react";
-import type { Project, TaskProjectId } from "../shared/projects";
+import type { PaseoProject, PaseoProjectId, Project, TaskProjectId } from "../shared/projects";
 import {
   type Assignee,
   archivedTasksRpc,
   assignTaskRpc,
   type CreateInput,
   claimTaskRpc,
+  createProjectRpc,
   createTaskRpc,
   type Draft,
   type DraftScope,
@@ -17,7 +18,11 @@ import {
   type FormFields,
   getTaskRpc,
   type ItemRef,
+  linkProjectRpc,
+  type NewProject,
+  paseoProjectsRpc,
   relatedTasksRpc,
+  renameProjectRpc,
   resolveTaskRpc,
   restoreTaskRpc,
   setProjectKeyRpc,
@@ -25,6 +30,7 @@ import {
   type TaskEvent,
   taskHistoryRpc,
   type UpdatePatch,
+  unlinkProjectRpc,
   updateTaskRpc,
   watchTasks,
 } from "../shared/tasks";
@@ -96,8 +102,31 @@ export function assignTask(id: number, assignee: Assignee | null, takeover = fal
   return connected().rpc(assignTaskRpc, { id, assignee, takeover });
 }
 
+/** A new project; with `paseoProjectId`, linked to that folder in the same step. */
+export function createProject(input: NewProject): Promise<Project> {
+  return connected().rpc(createProjectRpc, input);
+}
+
+export function renameProject(id: TaskProjectId, name: string): Promise<Project> {
+  return connected().rpc(renameProjectRpc, { id, name });
+}
+
 export function setProjectKey(id: TaskProjectId, key: string): Promise<Project> {
   return connected().rpc(setProjectKeyRpc, { id, key });
+}
+
+/** Links a folder to the project, moving its link when it had one to another project. */
+export function linkProject(id: TaskProjectId, paseoProjectId: PaseoProjectId): Promise<Project> {
+  return connected().rpc(linkProjectRpc, { id, paseoProjectId });
+}
+
+export function unlinkProject(paseoProjectId: PaseoProjectId): Promise<Project> {
+  return connected().rpc(unlinkProjectRpc, { paseoProjectId });
+}
+
+/** Paseo's projects, the folders a project can be linked to, as the daemon lists them now. */
+export async function paseoProjects(): Promise<PaseoProject[]> {
+  return (await connected().rpc(paseoProjectsRpc, {})).projects;
 }
 
 /** The task's history, newest first. */

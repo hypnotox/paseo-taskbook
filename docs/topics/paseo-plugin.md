@@ -19,8 +19,13 @@ The repository root is the plugin, compiled by Paseo directly from `index.server
 - Client code renders React Native in every app (web, desktop, Android) with React supplied by Paseo; `react` is a development dependency for type checks only.
 - RPC and subscription contracts live in `shared/` (`shared/tasks.ts`, `shared/attachments.ts`, `shared/attach.ts`); RPC names must match `^[a-z][a-z0-9._-]*$`. Requests from the apps are recorded as the user's changes.
 - The client holds the pushed board, which is every project with its links and every item on the board (`client/store.ts`), and loads archived items on demand (`taskbook.archived`, `taskbook.related`, `taskbook.get`, `taskbook.resolve`).
-- The apps name projects by task project id. Paseo hands the apps a Paseo project id (a workspace's, or the one chosen in New workspace), which `projectOfPaseo` in `shared/projects.ts` maps to the linked project. Where there is none, the composer pill is hidden unless the session holds an item, and the New workspace field is hidden.
-- Every item needs a project. Where an item is created without one to take from (the board's New button without a project filter, the Command Center's New note), the user picks one first, or takes the only one there is (`newItemStart` in `client/projects.ts`).
+- The apps name projects by task project id. Paseo hands the apps a Paseo project id (a workspace's, or the one chosen in New workspace), which `projectOfPaseo` in `shared/projects.ts` maps to the linked project.
+- What a folder's composer pill and New workspace field lead to is `folderEntry` in `client/projects.ts`: the linked project's tasks; for a Paseo project without a link, **Link to project** and **New project** (`LinkFolder` in `client/project-forms.tsx`, shown in the same dialog); for a folder in no Paseo project nothing, unless the session holds an item. No link is offered before the board has arrived, when every folder looks like one without.
+- **New project** for a folder is one request: `taskbook.project.create` takes the Paseo project id and links it in the store's transaction that creates the project.
+- Projects are managed in the board screen's Projects view (`client/projects-view.tsx`): create, rename, change the key, link and unlink folders. It reads Paseo's projects through `taskbook.paseo-projects` when it opens and again when the folder picker opens, not on every render. Only that list tells a link to a folder Paseo no longer lists from a live one, so no link counts as dangling until it has been read.
+- The decisions behind those views are plain functions in `client/projects.ts`, which the suite tests without React: the picker's rows, dangling links, the board's project filter, a new project's suggested key.
+- A `project` screen param that names no project counts as none: the board shows every project.
+- Every item needs a project. Where an item is created without one to take from (the board's New button without a project filter, the Command Center's New note), the user picks one first, or takes the only one there is, or creates the first one (`newItemStart` in `client/projects.ts`).
 - Logs: server output with `paseo plugin logs taskbook`; client errors in the app's own log.
 
 ## SDK limits and the designs they force
@@ -29,7 +34,7 @@ The repository root is the plugin, compiled by Paseo directly from `index.server
 - **A frame message over 4 MB is dropped without an error,** so upload chunks stay at 1.5 MB raw (2 MB as base64), one awaited RPC each.
 - **The image viewer reads files through `taskbook.attachment.read`,** one chunk per call, images only; the app keeps the last 4 full images in memory. The item view, editor and viewer are modes of one panel (`client/task-view.tsx`), not stacked modals.
 - **Sizing a text box from its own reported content size loops on the web,** and the web app replaces the screen with "Minified React error #185" (maximum update depth). The description box computes its height from the text and the box's width instead.
-- **In a New workspace item, wrap extra text and the field in one `View`;** as siblings the text becomes a column of its own in the desktop's row of pickers. `useComposer()` throws there.
+- **In a New workspace item, wrap extra text and the field in one `View`;** as siblings the text becomes a column of its own in the desktop's row of pickers. `useComposer()` throws there. The item gets the chosen Paseo project's id and name but not its root path; a composer pill gets all three from its workspace (`useWorkspace`).
 - **No client storage survives on the phone,** so drafts live in the daemon. Drafts, the archive setting and its screen are covered in [the store topic](store.md).
 
 ## Composer attachments

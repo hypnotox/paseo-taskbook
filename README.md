@@ -28,11 +28,22 @@ Run `paseo plugin ls` to confirm `taskbook` is `running`. **Each app asks once w
 
 ## Using the board
 
-- **Open it** with **Tasks** in the sidebar or **Open task board** in the Command Center. **Tasks** and **Notes** switch between the two lists; filter by project and text (keys too). **New task** without a project filter asks for the project first when there are several. The task list is grouped by status, with Done and Cancelled collapsed; **By epic** groups it by epic. The sidebar entry counts the items in Review across all projects.
+- **Open it** with **Tasks** in the sidebar or **Open task board** in the Command Center. **Tasks** and **Notes** switch between the two lists; filter by project and text (keys too). **New task** without a project filter asks for the project first when there are several, and offers creating one when there is none. The task list is grouped by status, with Done and Cancelled collapsed; **By epic** groups it by epic. The sidebar entry counts the items in Review across all projects.
 - **Change a status** with the badge on the right of a row. Pressing the rest of the row opens the item read-only: its project, epic, source note, description as Markdown, attachments, progress or produced items, assignee, and its history. **Edit** opens the editor in place.
-- **In a session,** the pill above the composer shows the key of the item the session works on, or **Tasks** with the project's count of open tasks. The project is the one the session's folder is linked to; in a folder without one, the pill shows only while the session holds an item. It opens a dialog with the session's items, a new task (or **New note**) for the project, and the project's other unfinished work. From there you can **Assign to this session**, **Take over** or **Unassign**, and **Insert in prompt** puts `WEB-12 ("Title")` into the composer. The New workspace page has a **Tasks** field with the same dialog once the chosen folder is linked to a project.
+- **In a session,** the pill above the composer shows the key of the item the session works on, or **Tasks** with the project's count of open tasks. The project is the one the session's folder is linked to ([Projects](#projects) covers a folder without one). It opens a dialog with the session's items, a new task (or **New note**) for the project, and the project's other unfinished work. From there you can **Assign to this session**, **Take over** or **Unassign**, and **Insert in prompt** puts `WEB-12 ("Title")` into the composer. The New workspace page has a **Tasks** field with the same dialog for the chosen folder's project.
 - **Drafts:** the editor keeps unsaved text in the daemon, so a plugin reload, an app restart or an accidental close loses at most the last half second of typing, and the desktop app and the phone share it. Reopening the item restores it with **Discard** to go back; Save, Delete and Discard clear it.
 - **History:** an item's changes show newest first with who made them (you, a session, or Paseo). The apps cannot revert a change; the old values stay in the database's event records (see [Your data](#your-data)). A deleted item is gone with its history.
+
+### Projects
+
+**Projects** on the board lists every project, also one without items, with its key, its next numbers and its linked folders by root path. Search narrows the list by name, key and folder.
+
+- **Create one** with **New project** there: give it a name; the key is suggested from the name and can be changed (see [Keys](#keys)). A name is unique without regard to case, and `all`, `own` and `current` are not allowed.
+- **Link a folder** lists Paseo's projects with their root paths, because two checkouts can share a name. A project takes any number of folders. A folder has one project: picking one that is linked to another project moves it, without asking.
+- **Unlink** removes a folder's link. A link to a folder Paseo no longer lists shows what was last known of it and has **Remove**.
+- **Rename** and **Change key** change the project for all its items at once. **Show tasks** opens the board filtered to it.
+
+In a folder that is a Paseo project without a link, the session's pill reads **Link project**, and so does the field on the New workspace page. Both open the same choice: **Link to project** links the folder to an existing project, and **New project** creates one, named after the folder unless you change it, and links the folder in the same step. Sessions already running in the folder work on the project from then on. A folder that is in no Paseo project has nothing to link, so there the pill shows only while the session holds an item. The New workspace field appears once a folder is chosen.
 
 ### Epics and notes
 
@@ -52,7 +63,7 @@ Done and Cancelled tasks and epics, and Processed and Discarded notes, leave the
 A task's or epic's key is its project's key and a number, `WEB-12`; a note's has an `n`, `WEB-n3`. **Numbers are never reused**, not after a delete or a move.
 
 - **Project keys are upper-case:** `web-12` is not a key, and `/ptask` and the tools refuse it. The note marker may be typed `N`.
-- **A new project gets a suggested key** from its name: the initials of a multi-word name (`paseo-continuity` → `PC`), else its first three letters (`webshop` → `WEB`). **Rename** it on the board while filtered to the project: 1–10 letters and digits, starting with a letter.
+- **A new project gets a suggested key** from its name: the initials of a multi-word name (`paseo-continuity` → `PC`), else its first three letters (`webshop` → `WEB`). Change it when you create the project, or later with **Change key** under **Projects** on the board: 1–10 letters and digits, starting with a letter.
 - **Old keys keep working.** A project keeps its former keys reserved, and an item moved to another project keeps answering to its old key.
 
 ## Handing items to agents

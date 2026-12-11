@@ -34,6 +34,7 @@ paths:
 A project is the taskbook's own: a name, a key, an id the store mints (`tp_…`) and its items. It is not a Paseo project. Paseo projects, which are checkouts and folders, are linked to it: any number per project, and each Paseo project to one project at most. The two ids are distinct branded types in `shared/projects.ts` (`TaskProjectId`, `PaseoProjectId`), so the compiler refuses one where the other is expected.
 
 - **Projects exist only once created.** `createProject` is the only call that makes one. Creating an item in, moving an item to, setting a key for, linking to, or saving a new-item draft for an id that is no project fails.
+- **A project created for a folder is linked in the same transaction.** `createProject` takes an optional Paseo project id and links it as `linkProject` does, moving a link the folder had, so a failure leaves neither the project nor the link.
 - **Names** are trimmed, not empty, unique without regard to case, and never `all`, `own` or `current`, which the agents' tools read as `project` arguments (`nameProblem`).
 - **An item's `projectName` is its project's name when it is read.** It is not stored with the item, so a rename shows on every item at once and writes no event.
 - **A link keeps the Paseo project's last-known name and root path,** so a link to a Paseo project that Paseo no longer lists can still be recognized. `refreshLinks` updates them from Paseo's list and writes only when one differs; `paseoProjects` in `server/projects.ts` calls it on every read of the list.

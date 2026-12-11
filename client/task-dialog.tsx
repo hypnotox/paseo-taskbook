@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import type { Project } from "../shared/projects";
 import { type Assignee, type ItemStatus, isUnfinished, type Task } from "../shared/tasks";
+import { LinkFolder, type UnlinkedFolder } from "./project-forms";
 import { useBoard } from "./store";
 import { TaskEditor } from "./task-editor";
 import { TaskRow } from "./task-row";
@@ -14,10 +15,12 @@ interface DialogProps {
   open: boolean;
   onOpenChange(open: boolean): void;
   /**
-   * The project new items start in and whose open tasks are listed. Null for a session whose folder
-   * has no task project: the dialog then shows only the items the session holds.
+   * The project new items start in and whose open tasks are listed. Null for a folder without a
+   * task project: the dialog then shows the items the session holds, and `folder` when given.
    */
   project: Project | null;
+  /** The session's or the chosen folder when it is a Paseo project without a link: the dialog offers linking it. */
+  folder?: UnlinkedFolder | undefined;
   onInsert?: ((task: Task) => void) | undefined;
   onOpenBoard?(): void;
   /** The session the dialog belongs to: its items come first, and items can be assigned to it. */
@@ -32,7 +35,7 @@ const byUrgency = (a: Task, b: Task) => URGENCY.indexOf(a.status) - URGENCY.inde
  * Quick capture: a new task or note for the project, ready to type, above that project's open
  * tasks and epics. Pressing one of them shows it instead, with Edit for the form.
  */
-export function TaskDialog({ theme, open, onOpenChange, project, onInsert, onOpenBoard, session }: DialogProps) {
+export function TaskDialog({ theme, open, onOpenChange, project, folder, onInsert, onOpenBoard, session }: DialogProps) {
   const board = useBoard();
   const [editing, setEditing] = useState<number | null>(null);
   const [note, setNote] = useState(false);
@@ -124,6 +127,8 @@ export function TaskDialog({ theme, open, onOpenChange, project, onInsert, onOpe
               <TaskRow key={t.id} theme={theme} task={t} project={null} active={t.id === editing} onOpen={() => setEditing(t.id)} />
             ))}
           </View>
+        ) : folder ? (
+          <LinkFolder theme={theme} projects={board.projects} folder={folder} />
         ) : (
           <Text style={{ fontSize: 12, color: theme.colors.foregroundMuted }}>This session's folder has no task project.</Text>
         )}

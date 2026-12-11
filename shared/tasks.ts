@@ -1,6 +1,13 @@
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
-import { type Project, paseoProjectIdSchema, paseoProjectSchema, projectSchema, taskProjectIdSchema } from "./projects.js";
+import {
+  type Project,
+  paseoProjectIdSchema,
+  paseoProjectSchema,
+  projectSchema,
+  type TaskProjectId,
+  taskProjectIdSchema,
+} from "./projects.js";
 
 /**
  * What an item is. Tasks are work; an epic groups a project's tasks (one level); a note is a quick
@@ -279,13 +286,22 @@ export const assignTaskRpc = defineRpc({
   output: taskSchema,
 });
 
+const newProject = z.object({
+  name: z.string(),
+  /** Without one, a key is suggested from the name (`suggestKey`). */
+  key: z.string().optional(),
+  /** A Paseo project to link to the new project in the same change, moving a link it has. */
+  paseoProjectId: paseoProjectIdSchema.optional(),
+});
+export type NewProject = z.input<typeof newProject>;
+
 /**
- * A new project. Without `key`, one is suggested from the name (`suggestKey`). Fails for a name
+ * A new project, linked to a Paseo project when one is named: both or neither. Fails for a name
  * that is empty, reserved or taken (`nameProblem`), and for a key that is invalid or taken.
  */
 export const createProjectRpc = defineRpc({
   name: "taskbook.project.create",
-  input: z.object({ name: z.string(), key: z.string().optional() }),
+  input: newProject,
   output: projectSchema,
 });
 
@@ -519,6 +535,17 @@ export function resolveKey(items: readonly Task[], projects: readonly Project[],
   const here = (item: Task) => item.projectId === project.id && item.number === parsed.number;
   const before = (item: Task) => item.formerPlaces.some((p) => p.projectId === project.id && p.number === parsed.number);
   return inSeries.find(here) ?? inSeries.find(before) ?? null;
+}
+
+/** Every key in use or reserved by a project other than `except`, upper-case. */
+export function takenKeys(projects: readonly Project[], except: TaskProjectId | null): Set<string> {
+  const taken = new Set<string>();
+  for (const project of projects) {
+    if (project.id === except) continue;
+    taken.add(project.key);
+    for (const key of project.formerKeys) taken.add(key);
+  }
+  return taken;
 }
 
 /**

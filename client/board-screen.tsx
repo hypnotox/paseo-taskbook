@@ -2,11 +2,14 @@ import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, Modal, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { type Project, type TaskProjectId, taskProjectIdSchema } from "../shared/projects";
-import { formatKey, type ItemStatus, isUnfinished, KIND_LABEL, matchesText, STATUS_LABEL, type Task } from "../shared/tasks";
+import { type TaskProjectId, taskProjectIdSchema } from "../shared/projects";
+import { type ItemStatus, isUnfinished, KIND_LABEL, matchesText, STATUS_LABEL, type Task } from "../shared/tasks";
 import { type ArchivedItems, useArchived } from "./archived";
 import { NewItemEditor } from "./new-item";
-import { getTask, setProjectKey, useBoard } from "./store";
+import { NewProjectForm } from "./project-forms";
+import { existingProject } from "./projects";
+import { ProjectsView } from "./projects-view";
+import { getTask, useBoard } from "./store";
 import { TaskRow } from "./task-row";
 import { TaskPanel } from "./task-view";
 import { Button, Chip, inputStyle, statusColor, type Theme } from "./ui";
@@ -14,11 +17,12 @@ import { Button, Chip, inputStyle, statusColor, type Theme } from "./ui";
 export const BOARD_SCREEN = "board";
 
 /**
- * Screen params: `project` is a task project's id, or absent for every project; `view` is `tasks`
- * or `notes`; a new `compose` value opens a new note, for the Command Center's New note. The
- * `archived` view lists archived items of every kind, loaded from the daemon on demand.
+ * Screen params: `project` is a task project's id, or absent for every project, and one that names
+ * no project counts as absent; `view` is `tasks` or `notes`; a new `compose` value opens a new
+ * note, for the Command Center's New note. The `archived` view lists archived items of every kind,
+ * loaded from the daemon on demand; the `projects` view lists the projects themselves.
  */
-type BoardView = "tasks" | "notes" | "archived";
+type BoardView = "tasks" | "notes" | "archived" | "projects";
 /** A new item to compose: in the filtered project, or in one the user picks first when there is no filter. */
 interface NewItem {
   projectId: TaskProjectId | null;
@@ -34,6 +38,12 @@ const TASK_SECTIONS: readonly ItemStatus[] = ["review", "in_progress", "todo", "
 const NOTE_SECTIONS: readonly ItemStatus[] = ["open", "processed", "discarded"];
 /** Sections that start collapsed: finished work and notes dealt with. */
 const CLOSED_AT_START: readonly ItemStatus[] = ["done", "cancelled", "processed", "discarded"];
+const SEARCH_PLACEHOLDER: Readonly<Record<BoardView, string>> = {
+  tasks: "Search tasks",
+  notes: "Search notes",
+  archived: "Search the archive",
+  projects: "Search projects",
+};
 /** Keeps rows readable on wide windows. */
 const MAX_WIDTH = 860;
 /** The collapse chevron beside an epic; its tasks are indented by as much. */
@@ -43,17 +53,19 @@ const byStatusOrder = (a: Task, b: Task) => TASK_SECTIONS.indexOf(a.status) - TA
 
 export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
   const board = useBoard();
-  const [project, setProject] = useState<TaskProjectId | null>(projectParam(params.project));
+  // The project asked for, by param or chip. The filter is `filtered`: an id that names no project filters nothing.
+  const [wanted, setWanted] = useState<TaskProjectId | null>(projectParam(params.project));
   const [view, setView] = useState<BoardView>(params.view === "notes" ? "notes" : "tasks");
   const [grouping, setGrouping] = useState<Grouping>("status");
   const [query, setQuery] = useState("");
   // Sections the user opened or closed, against their default.
   const [toggled, setToggled] = useState<ReadonlySet<string>>(new Set());
   const [editing, setEditing] = useState<Task | NewItem | null>(null);
+  const [creatingProject, setCreatingProject] = useState(false);
   const toast = useToast();
   const { colors } = theme;
 
-  useEffect(() => setProject(projectParam(params.project)), [params.project]);
+  useEffect(() => setWanted(projectParam(params.project)), [params.project]);
   useEffect(() => {
     if (params.view === "notes" || params.view === "tasks") setView(params.view);
   }, [params.view]);
@@ -64,6 +76,8 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
     setEditing({ projectId: projectParam(params.project), note: true });
   }, [params.compose]);
 
+  const filtered = existingProject(board.projects, wanted);
+  const project = filtered?.id ?? null;
   const archived = useArchived(view === "archived", query, project, board.tasks);
 
   // Projects that have items in this view, plus the filtered one, so the filter row stays short.
@@ -71,7 +85,6 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
     const ids = new Set(view === "archived" ? archived.projectIds : board.tasks.map((t) => t.projectId));
     return board.projects.filter((p) => ids.has(p.id) || p.id === project);
   }, [view, archived.projectIds, board.tasks, board.projects, project]);
-  const filtered = project === null ? null : (board.projects.find((p) => p.id === project) ?? null);
 
   const inProject = useMemo(() => board.tasks.filter((t) => project === null || t.projectId === project), [board.tasks, project]);
   const ofView = useMemo(() => inProject.filter((t) => (view === "notes" ? t.kind === "note" : t.kind !== "note")), [inProject, view]);
@@ -182,7 +195,7 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
             <TextInput
               value={query}
               onChangeText={setQuery}
-              placeholder={view === "notes" ? "Search notes" : view === "archived" ? "Search the archive" : "Search tasks"}
+              placeholder={SEARCH_PLACEHOLDER[view]}
               placeholderTextColor={colors.foregroundMuted}
               autoCapitalize="none"
               style={[inputStyle(theme), { flex: 1 }]}
@@ -191,8 +204,8 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
               theme={theme}
               kind="primary"
               icon="Plus"
-              label={layout.compact ? "New" : view === "notes" ? "New note" : "New task"}
-              onPress={() => setEditing({ projectId: project, note: view === "notes" })}
+              label={layout.compact ? "New" : view === "projects" ? "New project" : view === "notes" ? "New note" : "New task"}
+              onPress={() => (view === "projects" ? setCreatingProject(true) : setEditing({ projectId: project, note: view === "notes" }))}
             />
           </View>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
@@ -205,6 +218,7 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
               onPress={() => setView("notes")}
             />
             <Chip theme={theme} icon="Archive" label="Archived" selected={view === "archived"} onPress={() => setView("archived")} />
+            <Chip theme={theme} icon="Folder" label="Projects" selected={view === "projects"} onPress={() => setView("projects")} />
             <View style={{ flex: 1 }} />
             {view === "tasks" ? (
               <Chip
@@ -216,17 +230,31 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
               />
             ) : null}
           </View>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-            <Chip theme={theme} label="All projects" selected={project === null} onPress={() => setProject(null)} />
-            {projectChips.map((p) => (
-              <Chip key={p.id} theme={theme} label={p.name} selected={project === p.id} onPress={() => setProject(p.id)} />
-            ))}
-          </ScrollView>
-          {filtered ? <ProjectKey key={filtered.id} theme={theme} project={filtered} /> : null}
+          {view === "projects" ? null : (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+              <Chip theme={theme} label="All projects" selected={project === null} onPress={() => setWanted(null)} />
+              {projectChips.map((p) => (
+                <Chip key={p.id} theme={theme} label={p.name} selected={project === p.id} onPress={() => setWanted(p.id)} />
+              ))}
+            </ScrollView>
+          )}
           {board.status === "error" ? <Text style={{ color: colors.statusDanger }}>{board.error}</Text> : null}
           {board.status === "loading" ? <Text style={{ color: colors.foregroundMuted }}>Loading tasks…</Text> : null}
 
-          {view === "archived" ? (
+          {view === "projects" ? (
+            board.status === "loading" ? null : (
+              <ProjectsView
+                theme={theme}
+                projects={board.projects}
+                tasks={board.tasks}
+                query={query}
+                onOpenBoard={(opened) => {
+                  setWanted(opened.id);
+                  setView("tasks");
+                }}
+              />
+            )
+          ) : view === "archived" ? (
             <ArchivedList theme={theme} archived={archived} row={rowProps} />
           ) : view === "notes" ? (
             statusSections(NOTE_SECTIONS)
@@ -263,6 +291,18 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
               note={newItem.note}
               onDone={() => setEditing(null)}
               onCancel={() => setEditing(null)}
+            />
+          ) : null}
+        </Modal.Content>
+      </Modal>
+      <Modal title="New project" open={creatingProject} onOpenChange={setCreatingProject}>
+        <Modal.Content>
+          {creatingProject ? (
+            <NewProjectForm
+              theme={theme}
+              projects={board.projects}
+              onCreated={() => setCreatingProject(false)}
+              onCancel={() => setCreatingProject(false)}
             />
           ) : null}
         </Modal.Content>
@@ -342,55 +382,6 @@ function EpicGroup(props: {
             </View>
           ))
         : null}
-    </View>
-  );
-}
-
-/** The filtered project's key, such as HL in HL-12, with a rename field. */
-function ProjectKey({ theme, project }: { theme: Theme; project: Project }) {
-  const { colors } = theme;
-  const toast = useToast();
-  const [editing, setEditing] = useState(false);
-  const [text, setText] = useState(project.key);
-  const save = () =>
-    setProjectKey(project.id, text)
-      .then((saved) => {
-        toast.show(`Key is now ${saved.key}`, { variant: "success" });
-        setEditing(false);
-      })
-      .catch((err: unknown) => toast.error(err instanceof Error ? err.message : String(err)));
-  if (editing) {
-    return (
-      <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
-        <Text style={{ fontSize: 12, color: colors.foregroundMuted }}>Key</Text>
-        <TextInput
-          autoFocus
-          value={text}
-          onChangeText={(value) => setText(value.toUpperCase())}
-          onSubmitEditing={save}
-          autoCapitalize="characters"
-          maxLength={10}
-          style={[inputStyle(theme), { width: 110, paddingVertical: 5 }]}
-        />
-        <Button theme={theme} kind="primary" icon="Check" label="Save" disabled={!text.trim()} onPress={save} />
-        <Button theme={theme} label="Cancel" onPress={() => setEditing(false)} />
-      </View>
-    );
-  }
-  const former = project.formerKeys.length > 0 ? ` · formerly ${project.formerKeys.join(", ")}` : "";
-  const next = `Key ${project.key} · next ${formatKey(project.key, "task", project.next)}, note ${formatKey(project.key, "note", project.nextNote)}${former}`;
-  return (
-    <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
-      <Text style={{ fontSize: 12, color: colors.foregroundMuted, flexShrink: 1 }}>{next}</Text>
-      <Pressable
-        accessibilityRole="button"
-        onPress={() => {
-          setText(project.key);
-          setEditing(true);
-        }}
-      >
-        <Text style={{ fontSize: 12, color: colors.accent }}>Rename</Text>
-      </Pressable>
     </View>
   );
 }

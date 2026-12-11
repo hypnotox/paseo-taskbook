@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { newItemStart } from "../client/projects.ts";
+import { existingProject, folderEntry, folderRows, linkRows, matchesProject, newItemStart, suggestedKey } from "../client/projects.ts";
 import { paseoProjectAt, sessionProject } from "../server/projects.ts";
 import {
   nameProblem,
@@ -24,6 +24,9 @@ const project = (name: string, links: string[] = []): Project => ({
   nextNote: 1,
   links: links.map((id) => ({ paseoProjectId: paseoId(id), name: null, rootPath: null })),
 });
+
+/** A folder as Paseo lists it, rooted at `/work/<name>`. */
+const folder = (id: string, name: string): PaseoProject => ({ id: paseoId(id), name, rootPath: `/work/${name}` });
 
 describe("the two kinds of project id", () => {
   it("are told apart by the compiler, also in what a request takes", () => {
@@ -166,5 +169,134 @@ describe("a new item's project in the apps", () => {
   it("cannot be had while no project exists", () => {
     expect(newItemStart([], null)).toEqual({ kind: "none" });
     expect(newItemStart([], taskProjectIdSchema.parse("tp_gone"))).toEqual({ kind: "none" });
+  });
+});
+
+describe("the board's project filter", () => {
+  const projects = [project("webshop"), project("docs")];
+
+  it("is the project a screen param names", () => {
+    expect(existingProject(projects, taskProjectIdSchema.parse("tp_docs"))?.name).toBe("docs");
+  });
+
+  it("is none for a param that names no existing project, as without a param", () => {
+    expect(existingProject(projects, taskProjectIdSchema.parse("tp_gone"))).toBeNull();
+    expect(existingProject(projects, taskProjectIdSchema.parse("prj_a"))).toBeNull();
+    expect(existingProject(projects, null)).toBeNull();
+    expect(existingProject([], taskProjectIdSchema.parse("tp_docs"))).toBeNull();
+  });
+});
+
+describe("the folder picker", () => {
+  const webshop = project("webshop", ["prj_main"]);
+  const docs = project("docs", ["prj_docs"]);
+  const projects = [webshop, docs, project("empty")];
+  // Two checkouts share a name; only the root path tells them apart.
+  const listed = [folder("prj_main", "shop"), folder("prj_docs", "docs"), { ...folder("prj_second", "shop"), rootPath: "/work/shop-2" }];
+
+  it("lists Paseo's projects in its order with their root paths, and marks those linked to another project", () => {
+    expect(folderRows(listed, projects, taskProjectIdSchema.parse("tp_empty"))).toEqual([
+      { folder: listed[0], linkedTo: webshop },
+      { folder: listed[1], linkedTo: docs },
+      { folder: listed[2], linkedTo: null },
+    ]);
+  });
+
+  it("leaves out the folders the project is linked to already", () => {
+    const rows = folderRows(listed, projects, webshop.id);
+    expect(rows.map((row) => [row.folder.rootPath, row.linkedTo?.name ?? null])).toEqual([
+      ["/work/docs", "docs"],
+      ["/work/shop-2", null],
+    ]);
+  });
+
+  it("is empty while Paseo lists nothing", () => {
+    expect(folderRows([], projects, webshop.id)).toEqual([]);
+  });
+});
+
+describe("a project's links in the projects list", () => {
+  const linked: Project = {
+    ...project("webshop"),
+    links: [
+      { paseoProjectId: paseoId("prj_main"), name: "shop", rootPath: "/work/shop" },
+      { paseoProjectId: paseoId("prj_gone"), name: "old checkout", rootPath: null },
+      { paseoProjectId: paseoId("prj_unread"), name: null, rootPath: null },
+    ],
+  };
+
+  it("are dangling when Paseo no longer lists their folder, with the last-known name and path, either of which may be unknown", () => {
+    expect(linkRows(linked, [folder("prj_main", "shop"), folder("prj_other", "other")])).toEqual([
+      { paseoProjectId: "prj_main", name: "shop", rootPath: "/work/shop", dangling: false },
+      { paseoProjectId: "prj_gone", name: "old checkout", rootPath: null, dangling: true },
+      { paseoProjectId: "prj_unread", name: null, rootPath: null, dangling: true },
+    ]);
+  });
+
+  it("are not called dangling while Paseo's list is not known", () => {
+    expect(linkRows(linked, null).map((row) => row.dangling)).toEqual([false, false, false]);
+  });
+
+  it("are none for a project without links", () => {
+    expect(linkRows(project("empty"), [])).toEqual([]);
+  });
+});
+
+describe("what a folder's pill and New workspace field offer", () => {
+  const webshop = project("webshop", ["prj_main"]);
+
+  it("is the linked project's tasks, with or without held items", () => {
+    const linked = projectOfPaseo([webshop], paseoId("prj_main"));
+    expect(folderEntry(linked, 0, true)).toEqual({ kind: "project", project: webshop });
+    expect(folderEntry(linked, 2, true)).toEqual({ kind: "project", project: webshop });
+  });
+
+  it("is linking or creating a project in a Paseo project without a link", () => {
+    const unlinked = projectOfPaseo([webshop], paseoId("prj_other"));
+    expect(folderEntry(unlinked, 0, true)).toEqual({ kind: "link", paseoProjectId: "prj_other" });
+    expect(folderEntry(unlinked, 1, true)).toEqual({ kind: "link", paseoProjectId: "prj_other" });
+  });
+
+  it("is nothing in no Paseo project, unless the session holds an item", () => {
+    const none = projectOfPaseo([webshop], null);
+    expect(folderEntry(none, 0, true)).toEqual({ kind: "hidden" });
+    expect(folderEntry(none, 1, true)).toEqual({ kind: "held" });
+  });
+
+  it("offers no link before the board has arrived, when every folder looks like one without", () => {
+    const unknown = projectOfPaseo([], paseoId("prj_main"));
+    expect(folderEntry(unknown, 0, false)).toEqual({ kind: "hidden" });
+    expect(folderEntry(unknown, 1, false)).toEqual({ kind: "held" });
+  });
+});
+
+describe("a new project's suggested key", () => {
+  const projects = [{ ...project("webshop"), key: "WS", formerKeys: ["WEB"] }];
+
+  it("comes from the name and avoids every key a project uses or used", () => {
+    expect(suggestedKey("paseo-continuity", projects)).toBe("PC");
+    expect(suggestedKey("Web site", projects)).toBe("WS2");
+    expect(suggestedKey("website", projects)).toBe("WEB2");
+    expect(suggestedKey("website", [])).toBe("WEB");
+  });
+
+  it("is none while there is no name", () => {
+    expect(suggestedKey("", projects)).toBe("");
+    expect(suggestedKey("   ", projects)).toBe("");
+  });
+});
+
+describe("searching the projects list", () => {
+  const webshop: Project = {
+    ...project("Web shop"),
+    key: "WS",
+    formerKeys: ["SHOP"],
+    links: [{ paseoProjectId: paseoId("prj_main"), name: "storefront", rootPath: "/work/store" }],
+  };
+
+  it("finds a project by name, key, former key and linked folder, ignoring case, with every word", () => {
+    for (const query of ["", "  ", "web", "ws", "shop", "STOREFRONT", "/work/store", "web store"])
+      expect(matchesProject(webshop, query)).toBe(true);
+    for (const query of ["docs", "web docs"]) expect(matchesProject(webshop, query)).toBe(false);
   });
 });

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Text, View } from "react-native";
 import type { Project, TaskProjectId } from "../shared/projects";
 import type { Task } from "../shared/tasks";
+import { NewProjectForm } from "./project-forms";
 import { newItemStart } from "./projects";
 import { TaskEditor } from "./task-editor";
 import { Chip, Label, type Theme } from "./ui";
@@ -18,13 +19,19 @@ interface NewItemProps {
 
 /**
  * The editor for a new item. Every item belongs to a project, so where the place it was opened
- * from names none, the user picks one first (`newItemStart`).
+ * from names none, the user picks one first, or creates the first one (`newItemStart`).
  */
 export function NewItemEditor({ theme, projects, projectId, note, onDone, onCancel }: NewItemProps) {
   const [picked, setPicked] = useState<TaskProjectId | null>(null);
   const start = newItemStart(projects, projectId ?? picked);
   if (start.kind === "none") {
-    return <Text style={{ fontSize: 13, color: theme.colors.foregroundMuted }}>Create a project first: every item belongs to one.</Text>;
+    // The created project is the only one, so the editor opens in it once the board has it.
+    return (
+      <View style={{ gap: 12 }}>
+        <Text style={{ fontSize: 13, color: theme.colors.foregroundMuted }}>Create a project first: every item belongs to one.</Text>
+        <NewProjectForm theme={theme} projects={projects} onCancel={onCancel} />
+      </View>
+    );
   }
   if (start.kind === "pick") {
     return (

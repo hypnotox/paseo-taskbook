@@ -158,6 +158,36 @@ describe("links to Paseo projects", () => {
     await expect(store.unlinkProject(paseoId("prj_never"))).rejects.toThrow(/not linked/);
   });
 
+  it("are made with a new project in one change when its folder is named, moving a link the folder had", async () => {
+    const { store, alpha } = await temp.board();
+    await store.refreshLinks([{ id: paseoId("prj_a"), name: "alpha checkout", rootPath: "/work/alpha" }]);
+    const pushes: number[] = [];
+    store.onChange(({ projects }) => pushes.push(projects.length));
+
+    const fresh = await store.createProject({ name: "Fresh", paseoProjectId: paseoId("prj_new") });
+    expect(fresh).toMatchObject({ name: "Fresh", key: "FRE", links: [{ paseoProjectId: "prj_new", name: null, rootPath: null }] });
+    const taken = await store.createProject({ name: "Second home", key: "sh", paseoProjectId: paseoId("prj_a") });
+    expect(taken).toMatchObject({ key: "SH", links: [{ paseoProjectId: "prj_a", name: "alpha checkout", rootPath: "/work/alpha" }] });
+    expect((await store.projects()).find((project) => project.id === alpha)?.links).toEqual([]);
+    // One push per project: no app ever sees the project without its link.
+    expect(pushes).toEqual([5, 6]);
+  });
+
+  it("leave no project behind when the link of a new project fails", async () => {
+    const store = temp.open();
+    await store.createProject({ name: "kept" });
+    // A hand-made trigger stands in for any failure of the link's write.
+    temp.sqlite().exec("CREATE TRIGGER refuse_links BEFORE INSERT ON board_links BEGIN SELECT RAISE(ABORT, 'link refused'); END");
+    let pushes = 0;
+    store.onChange(() => pushes++);
+    await expect(store.createProject({ name: "half", paseoProjectId: paseoId("prj_a") })).rejects.toThrow(/link refused/);
+    expect((await store.projects()).map((project) => project.name)).toEqual(["kept"]);
+    expect(pushes).toBe(0);
+    // The name and the suggested key are free again.
+    temp.sqlite().exec("DROP TRIGGER refuse_links");
+    expect(await store.createProject({ name: "half", paseoProjectId: paseoId("prj_a") })).toMatchObject({ key: "HAL" });
+  });
+
   it("write, and push, only when something differs", async () => {
     const { store, alpha, beta } = await temp.board();
     let pushes = 0;

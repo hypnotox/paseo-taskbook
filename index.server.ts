@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { PluginServerContext } from "@getpaseo/plugin/server";
+import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import { taskTools } from "./server/agent-tools.js";
 import { ARCHIVE_CHECK_MS } from "./server/archive.js";
 import { Uploads } from "./server/attachments.js";
@@ -17,7 +17,7 @@ import {
   uploadChunkRpc,
   uploadFinishRpc,
 } from "./shared/attachments.js";
-import type { ProjectResolution } from "./shared/projects.js";
+import type { Project, ProjectResolution } from "./shared/projects.js";
 import { DEFAULT_SETTINGS, taskbookSettings } from "./shared/settings.js";
 import {
   archivedTasksRpc,
@@ -88,18 +88,21 @@ export default function contribute(server: PluginServerContext) {
   server.handle(updateTaskRpc, ({ id, patch }) => store.update(id, patch, USER));
   server.handle(deleteTaskRpc, async ({ id }) => ({ deleted: await store.delete(id, USER) }));
   server.handle(assignTaskRpc, ({ id, assignee, takeover }) => store.assign(id, assignee, takeover, USER));
+  // A new link gets its folder's name and root path now; without Paseo's list, at the next read.
+  const withFolderNames = async (linked: Project, paseo: PluginHandlerContext["paseo"]): Promise<Project> => {
+    await paseoProjects(paseo, store).catch(report);
+    return (await store.projects()).find((project) => project.id === linked.id) ?? linked;
+  };
   // Projects are the user's alone to manage: agents have no tool for these.
-  server.handle(createProjectRpc, (input) => store.createProject(input));
+  server.handle(createProjectRpc, async (input, { paseo }) => {
+    const created = await store.createProject(input);
+    return input.paseoProjectId === undefined ? created : withFolderNames(created, paseo);
+  });
   server.handle(renameProjectRpc, ({ id, name }) => store.renameProject(id, name));
   server.handle(setProjectKeyRpc, ({ id, key }) => store.setProjectKey(id, key));
-  server.handle(linkProjectRpc, async ({ id, paseoProjectId }, { paseo }) => {
-    await store.linkProject(id, paseoProjectId);
-    // The new link gets its folder's name and root path now; without Paseo's list, at the next read.
-    await paseoProjects(paseo, store).catch(report);
-    const linked = (await store.projects()).find((project) => project.id === id);
-    if (!linked) throw new Error(`Project ${id} does not exist.`);
-    return linked;
-  });
+  server.handle(linkProjectRpc, async ({ id, paseoProjectId }, { paseo }) =>
+    withFolderNames(await store.linkProject(id, paseoProjectId), paseo),
+  );
   server.handle(unlinkProjectRpc, ({ paseoProjectId }) => store.unlinkProject(paseoProjectId));
   server.handle(taskHistoryRpc, async ({ id }) => ({ events: await store.history(id) }));
   server.handle(restoreTaskRpc, ({ id }) => store.restore(id, USER));

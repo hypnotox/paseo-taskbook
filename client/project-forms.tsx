@@ -1,0 +1,160 @@
+import { TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { useState } from "react";
+import { Text, View } from "react-native";
+import { nameProblem, type PaseoProjectId, type Project } from "../shared/projects";
+import { cleanKey, formatKey } from "../shared/tasks";
+import { suggestedKey } from "./projects";
+import { createProject, linkProject } from "./store";
+import { Button, Chip, inputStyle, Label, type Theme } from "./ui";
+
+/** A Paseo project without a link, as the place that offers linking it knows it. */
+export interface UnlinkedFolder {
+  paseoProjectId: PaseoProjectId;
+  /** Paseo's name for it; empty when the place does not know it. */
+  name: string;
+  rootPath: string | null;
+}
+
+const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+interface NewProjectProps {
+  theme: Theme;
+  projects: readonly Project[];
+  /** The folder the project is created for: its name is suggested, and it is linked in the same step. */
+  folder?: UnlinkedFolder | undefined;
+  onCreated?(project: Project): void;
+  onCancel?(): void;
+}
+
+/**
+ * The form for a new project: a name, and a key suggested from it that the user can change. The
+ * store decides what is valid; the name is checked here as well, so a taken one shows while typing.
+ */
+export function NewProjectForm({ theme, projects, folder, onCreated, onCancel }: NewProjectProps) {
+  const { colors } = theme;
+  const toast = useToast();
+  const [name, setName] = useState(folder?.name ?? "");
+  // The key as the user typed it; null while it follows the name.
+  const [typedKey, setTypedKey] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const suggestion = suggestedKey(name, projects);
+  const problem = name.trim()
+    ? nameProblem(
+        name,
+        projects.map((project) => project.name),
+      )
+    : null;
+  // An emptied key field asks for the suggestion again.
+  const key = cleanKey(typedKey?.trim() ? typedKey : suggestion);
+  const muted = { fontSize: 12, color: colors.foregroundMuted };
+
+  const create = () => {
+    if (saving || !name.trim() || problem) return;
+    setSaving(true);
+    createProject({ name, key: typedKey?.trim() ? typedKey : undefined, paseoProjectId: folder?.paseoProjectId })
+      .then((created) => {
+        toast.show(folder ? `Created ${created.name} and linked this folder` : `Created ${created.name}`, { variant: "success" });
+        onCreated?.(created);
+      })
+      .catch((err: unknown) => toast.error(errorText(err)))
+      .finally(() => setSaving(false));
+  };
+
+  return (
+    <View style={{ gap: 12 }}>
+      <View>
+        <Label theme={theme}>Project name</Label>
+        <TextInput
+          autoFocus
+          value={name}
+          onChangeText={setName}
+          onSubmitEditing={create}
+          placeholder="Such as Web shop"
+          placeholderTextColor={colors.foregroundMuted}
+          returnKeyType="done"
+          style={inputStyle(theme)}
+        />
+        {problem ? <Text style={{ fontSize: 12, color: colors.statusDanger, marginTop: 6 }}>{problem}</Text> : null}
+      </View>
+      <View>
+        <Label theme={theme}>Key</Label>
+        <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+          <TextInput
+            value={typedKey ?? suggestion}
+            onChangeText={(value) => setTypedKey(value.toUpperCase())}
+            onSubmitEditing={create}
+            placeholder={suggestion || "KEY"}
+            placeholderTextColor={colors.foregroundMuted}
+            autoCapitalize="characters"
+            maxLength={10}
+            style={[inputStyle(theme), { width: 110 }]}
+          />
+          <Text style={[muted, { flex: 1 }]}>
+            {key
+              ? `Items are numbered ${formatKey(key, "task", 1)}, notes ${formatKey(key, "note", 1)}.`
+              : "1 to 10 letters and digits, starting with a letter."}
+          </Text>
+        </View>
+      </View>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+        <Button
+          theme={theme}
+          kind="primary"
+          icon="Plus"
+          label={folder ? "Create and link" : "Create project"}
+          disabled={saving || !name.trim() || problem !== null}
+          onPress={create}
+        />
+        {onCancel ? <Button theme={theme} label="Cancel" onPress={onCancel} /> : null}
+      </View>
+    </View>
+  );
+}
+
+/**
+ * What a folder without a link offers: linking it to an existing project, or a new project for it,
+ * named after the folder and linked in the same step. Sessions in the folder work on the project
+ * from then on, so the place that shows this shows the project's tasks next.
+ */
+export function LinkFolder({ theme, projects, folder }: { theme: Theme; projects: readonly Project[]; folder: UnlinkedFolder }) {
+  const { colors } = theme;
+  const toast = useToast();
+  const [creating, setCreating] = useState(projects.length === 0);
+  const [linking, setLinking] = useState(false);
+  const muted = { fontSize: 12, color: colors.foregroundMuted };
+
+  const link = (project: Project) => {
+    if (linking) return;
+    setLinking(true);
+    linkProject(project.id, folder.paseoProjectId)
+      .then(() => toast.show(`Linked this folder to ${project.name}`, { variant: "success" }))
+      .catch((err: unknown) => toast.error(errorText(err)))
+      .finally(() => setLinking(false));
+  };
+
+  return (
+    <View style={{ gap: 12 }}>
+      <Text style={muted}>
+        {`${folder.rootPath ?? (folder.name || "This folder")} is linked to no task project. Sessions in a linked folder work on that project's board.`}
+      </Text>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+        <Chip theme={theme} icon="Link" label="Link to project" selected={!creating} onPress={() => setCreating(false)} />
+        <Chip theme={theme} icon="FolderPlus" label="New project" selected={creating} onPress={() => setCreating(true)} />
+      </View>
+      {creating ? (
+        <NewProjectForm theme={theme} projects={projects} folder={folder} />
+      ) : projects.length === 0 ? (
+        <Text style={muted}>There is no project yet. Create one with New project.</Text>
+      ) : (
+        <View>
+          <Label theme={theme}>Project for this folder</Label>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            {projects.map((project) => (
+              <Chip key={project.id} theme={theme} icon="Folder" label={`${project.name} · ${project.key}`} onPress={() => link(project)} />
+            ))}
+          </View>
+        </View>
+      )}
+    </View>
+  );
+}

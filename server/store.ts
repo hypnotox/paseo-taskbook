@@ -37,6 +37,7 @@ import {
   itemStatusSchema,
   kindSchema,
   matchesText,
+  type NewProject,
   parseKey,
   progressOf,
   refOf,
@@ -48,6 +49,7 @@ import {
   suggestKey,
   type Task,
   type TaskEvent,
+  takenKeys,
   type UpdatePatch,
   updatePatch,
 } from "../shared/tasks.js";
@@ -546,11 +548,12 @@ export class TaskStore {
   }
 
   /**
-   * A new project without items or links. The key is `key` when given, else one suggested from the
-   * name that no project uses or used. Throws for a name that is empty, reserved or taken, and for
-   * a key that is invalid or taken.
+   * A new project without items. The key is `key` when given, else one suggested from the name that
+   * no project uses or used. With `paseoProjectId`, that Paseo project is linked to it in the same
+   * change, as `linkProject` links it, so the project never exists without the link. Throws for a
+   * name that is empty, reserved or taken, and for a key that is invalid or taken.
    */
-  async createProject(input: { name: string; key?: string | undefined }): Promise<Project> {
+  async createProject(input: NewProject): Promise<Project> {
     return this.transaction((db) => {
       const projects = readProjects(db);
       const name = validName(projects, input.name, null);
@@ -558,6 +561,7 @@ export class TaskStore {
       const key = input.key === undefined ? suggestKey(name, taken) : freeKey(input.key, taken);
       const id = newProjectId();
       db.prepare("INSERT INTO boards (id, name, key) VALUES (?, ?, ?)").run(id, name, key);
+      if (input.paseoProjectId !== undefined) linkFolder(db, id, input.paseoProjectId);
       return projectById(readProjects(db), id);
     });
   }
@@ -597,10 +601,7 @@ export class TaskStore {
   async linkProject(id: TaskProjectId, paseoProjectId: PaseoProjectId): Promise<Project> {
     return this.transaction((db) => {
       projectById(readProjects(db), id);
-      db.prepare(
-        `INSERT INTO board_links (paseo_project_id, board_id) VALUES (?, ?)
-         ON CONFLICT (paseo_project_id) DO UPDATE SET board_id = excluded.board_id WHERE board_id <> excluded.board_id`,
-      ).run(paseoProjectId, id);
+      linkFolder(db, id, paseoProjectId);
       return projectById(readProjects(db), id);
     });
   }
@@ -965,23 +966,20 @@ function projectById(projects: readonly Project[], id: TaskProjectId): Project {
   return project;
 }
 
-/** Every key in use or reserved by a project other than `except`, upper-case. */
-function takenKeys(projects: readonly Project[], except: TaskProjectId | null): Set<string> {
-  const taken = new Set<string>();
-  for (const project of projects) {
-    if (project.id === except) continue;
-    taken.add(project.key);
-    for (const key of project.formerKeys) taken.add(key);
-  }
-  return taken;
-}
-
 /** `text` as a key no other project uses or used; throws otherwise. */
 function freeKey(text: string, taken: ReadonlySet<string>): string {
   const key = cleanKey(text);
   if (!key) throw new Error(`"${text}" is not a valid key: use 1 to 10 letters and digits, starting with a letter.`);
   if (taken.has(key)) throw new Error(`The key ${key} is already used by another board.`);
   return key;
+}
+
+/** Links a Paseo project to an existing project; a link it has to another project moves, keeping what is known of the folder. */
+function linkFolder(db: DatabaseSync, id: TaskProjectId, paseoProjectId: PaseoProjectId): void {
+  db.prepare(
+    `INSERT INTO board_links (paseo_project_id, board_id) VALUES (?, ?)
+     ON CONFLICT (paseo_project_id) DO UPDATE SET board_id = excluded.board_id WHERE board_id <> excluded.board_id`,
+  ).run(paseoProjectId, id);
 }
 
 /** `text` trimmed, as a name the project `self` (null for a new one) may have; throws otherwise. */

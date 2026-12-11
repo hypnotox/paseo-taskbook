@@ -305,6 +305,43 @@ describe("projects, managed from the apps", () => {
     await expect(call(unlinkProjectRpc, { paseoProjectId: "prj_a" })).rejects.toThrow(/not linked/);
   });
 
+  it("are created and linked to a folder in one step, never pushed without the link", async () => {
+    const { call, watch } = start(ready(0));
+    const pushed = watch();
+    const shop = await call<Project>(createProjectRpc, { name: "alpha", paseoProjectId: "prj_a" });
+    // Paseo's list is read with the link in place, so it has its folder's name and root path at once.
+    expect(shop).toMatchObject({ name: "alpha", key: "ALP", links: [{ paseoProjectId: "prj_a", name: "alpha", rootPath: "/work/alpha" }] });
+    await settle();
+    const withProject = pushed.filter((snapshot) => snapshot.projects.length > 0);
+    expect(withProject.length).toBeGreaterThan(0);
+    for (const snapshot of withProject) expect(snapshot.projects.map((project) => project.links.length)).toEqual([1]);
+
+    // A second project for the same folder takes its link, as linking does.
+    const second = await call<Project>(createProjectRpc, { name: "alpha 2", paseoProjectId: "prj_a" });
+    expect(second.links.map((link) => link.paseoProjectId)).toEqual(["prj_a"]);
+    await settle();
+    expect(pushed.at(-1)?.projects.map((project) => [project.name, project.links.length])).toEqual([
+      ["alpha", 0],
+      ["alpha 2", 1],
+    ]);
+  });
+
+  it("are not created when the link to the folder fails", async () => {
+    const { call, watch } = start(ready(0));
+    const pushed = watch();
+    await call(paseoProjectsRpc, {});
+    const db = new DatabaseSync(join(dataDir, "taskbook.db"));
+    try {
+      db.exec("CREATE TRIGGER refuse_links BEFORE INSERT ON board_links BEGIN SELECT RAISE(ABORT, 'link refused'); END");
+    } finally {
+      db.close();
+    }
+    await expect(call(createProjectRpc, { name: "half", paseoProjectId: "prj_a" })).rejects.toThrow(/link refused/);
+    await expect(call(createProjectRpc, { name: "half", paseoProjectId: "" })).rejects.toThrow();
+    await settle();
+    expect(pushed.at(-1)).toMatchObject({ projects: [] });
+  });
+
   it("are listed apart from Paseo's projects, which are the folders to link", async () => {
     const { call } = start(ready(0));
     const { projects } = await call<{ projects: PaseoProject[] }>(paseoProjectsRpc, {});
