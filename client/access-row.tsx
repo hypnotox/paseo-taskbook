@@ -35,11 +35,11 @@ export function AccessRow({ theme, session, own }: { theme: Theme; session: Assi
   const { colors } = theme;
   const board = useBoard();
   const toast = useToast();
-  const confirmation = useReleaseConfirmation();
   const access = accessIn(board.sessionAccess, session.agentId);
   const ownProjectId = own?.id ?? null;
   // Selected without a project yet shows the picker and changes nothing until one is picked.
   const [selecting, setSelecting] = useState(false);
+  const confirmation = useReleaseConfirmation(JSON.stringify({ agentId: session.agentId, access, ownProjectId }));
   const choice = accessChoice(access, ownProjectId, selecting);
   const chips = addedProjects(access, ownProjectId, board.projects);
   const addable = addableProjects(access, ownProjectId, board.projects);
@@ -61,9 +61,13 @@ export function AccessRow({ theme, session, own }: { theme: Theme; session: Assi
 
   const choose = (picked: AccessChoice) => {
     const next = accessOfChoice(picked);
-    if (next === null) return setSelecting(true);
+    if (next === null) {
+      confirmation.cancel();
+      return setSelecting(true);
+    }
     setSelecting(false);
     if (picked !== accessChoice(access, ownProjectId, false)) change(next);
+    else confirmation.cancel();
   };
 
   return (

@@ -131,7 +131,6 @@ const schedule = (run: () => void, ms: number) => {
 function TaskForm({ theme, projects, target, onDone, onCancel, onInsert, heading, session, draft }: EditorProps & { draft: Draft | null }) {
   const existing = isTask(target) ? target : null;
   const toast = useToast();
-  const confirmation = useReleaseConfirmation();
   const items = useItemsAround(existing);
   // Read once: the form starts from the stored item, or from a draft that differs from it.
   const [restored] = useState(() => restoreFrom(draft, target));
@@ -142,6 +141,19 @@ function TaskForm({ theme, projects, target, onDone, onCancel, onInsert, heading
   const [status, setStatus] = useState<ItemStatus>(initial.status);
   const [projectId, setProjectId] = useState<TaskProjectId>(initial.projectId);
   const [parentId, setParentId] = useState<number | null>(initial.parentId);
+  // Editing the form or changing the item's assignment invalidates a pending move confirmation.
+  const confirmation = useReleaseConfirmation(
+    JSON.stringify({
+      kind,
+      title,
+      description,
+      status,
+      projectId,
+      parentId,
+      storedProjectId: existing?.projectId ?? null,
+      storedAssignee: existing?.assignee?.agentId ?? null,
+    }),
+  );
   const saving = confirmation.busy;
   const [descriptionWidth, setDescriptionWidth] = useState(400);
   const [confirmDelete, setConfirmDelete] = useState(false);

@@ -38,10 +38,10 @@ interface NewProjectProps {
  */
 export function NewProjectForm({ theme, projects, folder, onCreated, onCancel }: NewProjectProps) {
   const { colors } = theme;
-  const confirmation = useReleaseConfirmation();
   const [name, setName] = useState(folder?.name ?? "");
   // The key as the user typed it; null while it follows the name.
   const [typedKey, setTypedKey] = useState<string | null>(null);
+  const confirmation = useReleaseConfirmation(JSON.stringify({ name, typedKey, paseoProjectId: folder?.paseoProjectId ?? null }));
   const saving = confirmation.busy;
   const suggestion = suggestedKey(name, projects);
   const problem = name.trim()
@@ -132,7 +132,7 @@ export function LinkFolder({ theme, projects, folder }: { theme: Theme; projects
   const choices = activeProjects(projects);
   // Beside Restore, the new-project form opens only when asked for.
   const [creating, setCreating] = useState(choices.length === 0 && folder.archived === null);
-  const confirmation = useReleaseConfirmation();
+  const confirmation = useReleaseConfirmation(JSON.stringify({ paseoProjectId: folder.paseoProjectId, creating }));
   const [restoring, setRestoring] = useState(false);
   const muted = { fontSize: 12, color: colors.foregroundMuted };
   const { archived } = folder;
