@@ -366,6 +366,16 @@ export const claimTaskRpc = defineRpc({
   ]),
 });
 
+/**
+ * `/pboard all` and `/pboard own`: gives the session's agent tools every project, or takes that
+ * back. The session keeps it until it is taken back, and a session continuing it starts with it.
+ */
+export const setGrantRpc = defineRpc({
+  name: "taskbook.grant",
+  input: z.object({ agentId: z.string().min(1), granted: z.boolean() }),
+  output: z.object({}),
+});
+
 /** An item's history, newest first. */
 export const taskHistoryRpc = defineRpc({
   name: "taskbook.history",
@@ -454,7 +464,8 @@ export type ArchivedProjectCounts = z.infer<typeof archivedProjectCountsSchema>;
  * Every project with its links, archived ones too, and every item except archived ones and those
  * of archived projects, sent on subscribe and again after each change. `archivedEpics` names the
  * archived epics that tasks on the board still belong to, so their rows and tickets can show them.
- * `archivedProjects` counts the items of each archived project.
+ * `archivedProjects` counts the items of each archived project. `grantedSessions` holds the agent
+ * ids of the sessions whose tools reach every project, so their pills can show it.
  */
 export const watchTasks = defineSubscription({
   name: "taskbook.watch",
@@ -464,6 +475,7 @@ export const watchTasks = defineSubscription({
     projects: z.array(projectSchema),
     archivedEpics: z.array(itemRefSchema),
     archivedProjects: z.array(archivedProjectCountsSchema),
+    grantedSessions: z.array(z.string()),
   }),
 });
 
@@ -688,6 +700,14 @@ function ticketSteps(task: Task): string[] {
     `Keep ${task.key} current with task_update, for example as a Markdown checklist (- [ ] step) in its description.`,
     `When the work is done, re-read ${task.key} with task_read, then set its status to review. The user accepts it and sets done.`,
   ];
+}
+
+/** What `/pboard` tells the session's agent after the app set or took back the grant. */
+export function grantNotice(granted: boolean): string {
+  const change = granted
+    ? "The user ran /pboard all: this session's task_* tools now reach every project on the task board, not only its own, until the user runs /pboard own. task_projects lists the projects."
+    : "The user ran /pboard own: this session's task_* tools are back to its own project and the items it holds.";
+  return `${change} This message is a notice; it asks for no action.`;
 }
 
 /** The prompt `/ptask` sends after the app took the item: the whole ticket and its steps. */

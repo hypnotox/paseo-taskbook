@@ -55,9 +55,19 @@ export interface BoardState {
   archivedEpics: readonly ItemRef[];
   /** How many items each archived project holds. */
   archivedProjects: readonly ArchivedProjectCounts[];
+  /** The agent ids of the sessions whose agent tools reach every project (`/pboard all`). */
+  grantedSessions: readonly string[];
 }
 
-const EMPTY: BoardState = { status: "loading", error: null, tasks: [], projects: [], archivedEpics: [], archivedProjects: [] };
+const EMPTY: BoardState = {
+  status: "loading",
+  error: null,
+  tasks: [],
+  projects: [],
+  archivedEpics: [],
+  archivedProjects: [],
+  grantedSessions: [],
+};
 let state: BoardState = EMPTY;
 let client: PluginClientContext | null = null;
 const listeners = new Set<() => void>();
@@ -224,8 +234,8 @@ export function startStore(context: PluginClientContext): () => void {
   const handle = context.subscribe(
     watchTasks,
     {},
-    ({ tasks, projects, archivedEpics, archivedProjects }) =>
-      set({ status: "ready", error: null, tasks, projects, archivedEpics, archivedProjects }),
+    ({ tasks, projects, archivedEpics, archivedProjects, grantedSessions }) =>
+      set({ status: "ready", error: null, tasks, projects, archivedEpics, archivedProjects, grantedSessions }),
     { onClosed: ({ error }) => set({ status: "error", error: error ? error.message : "The task board closed" }) },
   );
   handle.ready.catch((err: unknown) => set({ status: "error", error: message(err) }));

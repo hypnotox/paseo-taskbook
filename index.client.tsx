@@ -1,5 +1,6 @@
 import { defineAttachmentSource } from "@getpaseo/plugin";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
+import { runBoardCommand } from "./client/board-command";
 import { BOARD_SCREEN, BoardScreen } from "./client/board-screen";
 import { BoardSidebarItem, NewWorkspaceTasks, TasksPill } from "./client/entry-points";
 import { TaskbookSettingsScreen } from "./client/settings-screen";
@@ -32,6 +33,13 @@ export default function contribute(client: PluginClientContext) {
       description: "Assign a task, epic or note to this session and send the agent the whole ticket",
       argumentHint: "<HL-12 | HL-n3> [instructions]",
       onSubmit: runTaskCommand,
+    }),
+    client.addSlashCommand({
+      name: "pboard",
+      context: "agent",
+      description: "Let this session's agent work on every project's tasks (all), or only on its own project's again (own)",
+      argumentHint: "<all | own>",
+      onSubmit: runBoardCommand,
     }),
     client.addCommandCenterItem({
       id: "open-board",

@@ -15,7 +15,7 @@ import { isUnfinished, OPEN_STATUSES, type Task } from "../shared/tasks";
 import { BOARD_SCREEN } from "./board-screen";
 import { onNotice } from "./notices";
 import type { LinkableFolder } from "./project-forms";
-import { entryFace, type FolderEntry, folderEntry } from "./projects";
+import { entryFace, type FolderEntry, folderEntry, grantedFace } from "./projects";
 import { useBoard } from "./store";
 import { TaskDialog } from "./task-dialog";
 import { statusColor } from "./ui";
@@ -74,7 +74,7 @@ function dialogTarget(entry: ShownEntry, name: string, rootPath: string | null):
       return { project: null, folder: { paseoProjectId: entry.paseoProjectId, name, rootPath, archived: null } };
     case "archived":
       return { project: null, folder: { paseoProjectId: entry.paseoProjectId, name, rootPath, archived: entry.project } };
-    case "held":
+    case "session":
       return { project: null, folder: undefined };
     default:
       // A new entry must say here what its dialog shows.
@@ -87,7 +87,8 @@ function dialogTarget(entry: ShownEntry, name: string, rootPath: string | null):
  * project's open-task count (tasks only, not epics or notes); pressing it opens the dialog. The
  * project is the one linked to the workspace's Paseo project. A Paseo project without a link gets
  * a pill that offers linking it, and one linked to an archived project a pill that names it and
- * offers Restore; a folder in no Paseo project gets none, unless the session holds an item.
+ * offers Restore; a folder in no Paseo project gets none, unless the session holds an item or has
+ * the grant from `/pboard all`, which every pill marks.
  */
 export function TasksPill({ workspaceId, agentId, theme, openScreen }: PluginComposerPillItemProps) {
   const paseoProjectId = useWorkspace(workspaceId, (w) => w.projectId);
@@ -101,19 +102,22 @@ export function TasksPill({ workspaceId, agentId, theme, openScreen }: PluginCom
   useEffect(() => onNotice((target, text) => target === agentId && toast.error(text)), [agentId, toast]);
   const session = useMemo(() => ({ agentId, title: title ?? null }), [agentId, title]);
   const assigned = board.tasks.filter((t) => t.assignee?.agentId === agentId && isUnfinished(t));
-  const entry = folderEntry(projectOfPaseo(board.projects, paseoProjectIdOf(paseoProjectId)), assigned.length, board.status === "ready");
+  const granted = board.grantedSessions.includes(agentId);
+  const resolution = projectOfPaseo(board.projects, paseoProjectIdOf(paseoProjectId));
+  const entry = folderEntry(resolution, assigned.length, board.status === "ready", granted);
   if (entry.kind === "hidden") return null;
   const { project, folder } = dialogTarget(entry, folderName ?? "", rootPath);
   const count = board.tasks.filter((t) => t.projectId === project?.id && t.kind === "task" && OPEN_STATUSES.includes(t.status)).length;
   const first = assigned[0];
   // The item the session works on comes before what its folder offers.
-  const face = first
+  const shown = first
     ? {
         icon: "SquareCheckBig",
         label: `${first.key}${assigned.length > 1 ? ` +${assigned.length - 1}` : ""}`,
         title: `Working on ${assigned.map((t) => t.key).join(", ")}`,
       }
     : entryFace(entry, count);
+  const face = grantedFace(shown, granted);
   return (
     <>
       <ComposerPill icon={face.icon} label={face.label} title={face.title} onPress={() => setOpen(true)} />

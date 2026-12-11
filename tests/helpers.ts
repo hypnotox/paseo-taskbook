@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { AgentToolContext } from "@getpaseo/plugin/server";
 import { afterEach, beforeEach } from "vitest";
+import { taskTools } from "../server/agent-tools.ts";
 import { type StoreFiles, TaskStore } from "../server/store.ts";
 import { paseoProjectIdSchema, type TaskProjectId } from "../shared/projects.ts";
 import type { Actor } from "../shared/tasks.ts";
@@ -135,8 +136,37 @@ export function fakePaseo(sessions: Record<string, string> = {}, workspaces: Rec
   return paseo as unknown as AgentToolContext["paseo"];
 }
 
-/** A tool call's context: a session with this id, working in `cwd`, in the workspace `workspaceId` if any. */
-export function toolContext(agentId: string, cwd: string, paseo = fakePaseo(), workspaceId: string | null = null): AgentToolContext {
-  const hookAgent = { id: agentId, title: `session ${agentId}`, cwd, workspaceId, metadata: {} };
+/** A tool call's context: a session with this id, working in `cwd`, in the workspace `workspaceId` if any, with this metadata. */
+export function toolContext(
+  agentId: string,
+  cwd: string,
+  paseo = fakePaseo(),
+  workspaceId: string | null = null,
+  metadata: Record<string, string> = {},
+): AgentToolContext {
+  const hookAgent = { id: agentId, title: `session ${agentId}`, cwd, workspaceId, metadata };
   return { agent: hookAgent as unknown as AgentToolContext["agent"], paseo, signal: new AbortController().signal };
+}
+
+/** The session whose tools `sessionTools` calls: `a1` in `/work/alpha`, the folder linked to project alpha, unless told otherwise. */
+export interface ToolSession {
+  agentId?: string;
+  cwd?: string;
+  /** What plugins stored on the session, such as paseo-continuity's predecessor. */
+  metadata?: Record<string, string>;
+}
+
+/**
+ * Calls the store's tools as one session, parsing each input with the tool's own schema as Paseo
+ * does. The session has no grant unless the test sets one with `store.setGrant`.
+ */
+export function sessionTools(store: TaskStore, { agentId = "a1", cwd = "/work/alpha", metadata = {} }: ToolSession = {}) {
+  const byName = new Map(taskTools(store).map((tool) => [tool.name, tool]));
+  const context = toolContext(agentId, cwd, fakePaseo({ a2: "other session" }), null, metadata);
+  return async (name: string, input: Record<string, unknown> = {}) => {
+    const tool = byName.get(name);
+    if (!tool) throw new Error(`no tool ${name}`);
+    const result = await tool.execute(tool.input.parse(input), context);
+    return { text: result.text ?? "", isError: result.isError === true };
+  };
 }

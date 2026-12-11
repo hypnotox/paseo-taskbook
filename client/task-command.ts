@@ -1,6 +1,6 @@
 import type { PluginAgentCommandContext } from "@getpaseo/plugin/client";
 import { epicOf, type ItemRef, refOf, type Task, ticketPrompt } from "../shared/tasks";
-import { postNotice } from "./notices";
+import { commandFailed } from "./notices";
 import { claimTask, currentBoard, relatedTasks } from "./store";
 
 const USAGE = "Usage: /ptask HL-12 [instructions], or HL-n3 for a note; add --take to take over an item another session holds.";
@@ -16,10 +16,7 @@ export async function runTaskCommand(context: PluginAgentCommandContext & { args
   try {
     await run(context);
   } catch (err) {
-    // Paseo only logs a failed command and has already cleared the composer: put the command back
-    // so it can be fixed, and let the session's pill show why.
-    context.composers({ agentId: context.agent.id })[0]?.insertText(`/ptask ${context.args.trim()}`);
-    postNotice(context.agent.id, message(err));
+    commandFailed(context, "ptask", err);
   }
 }
 

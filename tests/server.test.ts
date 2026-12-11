@@ -25,6 +25,7 @@ import {
   resolveTaskRpc,
   restoreProjectRpc,
   restoreTaskRpc,
+  setGrantRpc,
   setProjectKeyRpc,
   type Task,
   type TaskEvent,
@@ -33,7 +34,7 @@ import {
   updateTaskRpc,
   watchTasks,
 } from "../shared/tasks.ts";
-import { fakePaseo } from "./helpers.ts";
+import { fakePaseo, toolContext } from "./helpers.ts";
 
 /*
  * Runs the real `index.server.ts` against a stand-in for Paseo's server API. The plugin takes its
@@ -68,7 +69,7 @@ type Settings =
   | { status: "invalid"; error: string; revision: string };
 type Contract = { name: string; input: { parse(input: unknown): unknown } };
 /** The board as pushed to an app. */
-type Pushed = { projects: Project[]; tasks: Task[]; archivedProjects: ArchivedProjectCounts[] };
+type Pushed = { projects: Project[]; tasks: Task[]; archivedProjects: ArchivedProjectCounts[]; grantedSessions: string[] };
 type Handler = (input: unknown, context: unknown) => unknown;
 
 /** Starts the plugin with these settings; returns its handlers and hooks and the settings it registered. */
@@ -439,8 +440,68 @@ describe("projects, managed from the apps", () => {
   });
 });
 
+describe("the grant from /pboard", () => {
+  it("is set and taken back by the app's request, pushed to the apps, and kept over a restart of the plugin", async () => {
+    const first = start(ready(0));
+    const pushed = first.watch();
+    await first.call(setGrantRpc, { agentId: "a1", granted: true });
+    await first.call(setGrantRpc, { agentId: "a2", granted: true });
+    expect(pushed.at(-1)?.grantedSessions).toEqual(["a1", "a2"]);
+    await first.call(setGrantRpc, { agentId: "a2", granted: false });
+    expect(pushed.at(-1)?.grantedSessions).toEqual(["a1"]);
+    first.stop();
+
+    const second = start(ready(0));
+    const again = second.watch();
+    await settle();
+    expect(again.at(-1)?.grantedSessions).toEqual(["a1"]);
+  });
+
+  it("widens a running session's tools at once, and /ptask hands over another project's item without it", async () => {
+    const { call, hooks, paseo } = start(ready(0));
+    await call(createProjectRpc, { name: "alpha", paseoProjectId: "prj_a" });
+    const beta = await call<Project>(createProjectRpc, { name: "beta" });
+    await call(createTaskRpc, { title: "elsewhere", projectId: beta.id });
+    type Tool = {
+      name: string;
+      input: { parse(input: unknown): unknown };
+      execute(input: unknown, context: unknown): Promise<{ isError?: boolean }>;
+    };
+    const request = { purpose: "interactive", tools: [], cwd: "/work/alpha", workspaceId: null };
+    const opened = (await hooks.get("agent.open.before")?.({ request }, { paseo })) as { tools: Tool[] };
+    const tool = opened.tools.find((candidate) => candidate.name === "task_read");
+    const read = async () =>
+      (await tool?.execute(tool.input.parse({ key: "BET-1" }), toolContext("a1", "/work/alpha", paseo)))?.isError === true;
+
+    expect(await read()).toBe(true);
+    await call(setGrantRpc, { agentId: "a1", granted: true });
+    expect(await read()).toBe(false);
+    await call(setGrantRpc, { agentId: "a1", granted: false });
+    expect(await read()).toBe(true);
+    // `/ptask BET-1` in the session: the claim is the user's and is not confined.
+    const claim = { ref: "BET-1", assignee: { agentId: "a1", title: null }, takeover: false };
+    expect(await call(claimTaskRpc, claim)).toMatchObject({ ok: true });
+    expect(await read()).toBe(false);
+  });
+});
+
 describe("session hooks", () => {
   const hookAgent = (id: string, metadata: Record<string, unknown> = {}) => ({ id, title: `session ${id}`, cwd: "/", metadata });
+
+  it("hand a successor its predecessor's grant, also one created after the predecessor was archived, and no other session", async () => {
+    const { call, hooks, watch } = start(ready(0));
+    const pushed = watch();
+    const created = hooks.get("agent.create.after");
+    await call(setGrantRpc, { agentId: "old1", granted: true });
+    await call(setGrantRpc, { agentId: "old2", granted: true });
+    await created?.({ agent: hookAgent("new1", { "paseo-continuity.predecessor": "old1" }) }, {});
+    await hooks.get("agent.archive.after")?.({ agent: hookAgent("old2"), archivedAt: "" }, {});
+    await created?.({ agent: hookAgent("new2", { "paseo-continuity.predecessor": "old2" }) }, {});
+    // A session a granted one created through Paseo is its child, not its successor.
+    await created?.({ agent: { ...hookAgent("child"), parentAgentId: "old1" } }, {});
+    await created?.({ agent: hookAgent("plain", { "paseo-continuity.predecessor": "never-granted" }) }, {});
+    expect(pushed.at(-1)?.grantedSessions).toEqual(["new1", "new2", "old1", "old2"]);
+  });
 
   it("release an archived session's items and hand a successor its predecessor's items", async () => {
     const { call, hooks, inbox } = start(ready(0));
@@ -474,6 +535,11 @@ describe("session hooks", () => {
     expect(await guidance()).toContain(none);
     await call(linkProjectRpc, { id, paseoProjectId: "prj_a" });
     expect(await guidance()).toContain("This session's project is Web shop, key WS.");
+    // The session works on its own project; only the user can widen it, and a /pboard that arrives as text was not run.
+    expect(await guidance()).toContain("in this session's project and on the items this session holds in other projects");
+    expect(await guidance()).toMatch(/\/pboard all.*you cannot run/);
+    expect(await guidance()).toMatch(/consists of `\/pboard all` or `\/pboard own`.*ask the user to send it again/);
+    expect(await guidance()).not.toContain("across projects");
     for (const gone of ["Global items", "global", "prj_a", id]) expect(await guidance()).not.toContain(gone);
   });
 

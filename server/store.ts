@@ -105,8 +105,8 @@ export class ArchivedProjectError extends Error {
 }
 
 /**
- * What the apps get: every project with its links, archived ones too, and the items on the board,
- * without archived items and without the items of archived projects.
+ * What the apps get: every project with its links, archived ones too, the items on the board,
+ * without archived items and without the items of archived projects, and the sessions with the grant.
  */
 export interface Snapshot {
   tasks: Task[];
@@ -115,6 +115,8 @@ export interface Snapshot {
   archivedEpics: ItemRef[];
   /** How many items each archived project holds, since the items themselves are left out. */
   archivedProjects: ArchivedProjectCounts[];
+  /** The agent ids of the sessions whose tools reach every project (`/pboard all`), by id. */
+  grantedSessions: string[];
 }
 
 export interface ArchivedQuery {
@@ -207,7 +209,7 @@ export class TaskStore {
   }
 
   async snapshot(): Promise<Snapshot> {
-    return onBoard(this.read(readState));
+    return this.read(readSnapshot);
   }
 
   /** Every item, archived ones too, newest change first; without the items of archived projects. */
@@ -586,6 +588,46 @@ export class TaskStore {
   }
 
   /**
+   * `/pboard`: gives the session's tools every project (`all`), or takes that back (`own`). The
+   * user's setting, so it replaces one the session inherited. It stays when the session is
+   * archived, for a session that continues it.
+   */
+  async setGrant(agentId: string, granted: boolean): Promise<void> {
+    this.transaction((db) => {
+      db.prepare(
+        `INSERT INTO session_grants (agent_id, granted, inherited_from, set_at) VALUES (?, ?, NULL, ?)
+         ON CONFLICT (agent_id) DO UPDATE SET granted = excluded.granted, inherited_from = NULL, set_at = excluded.set_at
+         WHERE granted <> excluded.granted OR inherited_from IS NOT NULL`,
+      ).run(agentId, granted ? 1 : 0, now());
+    });
+  }
+
+  /** Whether the session has the grant; null when it was never set for it, by the user or a handoff. */
+  async grant(agentId: string): Promise<boolean | null> {
+    return this.read((db) => readGrant(db, agentId));
+  }
+
+  /**
+   * Gives a session that continues another its predecessor's grant as it is now, on or off, and
+   * returns it. Settled once: a session whose grant was set already keeps it, so what the
+   * predecessor gets or loses later does not reach it, and neither call order nor a repeat matters.
+   */
+  async inheritGrant(fromAgentId: string, toAgentId: string): Promise<boolean> {
+    return this.transaction((db) => {
+      const settled = readGrant(db, toAgentId);
+      if (settled !== null) return settled;
+      const granted = readGrant(db, fromAgentId) ?? false;
+      db.prepare("INSERT INTO session_grants (agent_id, granted, inherited_from, set_at) VALUES (?, ?, ?, ?)").run(
+        toAgentId,
+        granted ? 1 : 0,
+        fromAgentId,
+        now(),
+      );
+      return granted;
+    });
+  }
+
+  /**
    * A new project without items. The key is `key` when given, else one suggested from the name that
    * no project uses or used. With `paseoProjectId`, that Paseo project is linked to it in the same
    * change, as `linkProject` links it, so the project never exists without the link. Throws for a
@@ -768,7 +810,7 @@ export class TaskStore {
       throw err;
     }
     if (totalChanges(db) !== before) {
-      const snapshot = onBoard(this.read(readState));
+      const snapshot = this.read(readSnapshot);
       for (const listener of this.listeners) listener(snapshot);
     }
     return result;
@@ -894,6 +936,7 @@ const attachmentRow = z.object({
   added_by_title: z.string().nullable(),
   added_at: z.string(),
 });
+const grantRow = z.object({ agent_id: z.string(), granted: z.number() });
 const thumbnailRow = z.object({
   item_id: z.number(),
   name: z.string(),
@@ -984,6 +1027,18 @@ function readState(db: DatabaseSync): State {
   return { projects, tasks: tasks.map((item) => (item.kind === "epic" ? { ...item, progress: progressOf(item, tasks) } : item)) };
 }
 
+/** Whether the session has the grant; null when it has no row. */
+function readGrant(db: DatabaseSync, agentId: string): boolean | null {
+  const [row] = rows(db, grantRow, "SELECT agent_id, granted FROM session_grants WHERE agent_id = ?", agentId);
+  return row ? row.granted === 1 : null;
+}
+
+/** What the apps are pushed: the board, and the sessions that have the grant. */
+function readSnapshot(db: DatabaseSync): Snapshot {
+  const granted = rows(db, grantRow, "SELECT agent_id, granted FROM session_grants WHERE granted = 1 ORDER BY agent_id");
+  return { ...onBoard(readState(db)), grantedSessions: granted.map((row) => row.agent_id) };
+}
+
 /** Attachments by item, oldest first; only the one with `attachmentId` when given. Previews are left out. */
 function readAttachments(db: DatabaseSync, attachmentId?: number): Map<number, Attachment[]> {
   const sql = `SELECT id, item_id, name, mime, size, sha256, thumbnail IS NOT NULL AS has_thumbnail, added_by, added_by_title, added_at
@@ -1037,11 +1092,11 @@ function inReach(state: State): State {
 }
 
 /**
- * The snapshot: archived items stay out, so the push does not grow with them. Only the archived
- * epics of tasks on the board go along, by key and title. An archived project's items stay out
- * too, counted instead.
+ * The snapshot's board: archived items stay out, so the push does not grow with them. Only the
+ * archived epics of tasks on the board go along, by key and title. An archived project's items
+ * stay out too, counted instead.
  */
-function onBoard(state: State): Snapshot {
+function onBoard(state: State): Omit<Snapshot, "grantedSessions"> {
   const shown = inReach(state).tasks;
   const tasks = shown.filter((item) => item.archivedAt === null).sort(byRecent);
   const parents = new Set(tasks.map((item) => item.parentId));

@@ -4,6 +4,7 @@ import {
   existingProject,
   folderEntry,
   folderRows,
+  grantedFace,
   linkRows,
   matchesProject,
   moveNote,
@@ -358,7 +359,7 @@ describe("what a folder's pill and New workspace field offer", () => {
   it("is nothing in no Paseo project, unless the session holds an item", () => {
     const none = projectOfPaseo([webshop], null);
     expect(folderEntry(none, 0, true)).toEqual({ kind: "hidden" });
-    expect(folderEntry(none, 1, true)).toEqual({ kind: "held" });
+    expect(folderEntry(none, 1, true)).toEqual({ kind: "session" });
   });
 
   it("is the archived project by name, with Restore and linking elsewhere, in a folder linked to one", () => {
@@ -385,7 +386,32 @@ describe("what a folder's pill and New workspace field offer", () => {
   it("offers no link before the board has arrived, when every folder looks like one without", () => {
     const unknown = projectOfPaseo([], paseoId("prj_main"));
     expect(folderEntry(unknown, 0, false)).toEqual({ kind: "hidden" });
-    expect(folderEntry(unknown, 1, false)).toEqual({ kind: "held" });
+    expect(folderEntry(unknown, 1, false)).toEqual({ kind: "session" });
+  });
+
+  it("is shown for a session with the grant in any folder, also one without a project that holds no item", () => {
+    expect(folderEntry(projectOfPaseo([webshop], null), 0, true, true)).toEqual({ kind: "session" });
+    expect(folderEntry(projectOfPaseo([], paseoId("prj_main")), 0, false, true)).toEqual({ kind: "session" });
+    // Where the folder has something to offer, the grant does not replace it.
+    expect(folderEntry(projectOfPaseo([webshop], paseoId("prj_main")), 0, true, true)).toEqual({ kind: "project", project: webshop });
+    expect(folderEntry(projectOfPaseo([webshop], paseoId("prj_other")), 0, true, true)).toEqual({
+      kind: "link",
+      paseoProjectId: "prj_other",
+    });
+    expect(folderEntry(projectOfPaseo([archived(webshop)], paseoId("prj_main")), 0, true, true)).toMatchObject({ kind: "archived" });
+  });
+
+  it("marks the pill of a session with the grant, whatever it shows, and says how to take the grant back", () => {
+    const tasks = entryFace({ kind: "project", project: webshop }, 3);
+    expect(grantedFace(tasks, false)).toEqual(tasks);
+    expect(grantedFace(tasks, true)).toEqual({
+      icon: "ListTodo",
+      label: "Tasks 3 · all",
+      title: `${tasks.title}. This session's agent can work on every project; /pboard own takes that back`,
+    });
+    const working = { icon: "SquareCheckBig", label: "WEB-12 +1", title: "Working on WEB-12, WEB-14" };
+    expect(grantedFace(working, true)).toMatchObject({ icon: "SquareCheckBig", label: "WEB-12 +1 · all" });
+    expect(grantedFace(entryFace({ kind: "session" }, 0), true).label).toBe("Tasks · all");
   });
 });
 

@@ -1,30 +1,29 @@
 import { truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { taskTools } from "../server/agent-tools.ts";
 import type { TaskStore } from "../server/store.ts";
 import { MAX_ATTACHMENT_BYTES } from "../shared/attachments.ts";
 import { USER } from "../shared/tasks.ts";
-import { fakePaseo, paseoId, tempStores, toolContext } from "./helpers.ts";
+import { paseoId, sessionTools, tempStores } from "./helpers.ts";
 
 const temp = tempStores();
 
 /** Calls the store's tools as a session working in `/work/alpha`, the folder linked to project alpha, or in `cwd`. */
-function tools(store: TaskStore, cwd = "/work/alpha", agentId = "a1") {
-  const byName = new Map(taskTools(store).map((tool) => [tool.name, tool]));
-  const context = toolContext(agentId, cwd, fakePaseo({ a2: "other session" }));
-  return async (name: string, input: Record<string, unknown> = {}) => {
-    const tool = byName.get(name);
-    if (!tool) throw new Error(`no tool ${name}`);
-    const result = await tool.execute(tool.input.parse(input), context);
-    return { text: result.text ?? "", isError: result.isError === true };
-  };
+const tools = (store: TaskStore, cwd = "/work/alpha", agentId = "a1") => sessionTools(store, { cwd, agentId });
+
+/**
+ * The same, for the session `a1` after `/pboard all`: the tests here that work across projects are
+ * about listing, naming and archiving, not about confinement, which `confinement.test.ts` covers.
+ */
+async function widened(store: TaskStore, cwd = "/work/alpha") {
+  await store.setGrant("a1", true);
+  return tools(store, cwd);
 }
 
 describe("task_list", () => {
   it("lists the own project's open tasks and epics, notes only when asked", async () => {
     const { store } = await temp.board();
-    const call = tools(store);
+    const call = await widened(store);
     await call("task_create", { title: "open task" });
     await call("task_create", { title: "an epic", kind: "epic" });
     await call("task_create", { title: "an idea", kind: "note" });
@@ -75,7 +74,7 @@ describe("task_list", () => {
 describe("task_search", () => {
   it("finds notes and archived items in every project", async () => {
     const { store } = await temp.board();
-    const call = tools(store);
+    const call = await widened(store);
     await call("task_create", { title: "apple note", kind: "note", project: "beta" });
     await call("task_create", { title: "apple done", status: "done", project: "inbox" });
     await store.archive(new Date(Date.now() + 15 * 24 * 60 * 60 * 1000), 14);
@@ -172,7 +171,7 @@ describe("task_delete", () => {
 describe("the project argument", () => {
   it("takes a current or former key as typed, a name in any case, and current", async () => {
     const { store, beta } = await temp.board();
-    const call = tools(store);
+    const call = await widened(store);
     await store.setProjectKey(beta, "BX");
     await call("task_create", { title: "by key", project: "BX" });
     await call("task_create", { title: "by former key", project: "BET" });
@@ -186,14 +185,14 @@ describe("the project argument", () => {
   it("prefers a key to a name that reads the same", async () => {
     const { store, beta } = await temp.board();
     await store.renameProject(beta, "ALP");
-    const call = tools(store);
+    const call = await widened(store);
     expect((await call("task_create", { title: "t", project: "ALP" })).text).toMatch(/^Created:\nALP-1: t/);
     expect((await call("task_create", { title: "t", project: "alp" })).text).toMatch(/^Created:\nBET-1: t/);
   });
 
   it("names the projects by name and key for anything else: an id, a Paseo id, a path, a lower-case key, global", async () => {
     const { store, alpha } = await temp.board();
-    const call = tools(store);
+    const call = await widened(store);
     for (const project of [alpha, "prj_a", "/work/alpha", "bet", "global", "none", "nowhere"]) {
       const result = await call("task_create", { title: "t", project });
       expect(result.isError).toBe(true);
@@ -208,7 +207,7 @@ describe("the project argument", () => {
 
   it("allows all for listing and searching only", async () => {
     const { store } = await temp.board();
-    const call = tools(store);
+    const call = await widened(store);
     await call("task_create", { title: "here" });
     await call("task_create", { title: "there", project: "beta" });
     expect((await call("task_list", { project: "all" })).text).toMatch(/^2 items: task\/epic, all projects/);
@@ -223,7 +222,7 @@ describe("the project argument", () => {
 
   it("reads an upper-case word as the project with that key, when there is one", async () => {
     const { store } = await temp.board();
-    const call = tools(store);
+    const call = await widened(store);
     await call("task_create", { title: "here" });
     // A one-word name starting "All" is suggested the key ALL.
     const alloy = await store.createProject({ name: "Alloy" });
@@ -235,7 +234,7 @@ describe("the project argument", () => {
 
   it("never prints a project's id", async () => {
     const { store, alpha, beta } = await temp.board();
-    const call = tools(store);
+    const call = await widened(store);
     const created = await call("task_create", { title: "t" });
     expect(created.text).toContain("\nproject: alpha (ALP)\n");
     const moved = await call("task_update", { key: "ALP-1", project: "beta" });
@@ -253,7 +252,7 @@ describe("the project argument", () => {
     expect((await call("task_list", { project: "all" })).text).toContain("project: beta");
   });
 
-  it("fails for current in a session without a project, by cause, and still takes a named project", async () => {
+  it("fails for current in a session without a project, by cause, and takes a named project once the session has the grant", async () => {
     const { store } = await temp.board();
     await store.unlinkProject(paseoId("prj_c"));
     const unlinked = tools(store, "/work/gamma");
@@ -262,22 +261,27 @@ describe("the project argument", () => {
     expect(noLink.text).toMatch(
       /^This session's folder is linked to no task project; the user can link it or create a project in the Paseo app\./,
     );
-    expect(noLink.text).toContain("task_projects lists them");
+    expect(noLink.text).toContain("/pboard all");
 
     const outside = tools(store, "/tmp/scratch");
     const noFolder = await outside("task_create", { title: "t" });
     expect(noFolder.isError).toBe(true);
     expect(noFolder.text).toMatch(/^Your cwd \/tmp\/scratch is in no Paseo project, so this session has no task project\./);
     expect(await store.list()).toEqual([]);
-
-    expect((await outside("task_create", { title: "named", project: "gamma" })).text).toMatch(/^Created:\nGAM-1: named/);
     // `mine` looks in every project, so it needs no project of the session's own.
     expect((await outside("task_list", { mine: true })).isError).toBe(false);
+
+    await store.setGrant("a1", true);
+    const unnamed = await outside("task_create", { title: "t" });
+    expect(unnamed.isError).toBe(true);
+    expect(unnamed.text).toMatch(/^Your cwd \/tmp\/scratch is in no Paseo project, so this session has no task project\./);
+    expect(unnamed.text).toContain("task_projects lists them");
+    expect((await outside("task_create", { title: "named", project: "gamma" })).text).toMatch(/^Created:\nGAM-1: named/);
   });
 
   it("creates no project, whatever is named", async () => {
     const store = temp.open();
-    const call = tools(store);
+    const call = await widened(store);
     const result = await call("task_create", { title: "t", project: "alpha" });
     expect(result).toEqual({
       isError: true,
@@ -293,7 +297,7 @@ describe("task_projects", () => {
     const { store, alpha } = await temp.board();
     await store.linkProject(alpha, paseoId("prj_b"));
     await store.linkProject(alpha, paseoId("prj_gone"));
-    const call = tools(store);
+    const call = await widened(store);
     await call("task_create", { title: "one" });
     await call("task_create", { title: "two", status: "done" });
     await call("task_create", { title: "idea", kind: "note" });
@@ -309,6 +313,7 @@ describe("task_projects", () => {
   it("says why a session has no project", async () => {
     const { store } = await temp.board();
     await store.unlinkProject(paseoId("prj_c"));
+    await store.setGrant("a1", true);
     const unlinked = (await tools(store, "/work/gamma")("task_projects")).text.split("\n");
     expect(unlinked).toHaveLength(5);
     expect(unlinked.join("\n")).not.toContain("your project");
@@ -320,7 +325,7 @@ describe("task_projects", () => {
   });
 
   it("says when there is no project at all", async () => {
-    const { text } = await tools(temp.open())("task_projects");
+    const { text } = await (await widened(temp.open()))("task_projects");
     expect(text.split("\n")).toEqual([
       "There are no projects yet; the user creates them in the Paseo app.",
       "This session's folder is linked to no task project; the user can link it or create a project in the Paseo app.",
@@ -331,7 +336,7 @@ describe("task_projects", () => {
 describe("task_attach", () => {
   it("copies a file named relative to the cwd and lists it in task_read", async () => {
     const { store } = await temp.board();
-    const call = tools(store, temp.dir);
+    const call = await widened(store, temp.dir);
     await call("task_create", { title: "t", project: "inbox" });
     writeFileSync(join(temp.dir, "shot.png"), "png");
     const attached = await call("task_attach", { key: "T-1", path: "shot.png", name: "screen.png" });
@@ -344,7 +349,7 @@ describe("task_attach", () => {
 
   it("refuses a folder, a missing file, an oversized file and an unknown key", async () => {
     const { store } = await temp.board();
-    const call = tools(store, temp.dir);
+    const call = await widened(store, temp.dir);
     await call("task_create", { title: "t", project: "inbox" });
     const huge = join(temp.dir, "huge.bin");
     writeFileSync(huge, "");
@@ -368,11 +373,12 @@ describe("an archived project", () => {
   /**
    * A board whose project beta holds an epic `BET-1`, a task `BET-2`, a note `BET-n1` and an
    * archived task `BET-3`, and is then archived. Alpha, the calling session's own project, holds a
-   * task `ALP-1` and a note `ALP-n1` that produced `BET-2`.
+   * task `ALP-1` and a note `ALP-n1` that produced `BET-2`. The session has the grant, which an
+   * archived project is out of reach of all the same.
    */
   async function archivedBeta() {
     const board = await temp.board();
-    const call = tools(board.store);
+    const call = await widened(board.store);
     await call("task_create", { title: "beta epic", kind: "epic", project: "beta" });
     await call("task_create", { title: "beta task", project: "beta" });
     await call("task_create", { title: "beta note", kind: "note", project: "beta" });
@@ -468,12 +474,22 @@ describe("an archived project", () => {
 
   it("leaves a session in one of its folders without a project, named with what the user can do", async () => {
     const { store, call: fromAlpha } = await archivedBeta();
-    const call = tools(store, "/work/beta/src");
     const reason =
       "This session's folder is linked to the archived project beta; the user can restore it or link the folder to another project in the Paseo app.";
-    for (const refused of [await call("task_list"), await call("task_create", { title: "new" })]) {
-      expect(refused).toEqual({ isError: true, text: `${reason} Name a project instead of "current"; task_projects lists them.` });
+    // Without the grant, every tool answers with the cause, and with what the session can still do.
+    const confined = tools(store, "/work/beta/src", "a3");
+    const answer = `${reason} Without a project, the task tools reach only the items this session holds; task_list with mine lists them. The user can widen this session to every project by typing /pboard all; you cannot run that command.`;
+    for (const refused of [await confined("task_list"), await confined("task_create", { title: "new" })]) {
+      expect(refused).toEqual({ isError: true, text: answer });
     }
+    expect(await confined("task_projects")).toEqual({ isError: false, text: answer });
+
+    // With the grant, only a new item needs a project named.
+    const call = tools(store, "/work/beta/src");
+    expect(await call("task_create", { title: "new" })).toEqual({
+      isError: true,
+      text: `${reason} Name a project instead of "current"; task_projects lists them.`,
+    });
     expect((await call("task_projects")).text.split("\n")).toEqual([
       "alpha (ALP): 1 open task, 1 open note; folders: /work/alpha",
       "gamma (GAM): 0 open tasks, 0 open notes; folders: /work/gamma",

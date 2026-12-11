@@ -21,7 +21,7 @@ paseo daemon config set daemon.tools.enabled true
 paseo plugin install git:hypnotox/paseo-taskbook
 ```
 
-Run `paseo plugin ls` to confirm `taskbook` is `running`. **Each app asks once whether to allow the plugin** (desktop and phone separately); until you press Allow there, that app shows no board, pill or `/ptask`. The agent tools run in the daemon and work without the apps' consent; sessions get them when they next open.
+Run `paseo plugin ls` to confirm `taskbook` is `running`. **Each app asks once whether to allow the plugin** (desktop and phone separately); until you press Allow there, that app shows no board, pill, `/ptask` or `/pboard`. The agent tools run in the daemon and work without the apps' consent; sessions get them when they next open.
 
 - **Update:** `paseo plugin update taskbook`. A reload restarts the plugin in every app and closes an open item; the editor's text is kept as a draft.
 - **Remove:** `paseo plugin remove taskbook`. The database and attached files stay (see [Your data](#your-data)).
@@ -45,7 +45,7 @@ Run `paseo plugin ls` to confirm `taskbook` is `running`. **Each app asks once w
 - **Archive** takes the project and all its items off the board until you restore it. Its items are then shown nowhere in the apps: not on the board, in the pickers, under **Archived**, or in the composer's attachment search. Agents cannot reach it either (see [Agent tools](#agent-tools)). Items that sessions hold in it are released, and no session that continues another gets them back. The automatic archive leaves its items alone meanwhile. A project cannot be deleted.
 - **Archived projects** are listed apart, below the others, each with its item counts and **Restore**. Restoring brings the project back as it was: every item on the board or in the archive as before, with the folders still linked to it. An archived project keeps its name and keys, so no other project can take them.
 
-In a folder that is a Paseo project without a link, the session's pill reads **Link project**, and so does the field on the New workspace page. Both open the same choice: **Link to project** links the folder to an existing project, and **New project** creates one, named after the folder unless you change it, and links the folder in the same step. Sessions already running in the folder work on the project from then on. A folder that is in no Paseo project has nothing to link, so there the pill shows only while the session holds an item. The New workspace field appears once a folder is chosen.
+In a folder that is a Paseo project without a link, the session's pill reads **Link project**, and so does the field on the New workspace page. Both open the same choice: **Link to project** links the folder to an existing project, and **New project** creates one, named after the folder unless you change it, and links the folder in the same step. Sessions already running in the folder work on the project from then on. A folder that is in no Paseo project has nothing to link, so there the pill shows only while the session holds an item or has the grant from [`/pboard all`](#pboard). The New workspace field appears once a folder is chosen.
 
 A folder linked to an archived project keeps its link, but its sessions have no project. There the pill and the New workspace field name the archived project and offer **Restore**, or linking the folder to another project. That moves the link, and restoring the archived project later does not bring it back.
 
@@ -79,30 +79,46 @@ A task's or epic's key is its project's key and a number, `WEB-12`; a note's has
 - **An item another session holds is refused** with that session's name; `/ptask WEB-12 --take` takes it over. Running it again in the holding session only resends the ticket. The message waits for a running turn instead of interrupting it.
 - An unknown or malformed key changes nothing: the error shows as a toast and the command goes back into the composer. The same goes for an item of an archived project, which is refused with the project's name.
 - **As a new session's first message** the app cannot run `/ptask` (the session does not exist yet), so the agent receives the text; its system prompt tells it to take the item itself.
+- **An item of another project works too.** The session then holds it and can work on it, without `/pboard all`.
 - **Assignment follows the session.** Archiving a session releases its items. A session that continues another through [paseo-continuity](https://github.com/hypnotox/paseo-continuity)'s `handoff_session` takes over its predecessor's items.
+
+### /pboard
+
+A session's agent works on its own project: the one its folder is linked to. `/pboard all` in the session's composer lets that agent work on every project; `/pboard own` takes that back. Anything else shows the usage as a toast and puts the command back into the composer.
+
+- **It applies to the one session** and takes effect at the agent's next tool call. The agent gets a short message saying what changed, which waits for a running turn, and the session's pill ends in **· all** while the grant is on.
+- **It stays until `/pboard own`,** over a plugin reload and a daemon restart. A session that continues another through `handoff_session` starts with its predecessor's grant. Sessions that the agent creates through Paseo do not get it.
+- **Only you can run it.** Agents have no tool for it. As a new session's first message the app cannot run it, so the agent receives the text and asks you to send it again.
+- **This is a guardrail against agents wandering across projects, not access control:** the database is a file an agent could read.
 
 ### Attaching items to a message
 
-**+ → Attach task or note** in any composer (New workspace, a new session, or a running one) searches the unfinished tasks and epics and open notes of every board by key or words (without a query, the 30 most recently changed items), and adds the picked items as chips. The agent receives each item's ticket with the same steps as `/ptask` and takes the item itself; **your message comes first**, so "only discuss it" or "don't take it" overrides the steps. If another session holds the item, the agent leaves it and tells you.
+**+ → Attach task or note** in any composer (New workspace, a new session, or a running one) searches the unfinished tasks and epics and open notes of every board by key or words (without a query, the 30 most recently changed items), and adds the picked items as chips. The agent receives each item's ticket with the same steps as `/ptask` and takes the item itself; **your message comes first**, so "only discuss it" or "don't take it" overrides the steps. If another session holds the item, the agent leaves it and tells you. The search covers every project, but an agent cannot take an item of another project than its own: it tells you to hand the item over with `/ptask` or to run `/pboard all`.
 
 Paseo filters the results again on key, title and the subtitle line, so a word that occurs only in an item's description usually finds nothing.
 
 ### Agent tools
 
-Every interactive session gets these tools and a few lines in its system prompt about the board, its project's key, and how to treat keys, `/ptask` and attached tickets. The plugin approves its own tools, and agents' reads of attached files, in harness modes that ask first.
+Every interactive session gets these tools and a few lines in its system prompt about the board, its project's key, what the tools reach, and how to treat keys, `/ptask`, `/pboard` and attached tickets. The plugin approves its own tools, and agents' reads of attached files, in harness modes that ask first.
 
 | Tool | Does |
 |---|---|
-| `task_list` | Lists items, newest change first: by default the session project's tasks and epics in Backlog, Todo or In progress (Review excluded). `kind`, `status`, `mine`, `project` (`all`, or a project's key or name) and `archived` narrow or widen it. |
-| `task_search` | Finds items whose key, title or description contains every query word, in every project, status and kind, archived ones too. |
+| `task_list` | Lists items, newest change first: by default the session project's tasks and epics in Backlog, Todo or In progress (Review excluded). `kind`, `status`, `mine`, `project` and `archived` narrow or widen it. |
+| `task_search` | Finds items whose key, title or description contains every query word, in every status and kind, archived ones too. |
 | `task_read` | One item by key with its description, assignee, epic or tasks and progress, produced items, former keys, last changes, and attached files with their paths. |
-| `task_create` | Adds a task, epic or note, to the session's project unless told otherwise. |
-| `task_update` | Changes the fields passed, including `assign` (`me`, `none` or a session id), `parent` and a note's `produced` links. Taking a held item needs `takeover`. |
+| `task_create` | Adds a task, epic or note to the session's project. |
+| `task_update` | Changes the fields passed, including `assign` (`me`, `none` or a session id), `parent`, a note's `produced` links and `project`, which moves the item. Taking a held item needs `takeover`. |
 | `task_attach` | Copies a local file to an item. |
 | `task_delete` | Deletes an item for good, with its files. |
-| `task_projects` | Lists the projects with their keys, counts of open tasks and notes, and linked folders, and marks the session's own. |
+| `task_projects` | Shows the session's project with its key, counts of open tasks and notes, and linked folders, or says why the session has none. |
 
-An archived project is out of the tools' reach until you restore it. They leave it and its items out of every list and search, and answer its name, or a key of one of its items, by saying that it is archived and that you can restore it. A session in a folder linked to it has no project of its own.
+**The tools work on the session's own project, and on the items the session holds in any project.** Other projects' items are not listed or found, a key of one is refused with its project and what you can do, and so is naming another project or `all`. A related item of another project, such as what a note produced, shows as its key alone. A session can move an item it holds into its own project.
+
+**After [`/pboard all`](#pboard)** the tools work on every project: `project` takes `all` or any project's key or name in `task_list` and `task_search`, `task_search` covers every project by default, `task_create` and a move take any project, and `task_projects` lists them all and marks the session's own.
+
+**A session without a project**, because its folder is in no Paseo project, or is not linked, or its project is archived, gets that reason from every tool until you link the folder, restore the project or run `/pboard all`. It can still work on the items it holds.
+
+An archived project is out of the tools' reach until you restore it, also after `/pboard all`. They leave it and its items out of every list and search, and answer its name, or a key of one of its items, by saying that it is archived and that you can restore it. A session in a folder linked to it has no project of its own.
 
 ## Your data
 

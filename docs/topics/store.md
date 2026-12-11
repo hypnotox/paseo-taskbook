@@ -26,7 +26,7 @@ paths:
 
 - Every read goes to the database, inside one transaction, so a concurrent `sqlite3` edit is seen whole and agents' tools see hand edits at once.
 - Every change runs in one synchronous `BEGIN IMMEDIATE` transaction, so changes never interleave, also across connections. No write asks Paseo for anything, so none waits on it. The busy timeout is 1 second: `node:sqlite` waits synchronously and blocks the plugin's thread meanwhile.
-- After a change that wrote anything, listeners get the snapshot the apps receive (`watchTasks`): every project with its links, archived projects too, and every item on the board. Archived items stay out, so the push does not grow with them; only the archived epics of tasks on the board go along as `archivedEpics` (id, key, title). The items of archived projects stay out as well, and `archivedProjects` counts them per project. Each epic's `progress` is counted over all its tasks, archived ones too, because clients lack them.
+- After a change that wrote anything, listeners get the snapshot the apps receive (`watchTasks`): every project with its links, archived projects too, every item on the board, and the agent ids of the sessions that have the grant (`grantedSessions`). Archived items stay out, so the push does not grow with them; only the archived epics of tasks on the board go along as `archivedEpics` (id, key, title). The items of archived projects stay out as well, and `archivedProjects` counts them per project. Each epic's `progress` is counted over all its tasks, archived ones too, because clients lack them.
 - A new database is built under a temporary name, then renamed into place, so a failed creation leaves nothing behind. It has no projects.
 
 ## Projects and links
@@ -57,6 +57,7 @@ A project is the taskbook's own: a name, a key, an id the store mints (`tp_…`)
 | `events` | Every change: time, actor (`user`, `system` or an agent id), type, and the changed fields' old and new values as JSON. The `undoes` column is neither read nor written |
 | `attachments` | Files on items: name, type, size, sha256, an optional preview data URL, who added it and when |
 | `drafts` | The editor's unsaved fields per item, or per project and series for a new item |
+| `session_grants` | One row per session (agent id) whose grant from `/pboard` was ever set: `granted` (1 or 0), `inherited_from` (the predecessor a handoff successor got its row from, null for a row the user set), `set_at` |
 
 The tables and columns named `board` hold projects: `boards` is the projects table, and every `board_id` is a project's id.
 
@@ -105,6 +106,15 @@ Archiving is a state of the project (`boards.archived_at`), not of its items: ea
 - **The automatic archive skips its items.** Their days keep counting from their own events, so an item that came due meanwhile is archived at the first check after the restore.
 
 The setting is the SDK's plugin settings (`shared/settings.ts`, id `taskbook`, scope `host`): the daemon reads it with `server.registerSettings` and re-checks when `subscribe` reports a change; the apps edit it in a screen added with `addSettingsScreen` and `useSettings`. Invalid settings fall back to 14 days with an error line in the plugin's log. The timer and the RPCs live in `index.server.ts`.
+
+## Session grants
+
+The grant from `/pboard all` lets a session's agent tools work on every project; what it changes is in [the agents topic](agents.md#confinement). The store only keeps it, and no store call checks it: the apps' requests are unconfined.
+
+- `setGrant` writes the user's setting for a session, on or off, and `grant` reads it: true, false, or null for a session that has no row. Taking the grant back keeps the row with `granted` 0.
+- `inheritGrant` gives a handoff successor a row with its predecessor's grant as it is then, off when the predecessor has none, unless the successor has a row already. It is settled once, so it can be called again, and from the session hook and a tool call in either order.
+- Rows are never deleted. A grant stays when its session is archived, which is how a successor created later still gets it; nothing reads the row of a session that makes no more calls. Archiving a project does not touch grants either.
+- A change to a grant pushes the snapshot like any other change, and writes no event: events belong to items.
 
 ## Attachments
 

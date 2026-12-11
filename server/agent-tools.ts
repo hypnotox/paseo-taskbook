@@ -2,7 +2,7 @@ import { basename, resolve as resolvePath } from "node:path";
 import { type AgentToolContext, type AgentToolResult, defineAgentTool } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { MAX_ATTACHMENT_BYTES, sizeText } from "../shared/attachments.js";
-import { activeProjects, type Project, sameName } from "../shared/projects.js";
+import type { Project } from "../shared/projects.js";
 import {
   type Actor,
   type Assignee,
@@ -18,7 +18,6 @@ import {
   OPEN_NOTE_STATUSES,
   OPEN_STATUSES,
   projectKeyOf,
-  projectOfKey,
   STATUSES,
   sourcesOf,
   statusesOf,
@@ -26,8 +25,24 @@ import {
   type TaskEvent,
   UNFINISHED_STATUSES,
 } from "../shared/tasks.js";
-import { noProjectReason, sessionProject } from "./projects.js";
-import { ArchivedProjectError, message, type TaskStore, UnknownKeyError } from "./store.js";
+import {
+  type Access,
+  accessible,
+  accessOf,
+  describeScope,
+  itemOf,
+  OTHERS_HIDDEN,
+  projectText,
+  type Scope,
+  scopeOf,
+  selects,
+  shownProjects,
+  strandedAnswer,
+  targetOf,
+  WHOLE_REACH,
+} from "./access.js";
+import { noProjectReason } from "./projects.js";
+import { message, type TaskStore } from "./store.js";
 
 const STATUS_HELP =
   `Tasks and epics: ${STATUSES.join(", ")}; set review when your work on a task is finished, done and cancelled are the user's call. ` +
@@ -36,83 +51,20 @@ const STATUS_HELP =
 const RECENT_EVENTS = 2;
 const KEY_HELP =
   "The item key: HL-12 for a task or epic, HL-n3 for a note. The board key is upper-case and case-sensitive (hl-12 is not a key); the note's n may be N.";
-const PROJECT_HELP = "A project's key (the HL in HL-12) or its name; \"current\" for your own workspace's project";
+const PROJECT_HELP =
+  '"current" for this session\'s project. Another project, by its key (the HL in HL-12) or its name, only after the user widened this session with /pboard all';
 const KIND_HELP = "task (work), epic (groups a board's tasks) or note (a quick idea of the user's, to ingest into tasks or epics)";
 
 /*
- * An archived project is out of every tool's reach. The store owns that: its listings leave the
- * project's items out, and resolving a key of one, or changing one, throws `ArchivedProjectError`.
- * Here, only the `project` argument (`findProject`) and `task_projects` add to it.
+ * Which items and projects a call may work on is decided in `access.ts`. Every tool gets the
+ * calling session's `Access` from `guarded`. It turns a key into an item only with `itemOf`, a
+ * `project` argument into a scope or a target only with `scopeOf` and `targetOf`, and lists items
+ * only through `filtered`; what it shows of a related item goes through `relations`. A new tool
+ * must do the same, and must not hand out an item it got from the store directly.
  */
 
 /** Tasks and epics: what `task_list` shows unless a kind is asked for. */
 const WORK_KINDS: readonly Kind[] = ["task", "epic"];
-
-/** `webshop (WEB)`: a project by the two things a `project` argument can name it with. */
-const projectText = (project: Pick<Project, "name" | "key">) => `${project.name} (${project.key})`;
-
-/**
- * The project a `project` argument names: by its current or a former key as typed, else by its
- * name without regard to case; null when it names none. Ids and root paths name nothing. Throws
- * `ArchivedProjectError` for an archived project, which no tool can reach.
- */
-function findProject(projects: readonly Project[], reference: string): Project | null {
-  const wanted = reference.trim();
-  const project = projectOfKey(projects, wanted) ?? projects.find((candidate) => sameName(candidate.name, wanted)) ?? null;
-  if (project && project.archivedAt !== null) throw new ArchivedProjectError(project, null);
-  return project;
-}
-
-/** Throws with the projects an agent can name, so it can correct itself. */
-function unknownProject(projects: readonly Project[], reference: string): never {
-  const nameable = activeProjects(projects);
-  const known =
-    nameable.length > 0
-      ? `Projects: ${nameable.map(projectText).join(", ")}`
-      : "There are no projects yet; the user creates them in the Paseo app";
-  throw new Error(`No project "${reference}". Name a project by its key or name. ${known}.`);
-}
-
-/** The session's own project. Throws with the cause when it has none. */
-async function ownProject(context: AgentToolContext, store: TaskStore): Promise<Project> {
-  const own = await sessionProject(context.paseo, context.agent, store);
-  if (own.kind === "linked") return own.project;
-  throw new Error(`${noProjectReason(own, context.agent.cwd)} Name a project instead of "current"; task_projects lists them.`);
-}
-
-/** What a `project` argument selects: one project, or everything. */
-type Scope = { kind: "project"; project: Project } | { kind: "all" };
-
-/**
- * A key can spell one of the words (`ALL`, from a project named "Alloy"), and a key is upper-case
- * as typed. So the words as written here win, then a project by key or name, and only then the
- * words in another case.
- */
-async function scopeOf(reference: string, context: AgentToolContext, store: TaskStore): Promise<Scope> {
-  const typed = reference.trim();
-  const word = (text: string): Promise<Scope> | Scope | null => {
-    if (text === "all") return { kind: "all" };
-    if (text === "current") return ownProject(context, store).then((project) => ({ kind: "project", project }));
-    return null;
-  };
-  const exact = word(typed);
-  if (exact) return exact;
-  const projects = await store.projects();
-  const project = findProject(projects, typed);
-  if (project) return { kind: "project", project };
-  return word(typed.toLowerCase()) ?? unknownProject(projects, reference);
-}
-
-const inScope = (task: Task, scope: Scope) => scope.kind === "all" || task.projectId === scope.project.id;
-
-const describeScope = (scope: Scope) => (scope.kind === "all" ? "all projects" : `project ${scope.project.name}`);
-
-/** The one project a create or a move names. */
-async function projectOf(reference: string, context: AgentToolContext, store: TaskStore): Promise<Project> {
-  const scope = await scopeOf(reference, context, store);
-  if (scope.kind === "all") throw new Error('An item belongs to one project, not "all".');
-  return scope.project;
-}
 
 function assigneeText(task: Task, self: string): string {
   if (!task.assignee) return "nobody";
@@ -151,10 +103,12 @@ function historyLine(event: TaskEvent, items: readonly Task[], self: string): st
   return `${event.at.slice(0, 16).replace("T", " ")} UTC, ${who}: ${describeEvent(event, keyLookup(items))}`;
 }
 
-const line = (item: Task) => `${item.key} [${item.status}] ${item.title}`;
-
-/** The relations `task_read` shows: a task's epic, an epic's tasks, a note's produced items, an item's source notes. */
-function relations(task: Task, items: readonly Task[]): string[] {
+/**
+ * The relations `task_read` shows: a task's epic, an epic's tasks, a note's produced items, an
+ * item's source notes. A related item outside the session's reach shows its key only.
+ */
+function relations(task: Task, items: readonly Task[], access: Access): string[] {
+  const line = (item: Task) => (accessible(access, item) ? `${item.key} [${item.status}] ${item.title}` : item.key);
   const lines: string[] = [];
   const epic = items.find((item) => item.id === task.parentId);
   if (epic) lines.push(`epic: ${line(epic)}`);
@@ -187,17 +141,18 @@ function attachmentLines(task: Task, store: TaskStore): string[] {
 function full(
   task: Task,
   items: readonly Task[],
-  self: string,
+  access: Access,
   recent: readonly TaskEvent[] = [],
   attachments: readonly string[] = [],
 ): string {
+  const self = access.agentId;
   return [
     `${task.key}: ${task.title}`,
     `kind: ${task.kind}`,
     `status: ${task.status}`,
     ...(task.archivedAt ? [`archived: ${task.archivedAt} (off the board; a status that is not final brings it back)`] : []),
     `project: ${projectText({ name: task.projectName, key: projectKeyOf(task) })}`,
-    ...relations(task, items),
+    ...relations(task, items, access),
     `assigned to: ${assigneeText(task, self)}`,
     ...(task.formerKeys.length > 0 ? [`former keys: ${task.formerKeys.join(", ")}`] : []),
     `created: ${task.createdAt} · updated: ${task.updatedAt}`,
@@ -208,16 +163,10 @@ function full(
   ].join("\n");
 }
 
-async function resolved(store: TaskStore, ref: string): Promise<Task> {
-  const task = await store.resolve(ref);
-  if (!task) throw new UnknownKeyError(ref);
-  return task;
-}
-
 /** An epic key as a parent id; "none" for no epic. */
-async function parentIdOf(store: TaskStore, reference: string): Promise<number | null> {
+async function parentIdOf(access: Access, store: TaskStore, reference: string): Promise<number | null> {
   if (reference.trim().toLowerCase() === "none") return null;
-  return (await resolved(store, reference)).id;
+  return (await itemOf(access, store, reference)).id;
 }
 
 /** `me`, `none`, or another session's agent id, as the assignee to store. */
@@ -237,11 +186,14 @@ function listing(tasks: Task[], items: readonly Task[], heading: string, limit: 
   return `${tasks.length} item${tasks.length === 1 ? "" : "s"}: ${heading}\n${shown.map((t) => summary(t, items, self)).join("\n")}${more}`;
 }
 
-/** Errors go back to the agent as tool errors instead of failing the call. */
-function guarded<Input>(run: (input: Input, context: AgentToolContext) => Promise<string>) {
+/**
+ * Runs a tool with the calling session's reach, decided once for the call. Errors go back to the
+ * agent as tool errors instead of failing the call.
+ */
+function guarded<Input>(store: TaskStore, run: (input: Input, access: Access, context: AgentToolContext) => Promise<string>) {
   return async (input: Input, context: AgentToolContext): Promise<AgentToolResult> => {
     try {
-      return { text: await run(input, context) };
+      return { text: await run(input, await accessOf(context, store), context) };
     } catch (err) {
       return { text: message(err), isError: true };
     }
@@ -260,8 +212,11 @@ function checkStatuses(status: readonly ItemStatus[], kinds: readonly Kind[]): v
   if (wrong.length > 0) throw new Error(`${kinds.join(" and ")} items never have status ${wrong.join(", ")}. ${STATUS_HELP}`);
 }
 
-function filtered(tasks: readonly Task[], scope: Scope, kinds: readonly Kind[], status: readonly ItemStatus[] | null) {
-  return tasks.filter((task) => inScope(task, scope) && kinds.includes(task.kind) && (status === null || status.includes(task.status)));
+/** The items a listing shows: those the session can reach in the scope, of these kinds and statuses. */
+function filtered(tasks: readonly Task[], access: Access, scope: Scope, kinds: readonly Kind[], status: readonly ItemStatus[] | null) {
+  return tasks.filter(
+    (task) => selects(access, scope, task) && kinds.includes(task.kind) && (status === null || status.includes(task.status)),
+  );
 }
 
 /** The default statuses of a listing: open work (unfinished when `mine`), and open notes. */
@@ -276,12 +231,12 @@ export function taskTools(store: TaskStore) {
       name: "task_list",
       title: "List tasks",
       description:
-        'List items on the user\'s Paseo task board, newest change first. Without arguments: the open tasks and epics (backlog, todo, in_progress) of your own workspace\'s project; notes only with kind "note" (open ones by default). Use project "all" to see every project, mine to see the items assigned to you. Finished items are archived after a while and left out; archived lists those instead.',
+        'List items on the user\'s Paseo task board, newest change first. Without arguments: the open tasks and epics (backlog, todo, in_progress) of this session\'s project; notes only with kind "note" (open ones by default). mine lists the items assigned to you, in every project. Another project and "all" work only after the user widened this session with /pboard all. Finished items are archived after a while and left out; archived lists those instead.',
       input: z.object({
         project: z
           .string()
           .default("current")
-          .describe(`${PROJECT_HELP}; "all" for every project. Default "current"; "all" when mine is set.`),
+          .describe(`${PROJECT_HELP}; then also "all" for every project. Default "current"; with mine, every project.`),
         kind: z.enum(["task", "epic", "note"]).optional().describe(`Only this kind: ${KIND_HELP}. Default: tasks and epics.`),
         mine: z.boolean().default(false).describe("Only items assigned to you, in every project and unfinished status unless filtered."),
         archived: z
@@ -292,18 +247,19 @@ export function taskTools(store: TaskStore) {
           ),
         ...filters,
       }),
-      execute: guarded(async (input, context) => {
-        const self = context.agent.id;
-        const scope = input.mine && input.project === "current" ? ({ kind: "all" } as const) : await scopeOf(input.project, context, store);
+      execute: guarded(store, async (input, access) => {
+        const self = access.agentId;
+        // The items a session holds are in its reach in every project, so `mine` needs no project.
+        const scope = input.mine && input.project === "current" ? WHOLE_REACH : await scopeOf(access, store, input.project);
         const kinds = input.kind ? [input.kind] : WORK_KINDS;
         if (input.status) checkStatuses(input.status, kinds);
         // Archived items are all in a final status, so the open-work default would find none.
         const status = input.status ?? (input.archived ? null : defaultStatuses(kinds, input.mine));
         const items = await store.list();
-        const tasks = filtered(items, scope, kinds, status).filter(
+        const tasks = filtered(items, access, scope, kinds, status).filter(
           (task) => (task.archivedAt !== null) === input.archived && (!input.mine || task.assignee?.agentId === self),
         );
-        const heading = `${input.archived ? "archived, " : ""}${input.mine ? "assigned to you, " : ""}${kinds.join("/")}, ${describeScope(scope)}, status ${status?.join("/") ?? "any"}`;
+        const heading = `${input.archived ? "archived, " : ""}${input.mine ? "assigned to you, " : ""}${kinds.join("/")}, ${describeScope(access, scope)}, status ${status?.join("/") ?? "any"}`;
         return listing(tasks, items, heading, input.limit, self);
       }),
     }),
@@ -311,20 +267,23 @@ export function taskTools(store: TaskStore) {
       name: "task_search",
       title: "Search tasks",
       description:
-        "Search the user's Paseo task board by text. Every word of the query must occur in an item's key, title or description (case-insensitive). Searches tasks, epics and notes in all projects and statuses unless filtered, archived ones too (marked archived).",
+        "Search the user's Paseo task board by text. Every word of the query must occur in an item's key, title or description (case-insensitive). Searches tasks, epics and notes in every status unless filtered, archived ones too (marked archived), in this session's project and among the items it holds in other projects; in every project after the user widened this session with /pboard all.",
       input: z.object({
         query: z.string().describe("Words to look for."),
-        project: z.string().default("all").describe(`${PROJECT_HELP}; "all" for every project. Default "all".`),
+        project: z
+          .string()
+          .optional()
+          .describe(`${PROJECT_HELP}; then also "all" for every project. Default: everything this session can reach.`),
         kind: z.enum(["task", "epic", "note"]).optional().describe(`Only this kind: ${KIND_HELP}. Default: all kinds.`),
         ...filters,
       }),
-      execute: guarded(async (input, context) => {
-        const scope = await scopeOf(input.project, context, store);
+      execute: guarded(store, async (input, access) => {
+        const scope = await scopeOf(access, store, input.project);
         const kinds: readonly Kind[] = input.kind ? [input.kind] : ["task", "epic", "note"];
         if (input.status) checkStatuses(input.status, kinds);
         const items = await store.list();
-        const tasks = filtered(items, scope, kinds, input.status ?? null).filter((task) => matchesText(task, input.query));
-        return listing(tasks, items, `"${input.query}" in ${describeScope(scope)}`, input.limit, context.agent.id);
+        const tasks = filtered(items, access, scope, kinds, input.status ?? null).filter((task) => matchesText(task, input.query));
+        return listing(tasks, items, `"${input.query}" in ${describeScope(access, scope)}`, input.limit, access.agentId);
       }),
     }),
     defineAgentTool({
@@ -333,10 +292,10 @@ export function taskTools(store: TaskStore) {
       description:
         "Read one task, epic or note from the user's Paseo task board by its key (HL-12, or HL-n3 for a note), with its full description, assignee, epic, an epic's tasks and progress, a note's produced items, and the paths of attached files such as screenshots; archived items too. Use it whenever the user mentions a key.",
       input: z.object({ key: z.string().describe(KEY_HELP) }),
-      execute: guarded(async ({ key }, context) => {
-        const task = await resolved(store, key);
+      execute: guarded(store, async ({ key }, access) => {
+        const task = await itemOf(access, store, key);
         const recent = (await store.history(task.id)).slice(0, RECENT_EVENTS);
-        return full(task, await store.list(), context.agent.id, recent, attachmentLines(task, store));
+        return full(task, await store.list(), access, recent, attachmentLines(task, store));
       }),
     }),
     defineAgentTool({
@@ -348,8 +307,8 @@ export function taskTools(store: TaskStore) {
         path: z.string().min(1).describe("The file to attach; a relative path is taken from your cwd."),
         name: z.string().min(1).max(255).optional().describe("The name to show; default the file's own name."),
       }),
-      execute: guarded(async ({ key, path, name }, context) => {
-        const task = await resolved(store, key);
+      execute: guarded(store, async ({ key, path, name }, access, context) => {
+        const task = await itemOf(access, store, key);
         const source = resolvePath(context.agent.cwd, path);
         const attachment = await store.attachFile(task.id, source, name ?? basename(source), actorOf(context));
         const stored = store.attachmentPath(task.id, attachment);
@@ -360,7 +319,7 @@ export function taskTools(store: TaskStore) {
       name: "task_create",
       title: "Create task",
       description:
-        "Add a task, epic or note to the user's Paseo task board. It goes to your own workspace's project unless you name another project. A task can belong to an epic on the same board (parent).",
+        "Add a task, epic or note to the user's Paseo task board. It goes to this session's project; another project can be named only after the user widened this session with /pboard all. A task can belong to an epic on the same board (parent).",
       input: z.object({
         title: z.string().min(1).describe("One line naming the work or idea."),
         description: z.string().default("").describe("Details, context and acceptance criteria; Markdown."),
@@ -369,11 +328,11 @@ export function taskTools(store: TaskStore) {
         project: z.string().default("current").describe(`${PROJECT_HELP}. Default "current".`),
         parent: z.string().optional().describe("For a task: the key of its epic, on the same board."),
       }),
-      execute: guarded(async ({ project, parent, ...input }, context) => {
-        const { id: projectId } = await projectOf(project, context, store);
-        const parentId = parent === undefined ? null : await parentIdOf(store, parent);
+      execute: guarded(store, async ({ project, parent, ...input }, access, context) => {
+        const { id: projectId } = await targetOf(access, store, project);
+        const parentId = parent === undefined ? null : await parentIdOf(access, store, parent);
         const task = await store.create({ ...input, projectId, parentId }, actorOf(context));
-        return `Created:\n${full(task, await store.list(), context.agent.id)}`;
+        return `Created:\n${full(task, await store.list(), access)}`;
       }),
     }),
     defineAgentTool({
@@ -387,7 +346,7 @@ export function taskTools(store: TaskStore) {
         description: z.string().optional().describe("Replaces the whole description."),
         status: itemStatusSchema.optional().describe(STATUS_HELP),
         kind: z.enum(["task", "epic"]).optional().describe("Turns a task into an epic or back; a note stays a note."),
-        project: z.string().optional().describe(PROJECT_HELP),
+        project: z.string().optional().describe(`Moves the item to this project. ${PROJECT_HELP}.`),
         parent: z.string().optional().describe('For a task: the key of its epic on the same board, or "none" to remove it.'),
         produced: z
           .array(z.string())
@@ -399,18 +358,18 @@ export function taskTools(store: TaskStore) {
           .describe('"me" to take the item, "none" to release it, or another session\'s agent id to hand it over.'),
         takeover: z.boolean().default(false).describe("Needed to assign an item another session holds. Only when the user asks for it."),
       }),
-      execute: guarded(async ({ key, project, parent, produced, assign, takeover, ...patch }, context) => {
-        const current = await resolved(store, key);
-        const projectId = project === undefined ? undefined : (await projectOf(project, context, store)).id;
-        const parentId = parent === undefined ? undefined : await parentIdOf(store, parent);
+      execute: guarded(store, async ({ key, project, parent, produced, assign, takeover, ...patch }, access, context) => {
+        const current = await itemOf(access, store, key);
+        const projectId = project === undefined ? undefined : (await targetOf(access, store, project)).id;
+        const parentId = parent === undefined ? undefined : await parentIdOf(access, store, parent);
         const links =
           produced === undefined
             ? undefined
-            : [...current.produced, ...(await Promise.all(produced.map((ref) => resolved(store, ref)))).map((item) => item.id)];
+            : [...current.produced, ...(await Promise.all(produced.map((ref) => itemOf(access, store, ref)))).map((item) => item.id)];
         // Assign first: an item held elsewhere stays unchanged.
         if (assign !== undefined) await store.assign(current.id, await assigneeOf(assign, context), takeover, actorOf(context));
         const task = await store.update(current.id, { ...patch, projectId, parentId, produced: links }, actorOf(context));
-        return `Updated:\n${full(task, await store.list(), context.agent.id)}`;
+        return `Updated:\n${full(task, await store.list(), access)}`;
       }),
     }),
     defineAgentTool({
@@ -419,27 +378,30 @@ export function taskTools(store: TaskStore) {
       description:
         "Delete a task, epic or note from the user's Paseo task board for good, with its attached files. Only for items created by mistake or duplicates; set a task cancelled or a note discarded instead when the work or idea was dropped. An epic's tasks stay, without an epic.",
       input: z.object({ key: z.string().describe(KEY_HELP) }),
-      execute: guarded(async ({ key }, context) => {
-        const task = await resolved(store, key);
+      execute: guarded(store, async ({ key }, access, context) => {
+        const task = await itemOf(access, store, key);
         const items = await store.list();
         const children = childrenOf(task, items);
         await store.delete(task.id, actorOf(context));
         const left = children.length > 0 ? `\nIts tasks ${children.map((child) => child.key).join(", ")} now have no epic.` : "";
-        return `Deleted ${summary(task, items, context.agent.id)}${left}`;
+        return `Deleted ${summary(task, items, access.agentId)}${left}`;
       }),
     }),
     defineAgentTool({
       name: "task_projects",
       title: "List task projects",
       description:
-        "List the projects of the user's Paseo task board, with each one's key, counts of open tasks and open notes, and linked folders. Your own project is marked.",
+        "Show this session's project on the user's Paseo task board, with its key, counts of open tasks and open notes, and linked folders, or say why the session has none. After the user widened this session with /pboard all, lists every project and marks this session's.",
       input: z.object({}),
-      execute: guarded(async (_input, context) => {
-        // The session's project first: resolving it brings the folders' paths up to date.
-        const own = await sessionProject(context.paseo, context.agent, store);
+      execute: guarded(store, async (_input, access) => {
+        // The tool reports the session's state, so the answer every other tool refuses with is its result here.
+        const stranded = strandedAnswer(access);
+        if (stranded !== null) return stranded;
+        const { own } = access;
+        // Read after the session's project was resolved, which brought the folders' paths up to date.
         const snapshot = await store.snapshot();
         const { tasks } = snapshot;
-        const projects = activeProjects(snapshot.projects);
+        const projects = shownProjects(access, snapshot.projects);
         const count = (project: Project) => {
           const here = tasks.filter((task) => task.projectId === project.id);
           const open = here.filter((task) => task.kind === "task" && OPEN_STATUSES.includes(task.status)).length;
@@ -454,8 +416,9 @@ export function taskTools(store: TaskStore) {
           const mark = own.kind === "linked" && own.project.id === project.id ? " ← your project" : "";
           return `${projectText(project)}: ${count(project)}; ${folders(project)}${mark}`;
         });
+        if (!access.granted) lines.push(OTHERS_HIDDEN);
         if (lines.length === 0) lines.push("There are no projects yet; the user creates them in the Paseo app.");
-        if (own.kind !== "linked") lines.push(noProjectReason(own, context.agent.cwd));
+        if (own.kind !== "linked") lines.push(noProjectReason(own, access.cwd));
         return lines.join("\n");
       }),
     }),

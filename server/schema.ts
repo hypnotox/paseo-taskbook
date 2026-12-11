@@ -284,6 +284,22 @@ function migrateToTaskProjects(db: DatabaseSync): void {
 const SCHEMA_V6 = "ALTER TABLE boards ADD COLUMN archived_at TEXT;";
 
 /**
+ * Version 7: `session_grants`, one row per session (agent id) whose grant from `/pboard` was ever
+ * set. `granted` is 1 while the session's tools reach every project, 0 once the user took that back
+ * or for a handoff successor that started without. `inherited_from` is the predecessor a successor
+ * got its row from; null for a row the user set. Rows stay when their session is archived, so a
+ * successor created afterwards still finds its predecessor's.
+ */
+const SCHEMA_V7 = `
+CREATE TABLE session_grants (
+  agent_id TEXT PRIMARY KEY,
+  granted INTEGER NOT NULL CHECK (granted IN (0, 1)),
+  inherited_from TEXT,
+  set_at TEXT NOT NULL
+) STRICT;
+`;
+
+/**
  * Schema migrations in order; the database's `PRAGMA user_version` counts how many have run.
  * Append new ones, never edit or reorder applied ones.
  */
@@ -294,6 +310,7 @@ export const MIGRATIONS: readonly ((db: DatabaseSync) => void)[] = [
   (db) => db.exec(SCHEMA_V4),
   migrateToTaskProjects,
   (db) => db.exec(SCHEMA_V6),
+  (db) => db.exec(SCHEMA_V7),
 ];
 
 /** How many migrations the database has had: its `PRAGMA user_version`. */

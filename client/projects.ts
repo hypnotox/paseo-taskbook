@@ -46,17 +46,18 @@ export type FolderEntry =
   | { kind: "link"; paseoProjectId: PaseoProjectId }
   /** A Paseo project linked to an archived project: restore that one, or link the folder to another. */
   | { kind: "archived"; project: Project; paseoProjectId: PaseoProjectId }
-  /** No Paseo project, so nothing to link, but the session holds items to show. */
-  | { kind: "held" }
+  /** No Paseo project, so nothing to link, but the session has something of its own to show: items it holds, or the grant. */
+  | { kind: "session" }
   | { kind: "hidden" };
 
 /**
  * What the folder with this resolution offers. `held` is the number of unfinished items the
  * session holds; a place without a session, such as New workspace, passes 0. `loaded` is false
  * until the board has arrived: without the projects a missing link is not known, so none is offered.
+ * `granted` is whether the session has the grant from `/pboard all`, which its pill shows in any folder.
  */
-export function folderEntry(resolution: ProjectResolution, held: number, loaded: boolean): FolderEntry {
-  const withoutProject: FolderEntry = held > 0 ? { kind: "held" } : { kind: "hidden" };
+export function folderEntry(resolution: ProjectResolution, held: number, loaded: boolean, granted = false): FolderEntry {
+  const withoutProject: FolderEntry = held > 0 || granted ? { kind: "session" } : { kind: "hidden" };
   switch (resolution.kind) {
     case "linked":
       return { kind: "project", project: resolution.project };
@@ -87,7 +88,7 @@ export interface EntryFace {
 export function entryFace(entry: Exclude<FolderEntry, { kind: "hidden" }>, openTasks: number): EntryFace {
   switch (entry.kind) {
     case "project":
-    case "held":
+    case "session":
       return { icon: "ListTodo", label: openTasks > 0 ? `Tasks ${openTasks}` : "Tasks", title: "Add or edit this project's tasks" };
     case "link":
       return { icon: "Link", label: "Link project", title: "Link this folder to a task project" };
@@ -101,6 +102,19 @@ export function entryFace(entry: Exclude<FolderEntry, { kind: "hidden" }>, openT
       // A new entry must say here how it reads.
       return entry satisfies never;
   }
+}
+
+/**
+ * A session's pill while its agent has the grant from `/pboard all`: what it showed anyway, marked,
+ * with how to take the grant back. Without the grant the face stays as it is.
+ */
+export function grantedFace(face: EntryFace, granted: boolean): EntryFace {
+  if (!granted) return face;
+  return {
+    ...face,
+    label: `${face.label} · all`,
+    title: `${face.title}. This session's agent can work on every project; /pboard own takes that back`,
+  };
 }
 
 /** A row of the folder picker: a Paseo project that can be linked to the project the picker is for. */

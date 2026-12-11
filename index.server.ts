@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
+import { predecessorOf } from "./server/access.js";
 import { taskTools } from "./server/agent-tools.js";
 import { ARCHIVE_CHECK_MS } from "./server/archive.js";
 import { Uploads } from "./server/attachments.js";
@@ -38,6 +39,7 @@ import {
   resolveTaskRpc,
   restoreProjectRpc,
   restoreTaskRpc,
+  setGrantRpc,
   setProjectKeyRpc,
   taskHistoryRpc,
   USER,
@@ -56,9 +58,6 @@ const FILES = {
 
 const report = (err: unknown) => console.error("taskbook:", message(err));
 
-/** Metadata paseo-continuity puts on the session that continues another after a handoff. */
-const PREDECESSOR_KEY = "paseo-continuity.predecessor";
-
 /**
  * The lines every session gets, so a bare `HL-12` or `HL-n3` from the user leads to the board. The
  * block is written when the session opens and a link can follow later, so a session without a
@@ -71,7 +70,8 @@ function guidance(own: ProjectResolution): string {
       : "This session's folder has no task project now; task_projects reports the current state.";
   return [
     `The user keeps a task board in Paseo with tasks, epics and notes. Keys look like HL-12 for a task or epic and HL-n3 for a note (board key in capitals, then the number; the n marks a note). ${where}`,
-    "When the user mentions a key, read it with task_read. The task_* tools list, search, create and update items across projects; task_list leaves notes out unless asked for kind note. A task can belong to an epic on its board (parent); an epic's progress counts its done tasks. task_read lists an item's attached files (such as screenshots) with paths you can read; task_attach adds a local file to an item. Finished items are archived after a while: task_read and task_search still find them, task_list shows them with archived.",
+    "When the user mentions a key, read it with task_read. The task_* tools work in this session's project and on the items this session holds in other projects: they list, search, create and update items; task_list leaves notes out unless asked for kind note. A task can belong to an epic on its board (parent); an epic's progress counts its done tasks. task_read lists an item's attached files (such as screenshots) with paths you can read; task_attach adds a local file to an item. Finished items are archived after a while: task_read and task_search still find them, task_list shows them with archived.",
+    "The user can widen this session to every project by typing `/pboard all`, and take that back with `/pboard own`; you cannot run these commands, and no tool does the same. A user message that consists of `/pboard all` or `/pboard own` means the app could not run the command (it cannot for a session's first message): ask the user to send it again.",
     "Work on a task assigned to you: keep it current; when finished, set it to review (the user sets done). Do not take over an item another session holds unless the user says so.",
     "Notes are ideas the user wrote down quickly. To ingest one, process it to the end: discuss it with the user as far as needed, create the tasks or epics it calls for with task_create, then set the note to processed with task_update, passing their keys in produced; or set it discarded once the user agrees nothing should come of it.",
     'A user message that starts with `/ptask KEY` (optionally `--take` and instructions) hands you that item: take it with task_update (assign "me", and for a task or epic status in_progress; takeover only with --take), read it with task_read, then run it (a task or epic: orient yourself, ask if anything is unclear, otherwise start) or ingest it (a note). The app usually does the taking and sends the ticket itself; it cannot for a session\'s first message.',
@@ -108,6 +108,11 @@ export default function contribute(server: PluginServerContext) {
   server.handle(unlinkProjectRpc, ({ paseoProjectId }) => store.unlinkProject(paseoProjectId));
   server.handle(archiveProjectRpc, ({ id }) => store.archiveProject(id, USER));
   server.handle(restoreProjectRpc, ({ id }) => store.restoreProject(id));
+  // `/pboard`: only the user sets or takes back a session's grant; agents have no tool for it.
+  server.handle(setGrantRpc, async ({ agentId, granted }) => {
+    await store.setGrant(agentId, granted);
+    return {};
+  });
   server.handle(taskHistoryRpc, async ({ id }) => ({ events: await store.history(id) }));
   server.handle(restoreTaskRpc, ({ id }) => store.restore(id, USER));
   server.handle(draftGetRpc, async ({ scope }) => ({ draft: await store.draft(scope) }));
@@ -246,16 +251,17 @@ export default function contribute(server: PluginServerContext) {
     await paseo.agents.ref(agent.id).respondToPermission({ requestId: request.id, response });
   });
 
-  // An archived session lets go of its tasks.
+  // An archived session lets go of its tasks. Its grant stays, for a session that continues it.
   const removeArchive = server.addHook("agent.archive.after", async ({ agent }) => {
     await store.release(agent.id).catch(report);
   });
 
-  // A session continuing another after a handoff takes over its tasks, archived or not yet.
+  // A session continuing another after a handoff takes over its tasks and its grant, archived or not yet.
   const removeCreate = server.addHook("agent.create.after", async ({ agent }) => {
-    const predecessor = agent.metadata[PREDECESSOR_KEY];
-    if (typeof predecessor !== "string") return;
+    const predecessor = predecessorOf(agent);
+    if (predecessor === null) return;
     await store.inherit(predecessor, { agentId: agent.id, title: agent.title }).catch(report);
+    await store.inheritGrant(predecessor, agent.id).catch(report);
   });
 
   return () => {
