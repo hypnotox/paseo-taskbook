@@ -6,7 +6,7 @@ import { taskTools } from "./server/agent-tools.js";
 import { ARCHIVE_CHECK_MS } from "./server/archive.js";
 import { Uploads } from "./server/attachments.js";
 import { attachmentReadApproval, ownToolApproval } from "./server/permissions.js";
-import { paseoProjects, sessionProject } from "./server/projects.js";
+import { holderPlace, paseoProjects, sessionProject } from "./server/projects.js";
 import { ArchivedItemError, ArchivedProjectError, HeldError, message, TaskStore, UnknownKeyError } from "./server/store.js";
 import { attachSearchRpc, searchAttachments } from "./shared/attach.js";
 import {
@@ -18,9 +18,11 @@ import {
   uploadChunkRpc,
   uploadFinishRpc,
 } from "./shared/attachments.js";
-import { OWN_ONLY, type Project, type ProjectResolution, type SessionAccess } from "./shared/projects.js";
+import { OWN_ONLY, type Project, type ProjectResolution, type SessionAccess, type TaskProjectId } from "./shared/projects.js";
 import { DEFAULT_SETTINGS, taskbookSettings } from "./shared/settings.js";
 import {
+  type AccessByKey,
+  type AccessRequest,
   archivedTasksRpc,
   archiveProjectRpc,
   archiveTaskRpc,
@@ -35,12 +37,13 @@ import {
   getTaskRpc,
   linkProjectRpc,
   paseoProjectsRpc,
+  projectOfKey,
   relatedTasksRpc,
   renameProjectRpc,
   resolveTaskRpc,
   restoreProjectRpc,
   restoreTaskRpc,
-  setGrantRpc,
+  setAccessRpc,
   setProjectKeyRpc,
   taskHistoryRpc,
   USER,
@@ -89,6 +92,25 @@ function reachOf(access: SessionAccess, projects: readonly Project[]): string {
   return `The user has added ${keys.join(", ")} to this session with /pboard, so the task_* tools work in this session's project and in ${keys.length === 1 ? "that one" : "those"}`;
 }
 
+/** The access `/pboard` asks for, with keys resolved through current and former keys in any case; the first unknown key instead. */
+function requestedAccess(request: AccessRequest, projects: readonly Project[]): SessionAccess | { unknown: string } {
+  if (request === "all") return { all: true };
+  if (request === "own") return OWN_ONLY;
+  const added: TaskProjectId[] = [];
+  for (const key of request.keys) {
+    const project = projectOfKey(projects, key.toUpperCase());
+    if (!project) return { unknown: key };
+    if (!added.includes(project.id)) added.push(project.id);
+  }
+  return { all: false, added };
+}
+
+/** An access by the current keys of its added projects, as `/pboard`'s answer names it. */
+function accessByKey(access: SessionAccess, projects: readonly Project[]): AccessByKey {
+  if (access.all) return { all: true };
+  return { all: false, added: access.added.flatMap((id) => projects.find((project) => project.id === id)?.key ?? []) };
+}
+
 export default function contribute(server: PluginServerContext) {
   const store = new TaskStore(FILES, report);
   store.start();
@@ -119,9 +141,23 @@ export default function contribute(server: PluginServerContext) {
   server.handle(archiveProjectRpc, ({ id }) => store.archiveProject(id, USER));
   server.handle(restoreProjectRpc, ({ id }) => store.restoreProject(id));
   // `/pboard`: only the user sets a session's access; agents have no tool for it.
-  server.handle(setGrantRpc, async ({ agentId, granted }) => {
-    await store.setAccess(agentId, granted ? { all: true } : OWN_ONLY);
-    return {};
+  server.handle(setAccessRpc, async ({ agentId, access: request }, { paseo }) => {
+    const projects = await store.projects();
+    const wanted = requestedAccess(request, projects);
+    if ("unknown" in wanted) return { ok: false as const, message: `No project has the key "${wanted.unknown}".` };
+    // Paseo is asked before the write, and only for a session that holds items: one holding none releases nothing.
+    const places = (await store.holders()).includes(agentId) ? new Map([[agentId, await holderPlace(paseo, agentId)]]) : new Map();
+    try {
+      const released = await store.setAccess(agentId, wanted, { places, actor: USER });
+      return { ok: true as const, access: accessByKey(wanted, projects), released: released.map((task) => task.key) };
+    } catch (err) {
+      if (!(err instanceof ArchivedProjectError)) throw err;
+      const { name, key } = err.project;
+      return {
+        ok: false as const,
+        message: `The project ${name} (${key}) is archived; restore it in the task board's Projects view to add it.`,
+      };
+    }
   });
   server.handle(taskHistoryRpc, async ({ id }) => ({ events: await store.history(id) }));
   // Archive and Restore are the user's alone: agents have no tool for either.
@@ -190,9 +226,16 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(thumbnailRpc, async ({ attachmentId }) => ({ url: await store.thumbnail(attachmentId) }));
   server.handle(readAttachmentRpc, ({ attachmentId, offset }) => store.imageChunk(attachmentId, offset));
-  server.handle(claimTaskRpc, async ({ ref, assignee, takeover }) => {
+  server.handle(claimTaskRpc, async ({ ref, assignee, takeover }, { paseo }) => {
+    // Where the session is tells whether the item is outside its access. A failed Paseo call does
+    // not stop /ptask: the claim then adds the item's project unless the access has it.
+    const place = await holderPlace(paseo, assignee.agentId).catch((err: unknown) => {
+      report(err);
+      return null;
+    });
     try {
-      return { ok: true as const, task: await store.claim(ref, assignee, takeover, USER) };
+      const { task, added } = await store.claim(ref, assignee, takeover, USER, place);
+      return { ok: true as const, task, added: added && { name: added.name, key: added.key } };
     } catch (err) {
       if (err instanceof UnknownKeyError) return { ok: false as const, reason: "unknown" as const, message: err.message };
       if (err instanceof HeldError) {

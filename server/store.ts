@@ -13,6 +13,7 @@ import {
   type PaseoProject,
   type PaseoProjectId,
   type Project,
+  type ProjectResolution,
   paseoProjectIdSchema,
   projectOfPaseo,
   type SessionAccess,
@@ -158,6 +159,12 @@ export interface Release {
   actor: Actor;
   /** Work out what the change would release and write nothing: the preview its confirmation shows. */
   dryRun?: boolean;
+}
+
+/** `/ptask`'s claim: the item as claimed, and the project the claim added to the session's access, if any. */
+export interface Claimed {
+  task: Task;
+  added: Project | null;
 }
 
 /** A change's result, and the items it released for lost access as they were held, holder included. */
@@ -568,18 +575,24 @@ export class TaskStore {
 
   /**
    * `/ptask`: assigns the item named by `ref` and sets a task or epic in progress, in one write; a
-   * note keeps its status. Throws `ArchivedItemError` for an archived item, which no session can take.
+   * note keeps its status. When the assignee's access does not cover the item's project, the same
+   * write adds the project to it, so the session holds only items within its access. `place` is
+   * where the session is, resolved through Paseo before the call, which gives its own project; when
+   * it is not known (null, or `gone`), the project is added unless the access has it, which only
+   * keeps an own project after a relink. Throws `ArchivedItemError` for an archived item, which no
+   * session can take, and adds nothing for a refused claim.
    */
-  async claim(ref: string, assignee: Assignee, takeover: boolean, actor: Actor): Promise<Task> {
+  async claim(ref: string, assignee: Assignee, takeover: boolean, actor: Actor, place: HolderPlace | null): Promise<Claimed> {
     return this.transaction((db) => {
       const state = readState(db);
       const before = resolveKey(state.tasks, state.projects, ref);
       if (!before) throw new UnknownKeyError(ref);
       writable(state, before, ref.trim());
       if (!takeover && before.assignee && before.assignee.agentId !== assignee.agentId) throw new HeldError(before);
+      const added = widenTo(db, state, assignee.agentId, projectById(state.projects, before.projectId), place);
       const status = before.kind === "note" ? before.status : "in_progress";
       commit(db, before, { ...before, assignee, releasedFrom: null, status }, { type: "claimed", actor, at: now() });
-      return taskById(db, before.id);
+      return { task: taskById(db, before.id), added };
     });
   }
 
@@ -1381,6 +1394,17 @@ function writeAccess(db: DatabaseSync, agentId: string, access: SessionAccess): 
     JSON.stringify(added),
   );
   addProjects(db, agentId, added);
+}
+
+/**
+ * Adds `project` to the session's access when the access does not cover it with the session where
+ * `place` says (see `TaskStore.claim`); returns the project when it was added, else null.
+ */
+function widenTo(db: DatabaseSync, state: State, agentId: string, project: Project, place: HolderPlace | null): Project | null {
+  const own: ProjectResolution = place?.kind === "folder" ? projectOfPaseo(state.projects, place.paseoProjectId) : { kind: "none" };
+  if (accessCovers(readAccess(db, agentId).access, own, project)) return null;
+  addProjects(db, agentId, [project.id]);
+  return project;
 }
 
 /** Adds projects to a session's access; those it has stay as they are. */

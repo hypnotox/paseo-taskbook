@@ -129,7 +129,7 @@ describe("an archived item", () => {
       ["epic", () => store.update(item.id, { parentId: epic.id }, agent("a1"))],
       ["assign", () => store.assign(item.id, session("a2"), true, USER)],
       ["unassign", () => store.assign(item.id, null, false, agent("a1"))],
-      ["/ptask", () => store.claim(item.key, session("a2"), true, USER)],
+      ["/ptask", () => store.claim(item.key, session("a2"), true, USER, null)],
       ["attach", () => store.attachFile(item.id, file, "more.png", USER)],
       ["detach", () => store.detach(item.id, attachmentId, USER)],
       ["delete by an agent", () => store.delete(item.id, agent("a1"))],
@@ -152,7 +152,7 @@ describe("an archived item", () => {
       expect([what, refusal instanceof ArchivedItemError]).toEqual([what, true]);
     }
     await expect(store.update(byHand.id, { title: "renamed" }, USER)).rejects.toThrow(READ_ONLY("T-1"));
-    await expect(store.claim("T-2", session("a2"), true, USER)).rejects.toThrow(READ_ONLY("T-2"));
+    await expect(store.claim("T-2", session("a2"), true, USER, null)).rejects.toThrow(READ_ONLY("T-2"));
     // A note's links are the note's own: an archived note takes none, while an archived item can still be linked to.
     await store.archiveItem(note.id, USER);
     await expect(store.update(note.id, { produced: [byHand.id], status: "processed" }, USER)).rejects.toThrow(READ_ONLY("T-n1"));

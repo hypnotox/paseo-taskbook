@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { TaskStore } from "../server/store.ts";
 import { attachSearchRpc } from "../shared/attach.ts";
 import { removeAttachmentRpc, uploadBeginRpc, uploadChunkRpc, uploadFinishRpc } from "../shared/attachments.ts";
 import type { PaseoProject, Project } from "../shared/projects.ts";
@@ -28,7 +27,7 @@ import {
   resolveTaskRpc,
   restoreProjectRpc,
   restoreTaskRpc,
-  setGrantRpc,
+  setAccessRpc,
   setProjectKeyRpc,
   type Task,
   type TaskEvent,
@@ -75,8 +74,8 @@ type Contract = { name: string; input: { parse(input: unknown): unknown } };
 type Pushed = { projects: Project[]; tasks: Task[]; archivedProjects: ArchivedProjectCounts[]; sessionAccess: Record<string, unknown> };
 type Handler = (input: unknown, context: unknown) => unknown;
 
-/** Starts the plugin with these settings; returns its handlers and hooks and the settings it registered. */
-function start(settings: Settings) {
+/** Starts the plugin with these settings and stand-in for Paseo; returns its handlers and hooks and the settings it registered. */
+function start(settings: Settings, paseo = fakePaseo()) {
   const handlers = new Map<string, Handler>();
   const hooks = new Map<string, Handler>();
   const registered: { definition: unknown; listener: (() => unknown) | null; unsubscribed: boolean } = {
@@ -106,7 +105,6 @@ function start(settings: Settings) {
   };
   const stop = contribute(server as unknown as PluginServerContext);
   stops.push(stop);
-  const paseo = fakePaseo();
   const call = async <T = unknown>(contract: Contract, input: unknown): Promise<T> => {
     const handler = handlers.get(contract.name);
     if (!handler) throw new Error(`no handler for ${contract.name}`);
@@ -496,45 +494,192 @@ describe("projects, managed from the apps", () => {
   });
 });
 
-describe("the grant from /pboard", () => {
-  it("is set and taken back by the app's request, pushed to the apps, and kept over a restart of the plugin", async () => {
-    const first = start(ready(0));
-    const pushed = first.watch();
-    await first.call(setGrantRpc, { agentId: "a1", granted: true });
-    await first.call(setGrantRpc, { agentId: "a2", granted: true });
-    expect(pushed.at(-1)?.sessionAccess).toEqual({ a1: { all: true }, a2: { all: true } });
-    await first.call(setGrantRpc, { agentId: "a2", granted: false });
-    expect(pushed.at(-1)?.sessionAccess).toEqual({ a1: { all: true } });
-    first.stop();
+describe("/pboard's access", () => {
+  type AccessAnswer = { ok: true; access: unknown; released: string[] } | { ok: false; message: string };
+  type Tool = {
+    name: string;
+    input: { parse(input: unknown): unknown };
+    execute(input: unknown, context: unknown): Promise<{ isError?: boolean; text?: string }>;
+  };
 
-    const second = start(ready(0));
-    const again = second.watch();
-    await settle();
-    expect(again.at(-1)?.sessionAccess).toEqual({ a1: { all: true } });
-  });
-
-  it("widens a running session's tools at once, and narrows them at once", async () => {
-    const { call, hooks, paseo } = start(ready(0));
-    await call(createProjectRpc, { name: "alpha", paseoProjectId: "prj_a" });
-    const beta = await call<Project>(createProjectRpc, { name: "beta" });
-    await call(createTaskRpc, { title: "elsewhere", projectId: beta.id });
-    type Tool = {
-      name: string;
-      input: { parse(input: unknown): unknown };
-      execute(input: unknown, context: unknown): Promise<{ isError?: boolean }>;
+  /**
+   * The plugin with alpha (`ALP`, linked to the folder `/work/alpha`, where the session `a1` works),
+   * beta (`BET`) and gamma (`GAM`), each with a task, and the session's tools as it opens.
+   */
+  async function board(paseo = fakePaseo({ a1: "session a1" })) {
+    const started = start(ready(0), paseo);
+    const { call, hooks } = started;
+    const alpha = await call<Project>(createProjectRpc, { name: "alpha", key: "ALP", paseoProjectId: "prj_a" });
+    const beta = await call<Project>(createProjectRpc, { name: "beta", key: "BET" });
+    const gamma = await call<Project>(createProjectRpc, { name: "gamma", key: "GAM" });
+    for (const project of [alpha, beta, gamma]) await call(createTaskRpc, { title: "task", projectId: project.id });
+    const pushed = started.watch();
+    const set = (access: unknown, agentId = "a1") => call<AccessAnswer>(setAccessRpc, { agentId, access });
+    const accessOf = async (agentId = "a1") => {
+      await settle();
+      return pushed.at(-1)?.sessionAccess[agentId];
     };
     // As Paseo sends it: the open request names its session and carries the session's metadata.
     const request = { purpose: "interactive", tools: [], cwd: "/work/alpha", workspaceId: null, agentId: "a1", metadata: {} };
     const opened = (await hooks.get("agent.open.before")?.({ request }, { paseo })) as { tools: Tool[] };
-    const tool = opened.tools.find((candidate) => candidate.name === "task_read");
-    const read = async () =>
-      (await tool?.execute(tool.input.parse({ key: "BET-1" }), toolContext("a1", "/work/alpha", paseo)))?.isError === true;
+    const tool = async (name: string, input: unknown) => {
+      const found = opened.tools.find((candidate) => candidate.name === name);
+      if (!found) throw new Error(`no tool ${name}`);
+      return found.execute(found.input.parse(input), toolContext("a1", "/work/alpha", paseo));
+    };
+    const item = async (ref: string) => (await call<{ task: Task }>(resolveTaskRpc, { ref })).task;
+    return { ...started, alpha, beta, gamma, pushed, set, accessOf, tool, item };
+  }
 
-    expect(await read()).toBe(true);
-    await call(setGrantRpc, { agentId: "a1", granted: true });
-    expect(await read()).toBe(false);
-    await call(setGrantRpc, { agentId: "a1", granted: false });
-    expect(await read()).toBe(true);
+  it("sets exactly the access typed: own, all, or the own project plus the keys in any case, former keys and duplicates once", async () => {
+    const { call, alpha, beta, gamma, set, accessOf } = await board();
+    expect(await set({ keys: ["bet", "GAM", "BET"] })).toEqual({ ok: true, access: { all: false, added: ["BET", "GAM"] }, released: [] });
+    expect(await accessOf()).toEqual({ all: false, added: [beta.id, gamma.id] });
+    // A command sets the whole access: what it does not name is dropped.
+    await call(setProjectKeyRpc, { id: beta.id, key: "BE" });
+    expect(await set({ keys: ["Bet"] })).toEqual({ ok: true, access: { all: false, added: ["BE"] }, released: [] });
+    expect(await accessOf()).toEqual({ all: false, added: [beta.id] });
+    // Naming the own project stores it as added.
+    expect(await set({ keys: ["alp"] })).toMatchObject({ ok: true, access: { all: false, added: ["ALP"] } });
+    expect(await accessOf()).toEqual({ all: false, added: [alpha.id] });
+    expect(await set("all")).toEqual({ ok: true, access: { all: true }, released: [] });
+    expect(await accessOf()).toEqual({ all: true });
+    expect(await set("own")).toEqual({ ok: true, access: { all: false, added: [] }, released: [] });
+    expect(await accessOf()).toBeUndefined();
+  });
+
+  it("refuses an unknown key, and an archived project the access does not have, changing nothing", async () => {
+    const { call, beta, gamma, set, accessOf } = await board();
+    await set({ keys: ["BET"] });
+    // ALL is a key in capitals, and no project has it yet.
+    expect(await set({ keys: ["ALL"] })).toEqual({ ok: false, message: 'No project has the key "ALL".' });
+    expect(await set({ keys: ["GAM", "xy"] })).toEqual({ ok: false, message: 'No project has the key "xy".' });
+    expect(await accessOf()).toEqual({ all: false, added: [beta.id] });
+    const all = await call<Project>(createProjectRpc, { name: "allsorts", key: "ALL" });
+    expect(await set({ keys: ["ALL"] })).toMatchObject({ ok: true, access: { all: false, added: ["ALL"] } });
+    expect(await accessOf()).toEqual({ all: false, added: [all.id] });
+
+    await set({ keys: ["BET"] });
+    await call(archiveProjectRpc, { id: gamma.id });
+    expect(await set({ keys: ["BET", "GAM"] })).toEqual({
+      ok: false,
+      message: "The project gamma (GAM) is archived; restore it in the task board's Projects view to add it.",
+    });
+    expect(await accessOf()).toEqual({ all: false, added: [beta.id] });
+    // An archived project the access has already stays when it is named again.
+    await call(restoreProjectRpc, { id: gamma.id });
+    await set({ keys: ["BET", "GAM"] });
+    await call(archiveProjectRpc, { id: gamma.id });
+    expect(await set({ keys: ["gam"] })).toMatchObject({ ok: true, access: { all: false, added: ["GAM"] } });
+    expect(await accessOf()).toEqual({ all: false, added: [gamma.id] });
+  });
+
+  it("releases the items the session holds outside the narrowed access, as the user's, and names them", async () => {
+    const { call, item, set } = await board();
+    await set("all");
+    for (const ref of ["ALP-1", "BET-1"]) {
+      const { id } = await item(ref);
+      await call(assignTaskRpc, { id, assignee: { agentId: "a1", title: "s" } });
+    }
+
+    expect(await set({ keys: ["GAM"] })).toEqual({ ok: true, access: { all: false, added: ["GAM"] }, released: ["BET-1"] });
+    const released = await item("BET-1");
+    expect(released.assignee).toBeNull();
+    const { events } = await call<{ events: TaskEvent[] }>(taskHistoryRpc, { id: released.id });
+    expect(events[0]).toMatchObject({ type: "revoked", actor: { kind: "user" } });
+    expect((await item("ALP-1")).assignee?.agentId).toBe("a1");
+  });
+
+  it("fails without changes, saying why, when Paseo cannot say where a session that holds items is", async () => {
+    const paseo = fakePaseo({ a1: { title: "session a1", cwd: "/work/alpha", workspaceId: "w1" }, a2: "session a2" }, {}, ["w1"]);
+    const { call, item, beta, set, accessOf } = await board(paseo);
+    await set({ keys: ["BET"] });
+    const { id } = await item("BET-1");
+    await call(assignTaskRpc, { id, assignee: { agentId: "a1", title: "s" } });
+    await expect(set("own")).rejects.toThrow("Could not find where the session a1 is: workspace w1 lookup failed");
+    expect(await accessOf()).toEqual({ all: false, added: [beta.id] });
+    expect((await item("BET-1")).assignee?.agentId).toBe("a1");
+    // A session that holds nothing needs no answer from Paseo.
+    expect(await set("all", "a2")).toMatchObject({ ok: true });
+  });
+
+  it("is kept over a restart of the plugin", async () => {
+    const { beta, set, stop } = await board();
+    await set({ keys: ["BET"] });
+    stop();
+    const again = start(ready(0)).watch();
+    await settle();
+    expect(again.at(-1)?.sessionAccess).toEqual({ a1: { all: false, added: [beta.id] } });
+  });
+
+  it("widens a running session's tools at once, and narrows them at once", async () => {
+    const { set, tool } = await board();
+    const refused = async () => (await tool("task_read", { key: "BET-1" })).isError === true;
+    expect(await refused()).toBe(true);
+    await set({ keys: ["BET"] });
+    expect(await refused()).toBe(false);
+    await set("own");
+    expect(await refused()).toBe(true);
+    await set("all");
+    expect(await refused()).toBe(false);
+  });
+
+  it("is widened by /ptask for an item outside it, in the same write as the claim, so the agent keeps the item", async () => {
+    const { call, item, beta, accessOf, tool, pushed } = await board();
+    const before = pushed.length;
+    expect(await call(claimTaskRpc, { ref: "BET-1", assignee: { agentId: "a1", title: "s" }, takeover: false })).toMatchObject({
+      ok: true,
+      task: { key: "BET-1", assignee: { agentId: "a1" }, status: "in_progress" },
+      added: { name: "beta", key: "BET" },
+    });
+    expect(await accessOf()).toEqual({ all: false, added: [beta.id] });
+    expect(pushed.length - before).toBe(1);
+    // Its next tool call reaches the item, and the backstop leaves it held.
+    expect((await tool("task_read", { key: "BET-1" })).isError).toBeFalsy();
+    expect((await item("BET-1")).assignee?.agentId).toBe("a1");
+    // Items the access covers add nothing: the own project's, and the added project's.
+    for (const ref of ["ALP-1", "BET-1"]) {
+      expect(await call(claimTaskRpc, { ref, assignee: { agentId: "a1", title: "s" }, takeover: false })).toMatchObject({
+        ok: true,
+        added: null,
+      });
+    }
+    expect(await accessOf()).toEqual({ all: false, added: [beta.id] });
+  });
+
+  it("is not widened by a refused /ptask, nor under all", async () => {
+    const { call, item, gamma, set, accessOf } = await board();
+    const claim = (ref: string, takeover = false) =>
+      call<{ ok: boolean; added?: unknown }>(claimTaskRpc, { ref, assignee: { agentId: "a1", title: "s" }, takeover });
+    const held = await item("GAM-1");
+    await call(assignTaskRpc, { id: held.id, assignee: { agentId: "a2", title: "other" } });
+    const archived = await call<Task>(createTaskRpc, { title: "shelved", projectId: gamma.id });
+    await call(archiveTaskRpc, { id: archived.id });
+    expect(await claim("GAM-1")).toMatchObject({ ok: false, reason: "held" });
+    expect(await claim(archived.key, true)).toMatchObject({ ok: false, reason: "archived" });
+    expect(await claim("GAM-9")).toMatchObject({ ok: false, reason: "unknown" });
+    const other = await call<Project>(createProjectRpc, { name: "other", key: "OTH" });
+    await call(createTaskRpc, { title: "t", projectId: other.id });
+    await call(archiveProjectRpc, { id: other.id });
+    expect(await claim("OTH-1", true)).toMatchObject({ ok: false, reason: "archived" });
+    expect(await accessOf()).toBeUndefined();
+    expect(await claim("GAM-1", true)).toMatchObject({ ok: true, added: { key: "GAM" } });
+    expect(await accessOf()).toEqual({ all: false, added: [gamma.id] });
+
+    await set("all");
+    expect(await claim("BET-1")).toMatchObject({ ok: true, added: null });
+    expect(await accessOf()).toEqual({ all: true });
+  });
+
+  it("is widened by /ptask when Paseo cannot say where the session is: the item's project is added unless the access has it", async () => {
+    const paseo = fakePaseo({ a1: { title: "session a1", cwd: "/work/alpha", workspaceId: "w1" } }, {}, ["w1"]);
+    const { call, alpha, accessOf } = await board(paseo);
+    // The own project is not known then, so even its item adds it, which only keeps it after a relink.
+    expect(await call(claimTaskRpc, { ref: "ALP-1", assignee: { agentId: "a1", title: "s" }, takeover: false })).toMatchObject({
+      ok: true,
+      added: { key: "ALP" },
+    });
+    expect(await accessOf()).toEqual({ all: false, added: [alpha.id] });
   });
 });
 
@@ -545,8 +690,8 @@ describe("session hooks", () => {
     const { call, hooks, watch } = start(ready(0));
     const pushed = watch();
     const created = hooks.get("agent.create.after");
-    await call(setGrantRpc, { agentId: "old1", granted: true });
-    await call(setGrantRpc, { agentId: "old2", granted: true });
+    await call(setAccessRpc, { agentId: "old1", access: "all" });
+    await call(setAccessRpc, { agentId: "old2", access: "all" });
     await created?.({ agent: hookAgent("new1", { "paseo-continuity.predecessor": "old1" }) }, {});
     await hooks.get("agent.archive.after")?.({ agent: hookAgent("old2"), archivedAt: "" }, {});
     await created?.({ agent: hookAgent("new2", { "paseo-continuity.predecessor": "old2" }) }, {});
@@ -597,29 +742,22 @@ describe("session hooks", () => {
     expect(await guidance()).toMatch(/consists of a `\/pboard` command.*ask the user to send it again/);
     expect(await guidance()).not.toContain("across projects");
     // A widened session is told so when it opens: the access outlives the notice that announced it.
-    await call(setGrantRpc, { agentId: "a1", granted: true });
+    await call(setAccessRpc, { agentId: "a1", access: "all" });
     expect(await guidance()).toContain("The user has widened this session with /pboard all, so the task_* tools work in every project:");
     expect(await guidance()).not.toContain(OWN_ONLY);
-    // The added projects by key, an archived one too, as `/pboard HL PE` leaves them; no RPC sets them yet.
+    // The added projects by key, an archived one too.
     const beta = await call<Project>(createProjectRpc, { name: "beta", key: "BET" });
     const gamma = await call<Project>(createProjectRpc, { name: "gamma", key: "GAM" });
-    const store = new TaskStore(
-      { database: join(dataDir, "taskbook.db"), backups: join(dataDir, "backups"), attachments: join(dataDir, "attachments") },
-      (err) => {
-        throw err;
-      },
-    );
-    stops.push(() => store.close());
-    await store.setAccess("a1", { all: false, added: [beta.id, gamma.id] });
+    await call(setAccessRpc, { agentId: "a1", access: { keys: ["BET", "GAM"] } });
     await call(archiveProjectRpc, { id: gamma.id });
     expect(await guidance()).toContain(
       "The user has added BET, GAM to this session with /pboard, so the task_* tools work in this session's project and in those:",
     );
-    await store.setAccess("a1", { all: false, added: [beta.id] });
+    await call(setAccessRpc, { agentId: "a1", access: { keys: ["BET"] } });
     expect(await guidance()).toContain(
       "The user has added BET to this session with /pboard, so the task_* tools work in this session's project and in that one:",
     );
-    await call(setGrantRpc, { agentId: "a1", granted: false });
+    await call(setAccessRpc, { agentId: "a1", access: "own" });
     expect(await guidance()).toContain(OWN_ONLY);
     for (const gone of ["Global items", "global", "prj_a", id, beta.id]) expect(await guidance()).not.toContain(gone);
   });

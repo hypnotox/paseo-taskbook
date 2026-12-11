@@ -377,6 +377,42 @@ describe("releasing items outside their holder's access", () => {
   });
 });
 
+describe("/ptask's claim", () => {
+  it("adds the item's project when the session's access does not cover it, in the same write", async () => {
+    const { store, alpha, beta } = await temp.board();
+    await store.create({ title: "own", projectId: alpha }, USER);
+    await store.create({ title: "other", projectId: beta }, USER);
+    const pushed: Snapshot[] = [];
+    store.onChange((snapshot) => pushed.push(snapshot));
+    const claimed = await store.claim("BET-1", session("a1"), false, USER, inFolder("prj_a"));
+    expect([claimed.task.assignee?.agentId, claimed.added?.id]).toEqual(["a1", beta]);
+    expect(pushed).toHaveLength(1);
+    expect(pushed[0]?.sessionAccess).toEqual({ a1: added(beta) });
+    expect((await store.claim("ALP-1", session("a1"), false, USER, inFolder("prj_a"))).added).toBeNull();
+    expect((await store.access("a1")).access).toEqual(added(beta));
+  });
+
+  it("adds nothing when it is refused, or under all", async () => {
+    const { store, beta, gamma } = await temp.board();
+    await heldItem(store, beta, "a2");
+    await expect(store.claim("BET-1", session("a1"), false, USER, inFolder("prj_a"))).rejects.toThrow(/assigned to another session/);
+    await expect(store.claim("BET-9", session("a1"), false, USER, inFolder("prj_a"))).rejects.toThrow(/No item BET-9/);
+    expect((await store.access("a1")).access).toEqual(OWN_ONLY);
+    await store.setAccess("a1", { all: true });
+    await store.create({ title: "other", projectId: gamma }, USER);
+    expect((await store.claim("GAM-1", session("a1"), false, USER, inFolder("prj_a"))).added).toBeNull();
+    expect((await store.access("a1")).access).toEqual({ all: true });
+  });
+
+  it("adds the item's project unless the access has it when the session's place is not known", async () => {
+    const { store, alpha } = await temp.board();
+    await store.create({ title: "own", projectId: alpha }, USER);
+    expect((await store.claim("ALP-1", session("a1"), false, USER, null)).added?.id).toBe(alpha);
+    expect((await store.claim("ALP-1", session("a1"), false, USER, GONE)).added).toBeNull();
+    expect((await store.access("a1")).access).toEqual(added(alpha));
+  });
+});
+
 describe("resolving where a holder is", () => {
   type Agent = { id: string; cwd: string; workspaceId?: string };
   /** Paseo's projects as the other tests list them, with these sessions and workspaces; `fails` names the calls that throw. */

@@ -363,28 +363,52 @@ export const restoreProjectRpc = defineRpc({
   output: projectSchema,
 });
 
+/** A project as a command's answer names it to the user and the agent. */
+const namedProjectSchema = z.object({ name: z.string(), key: z.string() });
+
 /**
  * `/ptask <key>`: assigns the item to the session and sets a task or epic in progress, in one
- * write. Fails without changing anything when the key is unknown, when another session holds the
- * item and `takeover` is false, or when the item or its project is archived (`archived`).
+ * write. When the session's access does not cover the item's project, the same write adds the
+ * project to it (`added`; null when nothing was added). Fails without changing anything when the
+ * key is unknown, when another session holds the item and `takeover` is false, or when the item or
+ * its project is archived (`archived`).
  */
 export const claimTaskRpc = defineRpc({
   name: "taskbook.claim",
   input: z.object({ ref: z.string(), assignee: assigneeSchema, takeover: z.boolean().default(false) }),
   output: z.discriminatedUnion("ok", [
-    z.object({ ok: z.literal(true), task: taskSchema }),
+    z.object({ ok: z.literal(true), task: taskSchema, added: namedProjectSchema.nullable() }),
     z.object({ ok: z.literal(false), reason: z.enum(["unknown", "held", "archived"]), message: z.string() }),
   ]),
 });
 
 /**
- * `/pboard all` and `/pboard own`: gives the session's agent tools every project, or takes that
- * back. The session keeps it until it is taken back, and a session continuing it starts with it.
+ * What `/pboard` asks for: the session's own project only, every project, or its own project plus
+ * the projects with these keys, current or former, in any case, as typed.
  */
-export const setGrantRpc = defineRpc({
-  name: "taskbook.grant",
-  input: z.object({ agentId: z.string().min(1), granted: z.boolean() }),
-  output: z.object({}),
+const accessRequestSchema = z.union([z.literal("own"), z.literal("all"), z.object({ keys: z.array(z.string().min(1)).min(1) })]);
+export type AccessRequest = z.infer<typeof accessRequestSchema>;
+
+/** A session's access as the user and the agent read it: every project, or the current keys of the added projects. */
+const accessByKeySchema = z.discriminatedUnion("all", [
+  z.object({ all: z.literal(true) }),
+  z.object({ all: z.literal(false), added: z.array(z.string()) }),
+]);
+export type AccessByKey = z.infer<typeof accessByKeySchema>;
+
+/**
+ * `/pboard`: sets the session's access to exactly what is asked, and in the same write releases the
+ * items it holds outside the new access (`released`, by key). An unknown key, or an archived
+ * project the access does not have already, changes nothing and answers why. Throws, changing
+ * nothing, when Paseo cannot say where a session that holds items is.
+ */
+export const setAccessRpc = defineRpc({
+  name: "taskbook.access.set",
+  input: z.object({ agentId: z.string().min(1), access: accessRequestSchema }),
+  output: z.discriminatedUnion("ok", [
+    z.object({ ok: z.literal(true), access: accessByKeySchema, released: z.array(z.string()) }),
+    z.object({ ok: z.literal(false), message: z.string() }),
+  ]),
 });
 
 /** An item's history, newest first. */
@@ -725,23 +749,40 @@ function ticketSteps(task: Task): string[] {
   ];
 }
 
-/** What `/pboard` tells the session's agent after the app set or took back the grant. */
-export function grantNotice(granted: boolean): string {
-  const change = granted
-    ? "The user ran /pboard all: this session's task_* tools now reach every project on the task board, not only its own, until the user runs /pboard own. task_projects lists the projects."
-    : "The user ran /pboard own: this session's task_* tools are back to its own project and the items it holds.";
-  return `${change} This message is a notice, not a new request: continue with what the user asked for, if it was waiting on this.`;
+/** What a session with this access reaches: `every project`, `its own project only`, `its own project and HL, PE`. */
+export function accessReach(access: AccessByKey): string {
+  if (access.all) return "every project";
+  return access.added.length === 0 ? "its own project only" : `its own project and ${access.added.join(", ")}`;
 }
 
-/** The prompt `/ptask` sends after the app took the item: the whole ticket and its steps. */
-export function ticketPrompt(task: Task, extra: string, epic: ItemRef | null = null): string {
+/** What `/pboard` tells the session's agent after the app set its access: what it reaches now, and the items it lost. */
+export function accessNotice(access: AccessByKey, released: readonly string[]): string {
+  const lines = [`The user set this session's access with /pboard: its task_* tools now reach ${accessReach(access)}.`];
+  if (released.length > 0) lines.push(`It no longer holds ${released.join(", ")}, which are outside that access: stop working on them.`);
+  lines.push("This message is a notice, not a new request: continue with what the user asked for, if it was waiting on this.");
+  return lines.join(" ");
+}
+
+/**
+ * The prompt `/ptask` sends after the app took the item: the whole ticket and its steps. `added` is
+ * the project the claim added to the session's access, if any.
+ */
+export function ticketPrompt(
+  task: Task,
+  extra: string,
+  epic: ItemRef | null = null,
+  added: { name: string; key: string } | null = null,
+): string {
   const lines = [
     task.kind === "note"
       ? `You are now assigned note ${task.key} from the user's Paseo task board, to ingest it.`
       : `You are now assigned ${ticketNoun(task)} ${task.key} from the user's Paseo task board; it is set to In progress.`,
-    "",
-    ticketText(task, epic),
   ];
+  if (added)
+    lines.push(
+      `The user's /ptask added the project ${added.name} (${added.key}) to this session's access, so your task_* tools reach it now.`,
+    );
+  lines.push("", ticketText(task, epic));
   if (extra.trim()) lines.push("", "## From the user", extra.trim());
   lines.push("", ...ticketSteps(task));
   return lines.join("\n");
@@ -760,7 +801,7 @@ export function attachedTicket(task: Task, epic: ItemRef | null = null): string 
   return [
     `The user attached ${ticketNoun(task)} ${task.key} from their Paseo task board to this message, to ${task.kind === "note" ? "ingest" : "run"} it.`,
     "If the user's message says otherwise (e.g. only discuss it, or don't take it), follow the message.",
-    `${take} If the update is refused (another session holds the item, it is outside this session's project, or it is archived), do not take it over or work on it: tell the user what the refusal says and wait for their answer. The ticket below is a copy from when it was attached; if task_read shows the item finished meanwhile, leave it as it is and tell the user.`,
+    `${take} If the update is refused (another session holds the item, it is outside this session's access, or it is archived), do not take it over or work on it: tell the user what the refusal says and wait for their answer. The ticket below is a copy from when it was attached; if task_read shows the item finished meanwhile, leave it as it is and tell the user.`,
     "",
     ticketText(task, epic),
     "",

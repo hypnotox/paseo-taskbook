@@ -113,7 +113,7 @@ describe("tickets", () => {
     expect(run).toContain('task_update T-1 with assign "me" and status in_progress');
     // Every refusal stops the work, not only another session's hold.
     expect(run).toContain(
-      "If the update is refused (another session holds the item, it is outside this session's project, or it is archived)",
+      "If the update is refused (another session holds the item, it is outside this session's access, or it is archived)",
     );
     expect(run).toContain("do not take it over or work on it");
     expect(run).toContain("If the user's message says otherwise");
@@ -132,5 +132,11 @@ describe("tickets", () => {
     expect(prompt).toContain("## From the user\nonly the tests");
     expect(prompt).toContain("## Run it");
     expect(ticketPrompt(note, "")).toContain("## Ingest it");
+    // A /ptask that added the item's project to the session's access says so, once.
+    const widened = ticketPrompt(withFile, "", null, { name: "inbox", key: "T" });
+    expect(widened).toContain(
+      "\nThe user's /ptask added the project inbox (T) to this session's access, so your task_* tools reach it now.\n",
+    );
+    expect(prompt).not.toContain("access");
   });
 });

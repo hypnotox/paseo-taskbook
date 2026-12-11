@@ -331,29 +331,29 @@ describe("claiming", () => {
   it("is idempotent for the holder and refused for another session unless taken over", async () => {
     const { store, inbox } = await temp.board();
     const task = await store.create({ title: "work", projectId: inbox }, USER);
-    const claimed = await store.claim("T-1", session("a1"), false, agent("a1"));
+    const { task: claimed } = await store.claim("T-1", session("a1"), false, agent("a1"), null);
     expect(claimed.status).toBe("in_progress");
     expect(claimed.assignee).toEqual(session("a1"));
     const events = (await store.history(task.id)).length;
 
-    await store.claim("T-1", session("a1"), false, agent("a1"));
+    await store.claim("T-1", session("a1"), false, agent("a1"), null);
     expect(await store.history(task.id)).toHaveLength(events);
 
-    await expect(store.claim("T-1", session("a2"), false, agent("a2"))).rejects.toBeInstanceOf(HeldError);
+    await expect(store.claim("T-1", session("a2"), false, agent("a2"), null)).rejects.toBeInstanceOf(HeldError);
     await expect(store.assign(task.id, session("a2"), false, agent("a2"))).rejects.toBeInstanceOf(HeldError);
-    expect((await store.claim("T-1", session("a2"), true, agent("a2"))).assignee?.agentId).toBe("a2");
+    expect((await store.claim("T-1", session("a2"), true, agent("a2"), null)).task.assignee?.agentId).toBe("a2");
   });
 
   it("keeps a note's status", async () => {
     const { store, inbox } = await temp.board();
     await store.create({ title: "idea", kind: "note", projectId: inbox }, USER);
-    expect((await store.claim("T-n1", session("a1"), false, agent("a1"))).status).toBe("open");
+    expect((await store.claim("T-n1", session("a1"), false, agent("a1"), null)).task.status).toBe("open");
   });
 
   it("refuses unknown and malformed keys", async () => {
     const { store } = await temp.board();
-    await expect(store.claim("T-9", session("a1"), false, agent("a1"))).rejects.toBeInstanceOf(UnknownKeyError);
-    await expect(store.claim("t-9", session("a1"), false, agent("a1"))).rejects.toThrow(/is not a key/);
+    await expect(store.claim("T-9", session("a1"), false, agent("a1"), null)).rejects.toBeInstanceOf(UnknownKeyError);
+    await expect(store.claim("t-9", session("a1"), false, agent("a1"), null)).rejects.toThrow(/is not a key/);
   });
 
   it("lets exactly one of two simultaneous claims through, across connections", async () => {
@@ -361,8 +361,8 @@ describe("claiming", () => {
     await first.create({ title: "contested", projectId: inbox }, USER);
     const second = temp.open();
     const results = await Promise.allSettled([
-      first.claim("T-1", session("a1"), false, agent("a1")),
-      second.claim("T-1", session("a2"), false, agent("a2")),
+      first.claim("T-1", session("a1"), false, agent("a1"), null),
+      second.claim("T-1", session("a2"), false, agent("a2"), null),
     ]);
     expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
     const [refused] = results.filter((result) => result.status === "rejected");

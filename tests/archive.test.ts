@@ -106,7 +106,7 @@ describe("leaving the archive", () => {
     const note = await store.create({ title: "note", kind: "note", status: "processed", projectId: inbox }, USER);
     await store.archive(after(Date.now(), 15), 14);
     for (const item of [task, note]) {
-      await expect(store.claim(item.key, session("a1"), false, USER)).rejects.toBeInstanceOf(ArchivedItemError);
+      await expect(store.claim(item.key, session("a1"), false, USER, null)).rejects.toBeInstanceOf(ArchivedItemError);
       const stored = await store.get(item.id);
       expect([stored?.status, stored?.assignee, stored?.archivedAt !== null]).toEqual([item.status, null, true]);
     }
