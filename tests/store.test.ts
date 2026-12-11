@@ -398,12 +398,12 @@ describe("sessions ending and continuing", () => {
     await store.assign(late.id, session("old2"), false, USER);
     await store.assign(other.id, session("x"), false, USER);
 
-    expect(await store.inherit("old1", session("new1"))).toBe(1);
+    expect(await store.inherit("old1", session("new1"), null)).toBe(1);
     await store.release("old1");
     expect((await store.get(early.id))?.assignee?.agentId).toBe("new1");
 
     await store.release("old2");
-    expect(await store.inherit("old2", session("new2"))).toBe(1);
+    expect(await store.inherit("old2", session("new2"), null)).toBe(1);
     expect((await store.get(late.id))?.assignee?.agentId).toBe("new2");
     expect((await store.get(late.id))?.releasedFrom).toBeNull();
     expect((await store.get(other.id))?.assignee?.agentId).toBe("x");

@@ -2,7 +2,7 @@ import type { PluginAgentCommandContext } from "@getpaseo/plugin/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseBoardCommand, runBoardCommand } from "../client/board-command.ts";
 import { onNotice } from "../client/notices.ts";
-import { type AccessByKey, accessNotice, setAccessRpc } from "../shared/tasks.ts";
+import { accessNotice, releaseNotice, setAccessRpc } from "../shared/tasks.ts";
 
 describe("/pboard's arguments", () => {
   it("are own or all alone, in lower case, with space around", () => {
@@ -31,10 +31,10 @@ describe("/pboard", () => {
     for (const stop of stops.splice(0)) stop();
   });
 
-  const OWN: AccessByKey = { all: false, added: [] };
+  const OWN = "this session's project alpha (ALP) only";
 
   /** A stand-in for what Paseo passes a slash command of the session `a1`, recording what the command does with it. */
-  function command(args: string, answer: unknown = { ok: true, access: OWN, released: [] }, failing: { send?: Error; rpc?: Error } = {}) {
+  function command(args: string, answer: unknown = { ok: true, reach: OWN, released: [] }, failing: { send?: Error; rpc?: Error } = {}) {
     const done = { requests: [] as unknown[], sent: [] as unknown[], putBack: [] as string[], notices: [] as [string, string][] };
     stops.push(onNotice((agentId, text) => done.notices.push([agentId, text])));
     const context = {
@@ -61,21 +61,21 @@ describe("/pboard", () => {
   }
 
   it("asks the daemon for the access as typed and tells the agent what it got, behind a running turn", async () => {
-    const access: AccessByKey = { all: false, added: ["HL", "PE"] };
-    const { done, context } = command(" hl PE ", { ok: true, access, released: ["BET-2"] });
+    const reach = "this session's project alpha (ALP) and the projects its access adds, hl (HL) and pe (PE)";
+    const { done, context } = command(" hl PE ", { ok: true, reach, released: ["BET-2"] });
     await runBoardCommand(context);
     expect(done.requests).toEqual([[setAccessRpc.name, { agentId: "a1", access: { keys: ["hl", "PE"] } }]]);
-    expect(done.sent).toEqual([["a1", accessNotice(access, ["BET-2"]), { activeTurnBehavior: "queue" }]]);
+    expect(done.sent).toEqual([["a1", accessNotice(reach, ["BET-2"]), { activeTurnBehavior: "queue" }]]);
     expect([done.putBack, done.notices]).toEqual([[], []]);
   });
 
   it("sends own and all as words", async () => {
     for (const word of ["own", "all"] as const) {
-      const access: AccessByKey = word === "all" ? { all: true } : OWN;
-      const { done, context } = command(word, { ok: true, access, released: [] });
+      const reach = word === "all" ? "every project" : OWN;
+      const { done, context } = command(word, { ok: true, reach, released: [] });
       await runBoardCommand(context);
       expect(done.requests).toEqual([[setAccessRpc.name, { agentId: "a1", access: word }]]);
-      expect(done.sent).toEqual([["a1", accessNotice(access, []), { activeTurnBehavior: "queue" }]]);
+      expect(done.sent).toEqual([["a1", accessNotice(reach, []), { activeTurnBehavior: "queue" }]]);
     }
   });
 
@@ -104,7 +104,7 @@ describe("/pboard", () => {
     expect(refused.done.notices).toEqual([["a1", "Could not find where the session a1 is: offline"]]);
     expect(refused.done.putBack).toEqual(["a1: /pboard all"]);
 
-    const untold = command("all", { ok: true, access: { all: true }, released: [] }, { send: new Error("offline") });
+    const untold = command("all", { ok: true, reach: "every project", released: [] }, { send: new Error("offline") });
     await runBoardCommand(untold.context);
     expect(untold.done.requests).toHaveLength(1);
     expect(untold.done.notices).toEqual([
@@ -112,12 +112,12 @@ describe("/pboard", () => {
     ]);
     expect(untold.done.putBack).toEqual(["a1: /pboard all"]);
 
-    const released = command("own", { ok: true, access: OWN, released: ["BET-2", "GAM-1"] }, { send: new Error("offline") });
+    const released = command("own", { ok: true, reach: OWN, released: ["BET-2", "GAM-1"] }, { send: new Error("offline") });
     await runBoardCommand(released.context);
     expect(released.done.notices).toEqual([
       [
         "a1",
-        "This session's agent now reaches its own project only and no longer holds BET-2, GAM-1, but telling it failed (offline). Run the command again.",
+        "This session's agent now reaches this session's project alpha (ALP) only; it no longer holds BET-2, GAM-1, but telling it failed (offline). Run the command again.",
       ],
     ]);
   });
@@ -126,21 +126,33 @@ describe("/pboard", () => {
 describe("what /pboard tells the agent", () => {
   const ASIDE = /This message is a notice, not a new request: continue with what the user asked for, if it was waiting on this\.$/;
 
-  it("names the access it has now", () => {
-    expect(accessNotice({ all: true }, [])).toMatch(
-      /^The user set this session's access with \/pboard: its task_\* tools now reach every project\. /,
-    );
-    expect(accessNotice({ all: false, added: [] }, [])).toMatch(/now reach its own project only\. /);
-    expect(accessNotice({ all: false, added: ["HL", "PE"] }, [])).toMatch(/now reach its own project and HL, PE\. /);
-    for (const notice of [accessNotice({ all: true }, []), accessNotice({ all: false, added: ["HL"] }, [])]) {
+  it("names the access it has now, which the user set", () => {
+    expect(accessNotice("every project", [])).toMatch(/^The user set this session's access: its task_\* tools now reach every project\. /);
+    for (const notice of [accessNotice("every project", []), accessNotice("this session's project alpha (ALP) only", [])]) {
       expect(notice).toMatch(ASIDE);
       expect(notice).not.toContain("no longer holds");
+      // The user may have set it in the Tasks dialog as well as with /pboard.
+      expect(notice).not.toContain("/pboard");
     }
   });
 
-  it("names the items it lost and says to stop working on them", () => {
-    const notice = accessNotice({ all: false, added: ["HL"] }, ["BET-2", "GAM-1"]);
-    expect(notice).toContain("It no longer holds BET-2, GAM-1, which are outside that access: stop working on them.");
-    expect(notice).toMatch(ASIDE);
+  it("names the items it lost and says to stop working on them, one or several", () => {
+    const several = accessNotice("every project", ["BET-2", "GAM-1"]);
+    expect(several).toContain("It no longer holds BET-2, GAM-1, which are outside that access: stop working on them.");
+    expect(several).toMatch(ASIDE);
+    expect(accessNotice("every project", ["BET-3"])).toContain(
+      "It no longer holds BET-3, which is outside that access: stop working on it.",
+    );
+  });
+});
+
+describe("what a change in the app that released items tells the agent", () => {
+  it("names the items it lost, one or several", () => {
+    expect(releaseNotice("The user moved BET-2 to the project beta.", ["BET-2"])).toContain(
+      "This session no longer holds BET-2, which is outside its access now: stop working on it.",
+    );
+    expect(releaseNotice("The user moved them.", ["BET-2", "GAM-1"])).toContain(
+      "This session no longer holds BET-2, GAM-1, which are outside its access now: stop working on them.",
+    );
   });
 });

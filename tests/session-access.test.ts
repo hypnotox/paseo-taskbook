@@ -195,11 +195,11 @@ describe("a handoff successor's access", () => {
       const { store, alpha, beta, gamma, inbox, items } = await predecessor(({ alpha }) => added(alpha));
       const handOff = async () => {
         if (order === "items first") {
-          await store.inherit("old", session("new"));
+          await store.inherit("old", session("new"), null);
           await store.inheritAccess("old", "new");
         } else {
           await store.inheritAccess("old", "new");
-          await store.inherit("old", session("new"));
+          await store.inherit("old", session("new"), null);
         }
       };
       await handOff();
@@ -211,11 +211,20 @@ describe("a handoff successor's access", () => {
       expect((await store.access("old")).access).toEqual(added(alpha));
     });
 
+    it(`gains only the projects its own project does not cover, where its place gives one (${order})`, async () => {
+      const { store, gamma, inbox } = await predecessor(() => null);
+      // The successor starts in the predecessor's workspace, here beta's folder: the held BET item needs nothing added.
+      if (order === "items first") await store.inherit("old", session("new"), inFolder("prj_b"));
+      await store.inheritAccess("old", "new");
+      if (order === "access first") await store.inherit("old", session("new"), inFolder("prj_b"));
+      expect(addedSet((await store.access("new")).access)).toEqual([gamma, inbox].sort());
+    });
+
     it(`keeps all without added projects when the predecessor had all (${order})`, async () => {
       const { store } = await predecessor(() => ({ all: true }));
-      if (order === "items first") await store.inherit("old", session("new"));
+      if (order === "items first") await store.inherit("old", session("new"), null);
       await store.inheritAccess("old", "new");
-      if (order === "access first") await store.inherit("old", session("new"));
+      if (order === "access first") await store.inherit("old", session("new"), null);
       expect(await store.access("new")).toEqual({ set: true, access: { all: true } });
       expect(temp.sqlite().prepare("SELECT count(*) AS n FROM session_added_projects WHERE agent_id = 'new'").get()?.n).toBe(0);
     });
@@ -264,7 +273,7 @@ describe("releasing items outside their holder's access", () => {
       "released: outside its session's access",
     );
     // No successor takes it back.
-    expect(await store.inherit("a1", session("next"))).toBe(2);
+    expect(await store.inherit("a1", session("next"), null)).toBe(2);
     expect((await store.list()).find((candidate) => candidate.id === archived.id)?.assignee).toBeNull();
   });
 

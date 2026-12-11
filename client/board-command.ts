@@ -40,5 +40,5 @@ async function run({ agent, args, paseo, rpc }: PluginAgentCommandContext & { ar
   if (!wanted) throw new Error(USAGE);
   const result = await setSessionAccess({ rpc, paseo }, agent.id, wanted);
   if (!result.ok) throw new Error(`${result.message} ${USAGE}`);
-  if (result.untold !== null) throw new Error(accessUntoldText(result.access, result.released, result.untold, "Run the command again."));
+  if (result.untold !== null) throw new Error(accessUntoldText(result.reach, result.released, result.untold, "Run the command again."));
 }

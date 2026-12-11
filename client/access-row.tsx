@@ -52,7 +52,7 @@ export function AccessRow({ theme, session, own }: { theme: Theme; session: Assi
       const result = await setSessionAccess(connected(), session.agentId, request);
       if (!result.ok) throw new Error(result.message);
       setSelecting(false);
-      if (result.untold !== null) throw new Error(accessUntoldText(result.access, result.released, result.untold, "Set it again."));
+      if (result.untold !== null) throw new Error(accessUntoldText(result.reach, result.released, result.untold, "Set it again."));
       toast.show(result.released.length > 0 ? `Access changed; released ${result.released.join(", ")}` : "Access changed", {
         variant: "success",
       });

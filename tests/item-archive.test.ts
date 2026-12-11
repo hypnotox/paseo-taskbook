@@ -67,10 +67,10 @@ describe("archiving an item by hand", () => {
     expect(event && describeEvent(event, () => null)).toBe("archived, unassigned");
     expect((await store.archiveItem(letGo.id, USER)).releasedFrom).toBeNull();
 
-    expect(await store.inherit("a1", session("a2"))).toBe(0);
-    expect(await store.inherit("a0", session("a3"))).toBe(0);
+    expect(await store.inherit("a1", session("a2"), null)).toBe(0);
+    expect(await store.inherit("a0", session("a3"), null)).toBe(0);
     await store.restore(held.id, USER);
-    expect(await store.inherit("a1", session("a2"))).toBe(0);
+    expect(await store.inherit("a1", session("a2"), null)).toBe(0);
     expect((await store.get(held.id))?.assignee).toBeNull();
   });
 
@@ -201,7 +201,7 @@ describe("an archived item", () => {
     await store.release("a1");
     expect(await store.get(finished.id)).toMatchObject({ assignee: null, releasedFrom: "a1", archivedAt: finishedAt });
     expect((await store.history(finished.id))[0]).toMatchObject({ type: "released", actor: SYSTEM });
-    expect(await store.inherit("a1", session("a2"))).toBe(1);
+    expect(await store.inherit("a1", session("a2"), null)).toBe(1);
     expect(await store.get(finished.id)).toMatchObject({ assignee: session("a2"), releasedFrom: null, archivedAt: finishedAt });
 
     // Its epic is deleted, by the user or by an agent.

@@ -8,8 +8,8 @@ import { Uploads } from "./server/attachments.js";
 import { attachmentReadApproval, ownToolApproval } from "./server/permissions.js";
 import { holderPlace, paseoProjects, sessionProject } from "./server/projects.js";
 import {
-  accessByKey,
   changeAccess,
+  changedReach,
   linkChangeText,
   moveText,
   placesForUpdate,
@@ -38,7 +38,7 @@ import {
   uploadChunkRpc,
   uploadFinishRpc,
 } from "./shared/attachments.js";
-import type { Project, ProjectResolution, SessionAccess } from "./shared/projects.js";
+import { accessReach, type Project, type ProjectResolution, type SessionAccess } from "./shared/projects.js";
 import { DEFAULT_SETTINGS, taskbookSettings } from "./shared/settings.js";
 import {
   archivedTasksRpc,
@@ -94,21 +94,13 @@ function guidance(own: ProjectResolution, access: SessionAccess, projects: reado
   // The access outlives a reopen and a handoff, and the notice that announced it may be out of context by then.
   return [
     `The user keeps a task board in Paseo with tasks, epics and notes. Keys look like HL-12 for a task or epic and HL-n3 for a note (board key in capitals, then the number; the n marks a note). ${where}`,
-    `When the user mentions a key, read it with task_read. ${reachOf(access, projects)}: they list, search, create and update items; task_list leaves notes out unless asked for kind note. A task can belong to an epic on its board (parent); an epic's progress counts its done tasks. task_read lists an item's attached files (such as screenshots) with paths you can read; task_attach adds a local file to an item. Finished items are archived after a while: task_read and task_search still find them, task_list shows them with archived.`,
+    `When the user mentions a key, read it with task_read. The task_* tools list, search, create and update items in ${accessReach(own, access, projects)}; task_list leaves notes out unless asked for kind note. A task can belong to an epic on its board (parent); an epic's progress counts its done tasks. task_read lists an item's attached files (such as screenshots) with paths you can read; task_attach adds a local file to an item. Finished items are archived after a while: task_read and task_search still find them, task_list shows them with archived.`,
     "The user sets which projects this session reaches by typing `/pboard KEY…` (its own project plus those), `/pboard all` (every project) or `/pboard own` (its own project only); you cannot run these commands, and no tool does the same. A user message that consists of a `/pboard` command means the app could not run it (it cannot for a session's first message): ask the user to send it again.",
     "Work on a task assigned to you: keep it current; when finished, set it to review (the user sets done). Do not take over an item another session holds unless the user says so.",
     "Notes are ideas the user wrote down quickly. To ingest one, process it to the end: discuss it with the user as far as needed, create the tasks or epics it calls for with task_create, then set the note to processed with task_update, passing their keys in produced; or set it discarded once the user agrees nothing should come of it.",
     'A user message that starts with `/ptask KEY` (optionally `--take` and instructions) hands you that item: take it with task_update (assign "me", and for a task or epic status in_progress; takeover only with --take), read it with task_read, then run it (a task or epic: orient yourself, ask if anything is unclear, otherwise start) or ingest it (a note). The app usually does the taking and sends the ticket itself; it cannot for a session\'s first message.',
     'A ticket the user attached to a message (text starting "The user attached … from their Paseo task board") hands you that item the same way as /ptask: follow its steps, taking it yourself. What the user writes in the message comes first.',
   ].join("\n");
-}
-
-/** What the session's tools reach, as its guidance names it: every project, its own plus the added ones by key, or its own only. */
-function reachOf(access: SessionAccess, projects: readonly Project[]): string {
-  if (access.all) return "The user has widened this session with /pboard all, so the task_* tools work in every project";
-  const keys = access.added.flatMap((id) => projects.find((project) => project.id === id)?.key ?? []);
-  if (keys.length === 0) return "The task_* tools work in this session's project only";
-  return `The user has added ${keys.join(", ")} to this session with /pboard, so the task_* tools work in this session's project and in ${keys.length === 1 ? "that one" : "those"}`;
 }
 
 export default function contribute(server: PluginServerContext) {
@@ -173,7 +165,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(setAccessRpc, async ({ agentId, access }, { paseo }) => {
     const changed = await changeAccess(store, paseo, agentId, access, false);
     if (!changed.ok) return changed;
-    return { ok: true as const, access: accessByKey(changed.access, changed.projects), released: changed.released.map((task) => task.key) };
+    return { ok: true as const, reach: await changedReach(paseo, agentId, changed), released: changed.released.map((task) => task.key) };
   });
   // What a change would release, for its confirmation: the change itself, rolled back.
   server.handle(previewReleaseRpc, async (change, { paseo }) => {
@@ -345,10 +337,16 @@ export default function contribute(server: PluginServerContext) {
   });
 
   // A session continuing another after a handoff takes over its tasks and its access, archived or not yet.
-  const removeCreate = server.addHook("agent.create.after", async ({ agent }) => {
+  const removeCreate = server.addHook("agent.create.after", async ({ agent }, { paseo }) => {
     const predecessor = predecessorOf(agent);
     if (predecessor === null) return;
-    await store.inherit(predecessor, { agentId: agent.id, title: agent.title }).catch(report);
+    // Where the successor is tells which of its items' projects its access lacks. A failed Paseo
+    // call does not stop the handoff: each project is then added unless the access has it.
+    const place = await holderPlace(paseo, agent.id).catch((err: unknown) => {
+      report(err);
+      return null;
+    });
+    await store.inherit(predecessor, { agentId: agent.id, title: agent.title }, place).catch(report);
     await store.inheritAccess(predecessor, agent.id).catch(report);
   });
 

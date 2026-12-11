@@ -436,16 +436,10 @@ const accessRequestSchema = z.union([
 ]);
 export type AccessRequest = z.infer<typeof accessRequestSchema>;
 
-/** A session's access as the user and the agent read it: every project, or the current keys of the added projects. */
-const accessByKeySchema = z.discriminatedUnion("all", [
-  z.object({ all: z.literal(true) }),
-  z.object({ all: z.literal(false), added: z.array(z.string()) }),
-]);
-export type AccessByKey = z.infer<typeof accessByKeySchema>;
-
 /**
  * `/pboard` and the Access row: sets the session's access to exactly what is asked, and in the same
- * write releases the items it holds outside the new access (`released`, by key). An unknown key or
+ * write releases the items it holds outside the new access (`released`, by key); `reach` is what
+ * the access covers now, as `accessReach` tells it the agent. An unknown key or
  * project, or an archived project the access does not have already, changes nothing and answers
  * why. Throws, changing nothing, when Paseo cannot say where a session that holds items is. The
  * app tells the agent (`accessNotice`).
@@ -454,7 +448,7 @@ export const setAccessRpc = defineRpc({
   name: "taskbook.access.set",
   input: z.object({ agentId: z.string().min(1), access: accessRequestSchema }),
   output: z.discriminatedUnion("ok", [
-    z.object({ ok: z.literal(true), access: accessByKeySchema, released: z.array(z.string()) }),
+    z.object({ ok: z.literal(true), reach: z.string(), released: z.array(z.string()) }),
     z.object({ ok: z.literal(false), message: z.string() }),
   ]),
 });
@@ -822,20 +816,23 @@ function ticketSteps(task: Task): string[] {
   ];
 }
 
-/** What a session with this access reaches: `every project`, `its own project only`, `its own project and HL, PE`. */
-export function accessReach(access: AccessByKey): string {
-  if (access.all) return "every project";
-  return access.added.length === 0 ? "its own project only" : `its own project and ${access.added.join(", ")}`;
-}
-
 /** How every notice to an agent ends, so that it does not read as a new request. */
 const NOTICE_ASIDE = "This message is a notice, not a new request: continue with what the user asked for, if it was waiting on this.";
 
-/** What `/pboard` tells the session's agent after the app set its access: what it reaches now, and the items it lost. */
-export function accessNotice(access: AccessByKey, released: readonly string[]): string {
-  const lines = [`The user set this session's access with /pboard: its task_* tools now reach ${accessReach(access)}.`];
-  if (released.length > 0) lines.push(`It no longer holds ${released.join(", ")}, which are outside that access: stop working on them.`);
-  lines.push("This message is a notice, not a new request: continue with what the user asked for, if it was waiting on this.");
+/** `BET-2, which is outside` or `BET-2, GAM-1, which are outside`, then `place`: stop working on it or them. */
+const lostText = (released: readonly string[], place: string) =>
+  released.length === 1
+    ? `${released[0]}, which is outside ${place}: stop working on it.`
+    : `${released.join(", ")}, which are outside ${place}: stop working on them.`;
+
+/**
+ * What the agent is told after the user set its session's access, with `/pboard` or in the Tasks
+ * dialog: what it reaches now, as `accessReach` says it, and the items it lost.
+ */
+export function accessNotice(reach: string, released: readonly string[]): string {
+  const lines = [`The user set this session's access: its task_* tools now reach ${reach}.`];
+  if (released.length > 0) lines.push(`It no longer holds ${lostText(released, "that access")}`);
+  lines.push(NOTICE_ASIDE);
   return lines.join(" ");
 }
 
@@ -845,11 +842,7 @@ export function accessNotice(access: AccessByKey, released: readonly string[]): 
  * `change` says it, and the items it lost.
  */
 export function releaseNotice(change: string, released: readonly string[]): string {
-  return [
-    change,
-    `This session no longer holds ${released.join(", ")}, which are outside its access now: stop working on them.`,
-    NOTICE_ASIDE,
-  ].join(" ");
+  return [change, `This session no longer holds ${lostText(released, "its access now")}`, NOTICE_ASIDE].join(" ");
 }
 
 /**

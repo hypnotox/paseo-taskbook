@@ -503,7 +503,7 @@ describe("projects, managed from the apps", () => {
 });
 
 describe("/pboard's access", () => {
-  type AccessAnswer = { ok: true; access: unknown; released: string[] } | { ok: false; message: string };
+  type AccessAnswer = { ok: true; reach: string; released: string[] } | { ok: false; message: string };
   type Tool = {
     name: string;
     input: { parse(input: unknown): unknown };
@@ -541,19 +541,36 @@ describe("/pboard's access", () => {
 
   it("sets exactly the access typed: own, all, or the own project plus the keys in any case, former keys and duplicates once", async () => {
     const { call, alpha, beta, gamma, set, accessOf } = await board();
-    expect(await set({ keys: ["bet", "GAM", "BET"] })).toEqual({ ok: true, access: { all: false, added: ["BET", "GAM"] }, released: [] });
+    expect(await set({ keys: ["bet", "GAM", "BET"] })).toEqual({
+      ok: true,
+      reach: "this session's project alpha (ALP) and the projects its access adds, beta (BET) and gamma (GAM)",
+      released: [],
+    });
     expect(await accessOf()).toEqual({ all: false, added: [beta.id, gamma.id] });
     // A command sets the whole access: what it does not name is dropped.
     await call(setProjectKeyRpc, { id: beta.id, key: "BE" });
-    expect(await set({ keys: ["Bet"] })).toEqual({ ok: true, access: { all: false, added: ["BE"] }, released: [] });
+    expect(await set({ keys: ["Bet"] })).toEqual({
+      ok: true,
+      reach: "this session's project alpha (ALP) and the project its access adds, beta (BE)",
+      released: [],
+    });
     expect(await accessOf()).toEqual({ all: false, added: [beta.id] });
     // Naming the own project stores it as added.
-    expect(await set({ keys: ["alp"] })).toMatchObject({ ok: true, access: { all: false, added: ["ALP"] } });
+    expect(await set({ keys: ["alp"] })).toMatchObject({ ok: true, reach: "this session's project alpha (ALP) only" });
     expect(await accessOf()).toEqual({ all: false, added: [alpha.id] });
-    expect(await set("all")).toEqual({ ok: true, access: { all: true }, released: [] });
+    expect(await set("all")).toEqual({ ok: true, reach: "every project", released: [] });
     expect(await accessOf()).toEqual({ all: true });
-    expect(await set("own")).toEqual({ ok: true, access: { all: false, added: [] }, released: [] });
+    expect(await set("own")).toEqual({ ok: true, reach: "this session's project alpha (ALP) only", released: [] });
     expect(await accessOf()).toBeUndefined();
+  });
+
+  it("names the access without the own project's name when Paseo cannot say where the session is", async () => {
+    const { set } = await board(fakePaseo({ a1: { title: "session a1", cwd: "/work/alpha", workspaceId: "w1" } }, {}, ["w1"]));
+    expect(await set({ keys: ["BET"] })).toEqual({
+      ok: true,
+      reach: "this session's project and the project its access adds, beta (BET)",
+      released: [],
+    });
   });
 
   it("refuses an unknown key, and an archived project the access does not have, changing nothing", async () => {
@@ -564,7 +581,10 @@ describe("/pboard's access", () => {
     expect(await set({ keys: ["GAM", "xy"] })).toEqual({ ok: false, message: 'No project has the key "xy".' });
     expect(await accessOf()).toEqual({ all: false, added: [beta.id] });
     const all = (await call<ProjectChange>(createProjectRpc, { name: "allsorts", key: "ALL" })).project;
-    expect(await set({ keys: ["ALL"] })).toMatchObject({ ok: true, access: { all: false, added: ["ALL"] } });
+    expect(await set({ keys: ["ALL"] })).toMatchObject({
+      ok: true,
+      reach: "this session's project alpha (ALP) and the project its access adds, allsorts (ALL)",
+    });
     expect(await accessOf()).toEqual({ all: false, added: [all.id] });
 
     await set({ keys: ["BET"] });
@@ -578,7 +598,10 @@ describe("/pboard's access", () => {
     await call(restoreProjectRpc, { id: gamma.id });
     await set({ keys: ["BET", "GAM"] });
     await call(archiveProjectRpc, { id: gamma.id });
-    expect(await set({ keys: ["gam"] })).toMatchObject({ ok: true, access: { all: false, added: ["GAM"] } });
+    expect(await set({ keys: ["gam"] })).toMatchObject({
+      ok: true,
+      reach: "this session's project alpha (ALP) and the project its access adds, gamma (GAM, archived, so out of reach until restored)",
+    });
     expect(await accessOf()).toEqual({ all: false, added: [gamma.id] });
   });
 
@@ -590,7 +613,11 @@ describe("/pboard's access", () => {
       await call(assignTaskRpc, { id, assignee: { agentId: "a1", title: "s" } });
     }
 
-    expect(await set({ keys: ["GAM"] })).toEqual({ ok: true, access: { all: false, added: ["GAM"] }, released: ["BET-1"] });
+    expect(await set({ keys: ["GAM"] })).toEqual({
+      ok: true,
+      reach: "this session's project alpha (ALP) and the project its access adds, gamma (GAM)",
+      released: ["BET-1"],
+    });
     const released = await item("BET-1");
     expect(released.assignee).toBeNull();
     const { events } = await call<{ events: TaskEvent[] }>(taskHistoryRpc, { id: released.id });
@@ -874,7 +901,7 @@ describe("the apps' changes that release items for lost access", () => {
     const pushed = watch();
     expect(await call(setAccessRpc, { agentId: "a1", access: { projectIds: [gamma.id, gamma.id] } })).toEqual({
       ok: true,
-      access: { all: false, added: ["GAM"] },
+      reach: "this session's project alpha (ALP) and the project its access adds, gamma (GAM)",
       released: ["BET-1"],
     });
     await settle();
@@ -896,23 +923,23 @@ describe("session hooks", () => {
   const hookAgent = (id: string, metadata: Record<string, unknown> = {}) => ({ id, title: `session ${id}`, cwd: "/", metadata });
 
   it("hand a successor its predecessor's grant, also one created after the predecessor was archived, and no other session", async () => {
-    const { call, hooks, watch } = start(ready(0));
+    const { call, hooks, watch, paseo } = start(ready(0));
     const pushed = watch();
     const created = hooks.get("agent.create.after");
     await call(setAccessRpc, { agentId: "old1", access: "all" });
     await call(setAccessRpc, { agentId: "old2", access: "all" });
-    await created?.({ agent: hookAgent("new1", { "paseo-continuity.predecessor": "old1" }) }, {});
+    await created?.({ agent: hookAgent("new1", { "paseo-continuity.predecessor": "old1" }) }, { paseo });
     await hooks.get("agent.archive.after")?.({ agent: hookAgent("old2"), archivedAt: "" }, {});
-    await created?.({ agent: hookAgent("new2", { "paseo-continuity.predecessor": "old2" }) }, {});
+    await created?.({ agent: hookAgent("new2", { "paseo-continuity.predecessor": "old2" }) }, { paseo });
     // A session a granted one created through Paseo is its child, not its successor.
-    await created?.({ agent: { ...hookAgent("child"), parentAgentId: "old1" } }, {});
-    await created?.({ agent: hookAgent("plain", { "paseo-continuity.predecessor": "never-granted" }) }, {});
+    await created?.({ agent: { ...hookAgent("child"), parentAgentId: "old1" } }, { paseo });
+    await created?.({ agent: hookAgent("plain", { "paseo-continuity.predecessor": "never-granted" }) }, { paseo });
     const all = { all: true };
     expect(pushed.at(-1)?.sessionAccess).toEqual({ new1: all, new2: all, old1: all, old2: all });
   });
 
   it("release an archived session's items and hand a successor its predecessor's items", async () => {
-    const { call, hooks, inbox } = start(ready(0));
+    const { call, hooks, inbox, paseo } = start(ready(0));
     const task = await call<Task>(createTaskRpc, { title: "t", projectId: await inbox() });
     await call(claimTaskRpc, { ref: task.key, assignee: { agentId: "old", title: null }, takeover: false });
 
@@ -920,9 +947,49 @@ describe("session hooks", () => {
     expect((await call<{ task: Task }>(getTaskRpc, { id: task.id })).task.releasedFrom).toBe("old");
 
     // Metadata from an older plugin's session start is ignored.
-    await hooks.get("agent.create.after")?.({ agent: hookAgent("other", { taskbook: { taskId: task.id } }) }, {});
-    await hooks.get("agent.create.after")?.({ agent: hookAgent("new", { "paseo-continuity.predecessor": "old" }) }, {});
+    await hooks.get("agent.create.after")?.({ agent: hookAgent("other", { taskbook: { taskId: task.id } }) }, { paseo });
+    await hooks.get("agent.create.after")?.({ agent: hookAgent("new", { "paseo-continuity.predecessor": "old" }) }, { paseo });
     expect((await call<{ task: Task }>(getTaskRpc, { id: task.id })).task.assignee).toEqual({ agentId: "new", title: "session new" });
+  });
+
+  /**
+   * `old`, in the folder of Web shop (WS), takes WS-1 with /ptask, which adds nothing to its access;
+   * then `new` continues it after a handoff, in `old`'s workspace `w1`, whose lookup fails with `failing`.
+   */
+  async function handOff(failing: string[] = []) {
+    const successor = { title: "new session", cwd: "/work/alpha", workspaceId: "w1" };
+    const paseo = fakePaseo({ old: "old session", new: successor }, { w1: "prj_a" }, failing);
+    const { call, hooks, watch } = start(ready(0), paseo);
+    const pushed = watch();
+    const ws = (await call<ProjectChange>(createProjectRpc, { name: "Web shop", key: "WS", paseoProjectId: "prj_a" })).project;
+    const task = await call<Task>(createTaskRpc, { title: "t", projectId: ws.id });
+    const claimed = await call(claimTaskRpc, { ref: task.key, assignee: { agentId: "old", title: null }, takeover: false });
+    expect(claimed).toMatchObject({ ok: true, added: null });
+    const metadata = { "paseo-continuity.predecessor": "old" };
+    await hooks.get("agent.create.after")?.({ agent: { ...hookAgent("new", metadata), ...successor } }, { paseo });
+    const request = { purpose: "interactive", tools: [], cwd: "/work/alpha", workspaceId: "w1", agentId: "new", metadata };
+    const opened = (await hooks.get("agent.open.before")?.({ request }, { paseo })) as { appendSystemPrompt: string[] };
+    await settle();
+    const held = (await call<{ task: Task }>(getTaskRpc, { id: task.id })).task.assignee?.agentId;
+    return { ws, held, access: pushed.at(-1)?.sessionAccess.new, guidance: opened.appendSystemPrompt[0] };
+  }
+
+  it("hand a successor its predecessor's items without adding its own project to its access", async () => {
+    const { held, access, guidance } = await handOff();
+    expect(held).toBe("new");
+    // Own only, which the board does not carry.
+    expect(access).toBeUndefined();
+    expect(guidance).toContain("items in this session's project Web shop (WS) only;");
+  });
+
+  it("add the projects of a successor's items when Paseo cannot say where it is, which keeps them in reach", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { ws, held, access, guidance } = await handOff(["w1"]);
+    expect(held).toBe("new");
+    expect(access).toEqual({ all: false, added: [ws.id] });
+    // Stored as added, the own project is still named as the own project.
+    expect(guidance).toContain("items in this session's project Web shop (WS) only;");
+    expect(errors).toHaveBeenCalledWith("taskbook:", expect.stringContaining("Could not find where the session new is"));
   });
 
   it("give interactive sessions the tools and the board's guidance, and history loads nothing", async () => {
@@ -945,29 +1012,36 @@ describe("session hooks", () => {
     await call(linkProjectRpc, { id, paseoProjectId: "prj_a" });
     expect(await guidance()).toContain("This session's project is Web shop, key WS.");
     // The session works on its own project; only the user can widen it, and a /pboard that arrives as text was not run.
-    const OWN_ONLY = "The task_* tools work in this session's project only:";
-    expect(await guidance()).toContain(OWN_ONLY);
+    const reach = async () => (await guidance())?.match(/The task_\* tools list, search, create and update items in (.*?); task_list/)?.[1];
+    const OWN_ONLY = "this session's project Web shop (WS) only";
+    expect(await reach()).toBe(OWN_ONLY);
     expect(await guidance()).toMatch(/`\/pboard KEY…`.*`\/pboard all`.*`\/pboard own`.*you cannot run these commands/);
     expect(await guidance()).toMatch(/consists of a `\/pboard` command.*ask the user to send it again/);
     expect(await guidance()).not.toContain("across projects");
     // A widened session is told so when it opens: the access outlives the notice that announced it.
     await call(setAccessRpc, { agentId: "a1", access: "all" });
-    expect(await guidance()).toContain("The user has widened this session with /pboard all, so the task_* tools work in every project:");
-    expect(await guidance()).not.toContain(OWN_ONLY);
-    // The added projects by key, an archived one too.
+    expect(await reach()).toBe("every project");
+    // The added projects by name and key, an archived one marked; whoever added them, the user or a handoff.
     const beta = (await call<ProjectChange>(createProjectRpc, { name: "beta", key: "BET" })).project;
     const gamma = (await call<ProjectChange>(createProjectRpc, { name: "gamma", key: "GAM" })).project;
     await call(setAccessRpc, { agentId: "a1", access: { keys: ["BET", "GAM"] } });
     await call(archiveProjectRpc, { id: gamma.id });
-    expect(await guidance()).toContain(
-      "The user has added BET, GAM to this session with /pboard, so the task_* tools work in this session's project and in those:",
+    expect(await reach()).toBe(
+      "this session's project Web shop (WS) and the projects its access adds, beta (BET) and gamma (GAM, archived, so out of reach until restored)",
     );
+    expect(await guidance()).not.toContain("/pboard,");
+    // The own project stored as added is the own project still, not an added one.
+    await call(setAccessRpc, { agentId: "a1", access: { keys: ["WS", "BET"] } });
+    expect(await reach()).toBe("this session's project Web shop (WS) and the project its access adds, beta (BET)");
+    await call(setAccessRpc, { agentId: "a1", access: { keys: ["WS"] } });
+    expect(await reach()).toBe(OWN_ONLY);
+    // Without a project for the folder, the tools work in the added projects only.
     await call(setAccessRpc, { agentId: "a1", access: { keys: ["BET"] } });
-    expect(await guidance()).toContain(
-      "The user has added BET to this session with /pboard, so the task_* tools work in this session's project and in that one:",
-    );
+    await call(unlinkProjectRpc, { paseoProjectId: "prj_a" });
+    expect(await guidance()).toContain(none);
+    expect(await reach()).toBe("the project this session's access adds, beta (BET)");
     await call(setAccessRpc, { agentId: "a1", access: "own" });
-    expect(await guidance()).toContain(OWN_ONLY);
+    expect(await reach()).toBe("no project");
     for (const gone of ["Global items", "global", "prj_a", id, beta.id]) expect(await guidance()).not.toContain(gone);
   });
 

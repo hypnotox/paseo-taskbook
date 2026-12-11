@@ -152,8 +152,12 @@ describe("what a change that released items says", () => {
   });
 
   it("says what an access set without telling the agent reaches, and how to try again", () => {
-    expect(accessUntoldText({ all: false, added: ["BET"] }, ["GAM-1"], "offline", "Set it again.")).toBe(
-      "This session's agent now reaches its own project and BET and no longer holds GAM-1, but telling it failed (offline). Set it again.",
+    const reach = "this session's project alpha (ALP) and the project its access adds, beta (BET)";
+    expect(accessUntoldText(reach, ["GAM-1"], "offline", "Set it again.")).toBe(
+      `This session's agent now reaches ${reach}; it no longer holds GAM-1, but telling it failed (offline). Set it again.`,
+    );
+    expect(accessUntoldText("every project", [], "offline", "Set it again.")).toBe(
+      "This session's agent now reaches every project, but telling it failed (offline). Set it again.",
     );
   });
 });

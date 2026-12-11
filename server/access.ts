@@ -1,11 +1,13 @@
 import type { AgentToolContext } from "@getpaseo/plugin/server";
 import {
   accessCovers,
+  accessReach,
   activeProjects,
   type HolderPlace,
   type Project,
   type ProjectResolution,
   projectOfPaseo,
+  projectText,
   type SessionAccess,
   sameName,
   type TaskProjectId,
@@ -81,9 +83,6 @@ export async function settledAccess(
   return set || predecessor === null ? access : store.inheritAccess(predecessor, agent.id);
 }
 
-/** `webshop (WEB)`: a project by the two things a `project` argument can name it with. */
-export const projectText = (project: Pick<Project, "name" | "key">) => `${project.name} (${project.key})`;
-
 /** The projects the user added to an access, in the order they were added, archived ones too. */
 function addedProjects(session: SessionAccess, projects: readonly Project[]): Project[] {
   if (session.all) return [];
@@ -100,16 +99,8 @@ function widenCommand(session: SessionAccess, projects: readonly Project[], key:
 const widenAny = (access: Access) =>
   `The user can widen this session to another project by typing ${widenCommand(access.session, access.projects, "KEY")} with that project's key, or to every project by typing /pboard all; you cannot run either command.`;
 
-/** What a session without `all` works on: `its own project alpha (ALP) and beta (BET), gamma (GAM, archived)`. */
-function reachText(access: Access): string {
-  const ownId = access.own.kind === "linked" ? access.own.project.id : null;
-  const added = addedProjects(access.session, access.projects)
-    .filter((project) => project.id !== ownId)
-    .map((project) => (project.archivedAt === null ? projectText(project) : `${project.name} (${project.key}, archived)`));
-  if (access.own.kind !== "linked") return added.join(", ");
-  const own = `its own project ${projectText(access.own.project)}`;
-  return added.length === 0 ? own : `${own} and ${added.join(", ")}`;
-}
+/** What the session's access covers, as its refusals name it. */
+const reachText = (access: Access) => accessReach(access.own, access.session, access.projects);
 
 /** Whether the session's access covers the project: never an archived one; see `accessCovers`. */
 function covers(access: Access, projectId: TaskProjectId): boolean {
@@ -154,7 +145,7 @@ export async function itemOf(access: Access, store: TaskStore, ref: string): Pro
   const where = task.formerKeys.includes(named) ? `${named} was moved and is now ${task.key} in` : `${task.key} is in`;
   const key = projectKeyOf(task);
   throw new Error(
-    `${where} the project ${projectText({ name: task.projectName, key })}, outside this session's access: ${reachText(access)}. ` +
+    `${where} the project ${projectText({ name: task.projectName, key })}, outside this session's access, which covers ${reachText(access)}. ` +
       `The user can hand it to this session by typing /ptask ${task.key}, or widen this session to its project by typing ${widenCommand(access.session, access.projects, key)}; you cannot run either command.`,
   );
 }
@@ -219,7 +210,7 @@ function namedBy(access: Access, reference: string): Named {
   if (project) {
     if (covers(access, project.id)) return { kind: "project", project };
     throw new Error(
-      `This session works on ${reachText(access)}, not on ${projectText(project)}. ` +
+      `This session's access covers ${reachText(access)}, not ${projectText(project)}. ` +
         `The user can widen this session to it by typing ${widenCommand(access.session, access.projects, project.key)}; you cannot run that command.`,
     );
   }
@@ -227,7 +218,7 @@ function namedBy(access: Access, reference: string): Named {
   if (other) return other;
   // A confined session can name its own projects only; say so, or the names read as every project there is.
   if (!access.session.all)
-    throw new Error(`No project "${reference}" that this session can name: it works on ${reachText(access)}. ${widenAny(access)}`);
+    throw new Error(`No project "${reference}" that this session can name: its access covers ${reachText(access)}. ${widenAny(access)}`);
   const nameable = activeProjects(access.projects);
   const known =
     nameable.length > 0

@@ -2,7 +2,6 @@ import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { useSyncExternalStore } from "react";
 import type { PaseoProject, PaseoProjectId, Project, SessionAccess, TaskProjectId } from "../shared/projects";
 import {
-  type AccessByKey,
   type AccessRequest,
   type ArchivedProjectCounts,
   type Assignee,
@@ -249,7 +248,7 @@ export function previewRelease(change: ReleasingChange) {
 }
 
 /** What setting a session's access did: refused, saying why, or set, with why telling its agent failed when it did. */
-export type AccessSet = { ok: false; message: string } | { ok: true; access: AccessByKey; released: string[]; untold: string | null };
+export type AccessSet = { ok: false; message: string } | { ok: true; reach: string; released: string[]; untold: string | null };
 
 /**
  * Sets a session's access exactly, for `/pboard` and the Access row, then tells its agent in a
@@ -264,7 +263,7 @@ export async function setSessionAccess(
   const result = await context.rpc(setAccessRpc, { agentId, access });
   if (!result.ok) return result;
   try {
-    await context.paseo.agents.ref(agentId).send(accessNotice(result.access, result.released), { activeTurnBehavior: "queue" });
+    await context.paseo.agents.ref(agentId).send(accessNotice(result.reach, result.released), { activeTurnBehavior: "queue" });
     return { ...result, untold: null };
   } catch (err) {
     return { ...result, untold: message(err) };

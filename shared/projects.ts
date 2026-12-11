@@ -130,6 +130,36 @@ export function accessCovers(access: SessionAccess, own: ProjectResolution, proj
   return (own.kind === "linked" && own.project.id === project.id) || access.added.includes(project.id);
 }
 
+/** `webshop (WEB)`: a project by the two things a `project` argument can name it with. */
+export const projectText = (project: Pick<Project, "name" | "key">) => `${project.name} (${project.key})`;
+
+/** `a`, `a and b`, `a, b and c`. */
+const listText = (items: readonly string[]) =>
+  items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+
+/**
+ * What a session's access covers, as agents are told it in the guidance, the refusals and the
+ * notices: `every project`; `this session's project alpha (ALP) only`; that and `the projects its
+ * access adds, beta (BET) and gamma (GAM, archived, …)`; `the project this session's access adds,
+ * beta (BET)` without an own project; `no project`. `own` is the session's own project as resolved
+ * now, null when Paseo could not say, which leaves it unnamed. The own project is never listed as
+ * added, though the access can store it so. Who added a project, the user or a handoff, is not said.
+ */
+export function accessReach(own: ProjectResolution | null, access: SessionAccess, projects: readonly Project[]): string {
+  if (access.all) return "every project";
+  const ownProject = own?.kind === "linked" ? own.project : null;
+  const added = access.added
+    .filter((id) => id !== ownProject?.id)
+    .flatMap((id) => projects.find((project) => project.id === id) ?? [])
+    .map((project) =>
+      project.archivedAt === null ? projectText(project) : `${project.name} (${project.key}, archived, so out of reach until restored)`,
+    );
+  const noun = added.length === 1 ? "project" : "projects";
+  const base = own === null ? "this session's project" : ownProject ? `this session's project ${projectText(ownProject)}` : null;
+  if (base === null) return added.length === 0 ? "no project" : `the ${noun} this session's access adds, ${listText(added)}`;
+  return added.length === 0 ? `${base} only` : `${base} and the ${noun} its access adds, ${listText(added)}`;
+}
+
 /**
  * Where a session that holds items is, as Paseo told it before a change: `gone` when Paseo no longer
  * knows the session, else the Paseo project its folder is in (null for a folder in none). The store

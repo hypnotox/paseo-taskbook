@@ -81,11 +81,11 @@ describe("archiving a project", () => {
     expect(holders()).toEqual([nobody, nobody]);
 
     // The successors of both sessions get only what their predecessors held in other projects.
-    expect(await store.inherit("a1", session("a2"))).toBe(1);
-    expect(await store.inherit("a0", session("a3"))).toBe(0);
+    expect(await store.inherit("a1", session("a2"), null)).toBe(1);
+    expect(await store.inherit("a0", session("a3"), null)).toBe(0);
     expect((await store.get(elsewhere.id))?.assignee?.agentId).toBe("a2");
     await store.restoreProject(alpha);
-    expect(await store.inherit("a1", session("a4"))).toBe(0);
+    expect(await store.inherit("a1", session("a4"), null)).toBe(0);
     expect(holders()).toEqual([nobody, nobody]);
 
     const after = await store.get(held.id);

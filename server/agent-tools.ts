@@ -2,7 +2,7 @@ import { basename, resolve as resolvePath } from "node:path";
 import { type AgentToolContext, type AgentToolResult, defineAgentTool } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { MAX_ATTACHMENT_BYTES, sizeText } from "../shared/attachments.js";
-import type { Project } from "../shared/projects.js";
+import { type Project, projectText } from "../shared/projects.js";
 import {
   type Actor,
   actorLabel,
@@ -33,7 +33,6 @@ import {
   describeScope,
   itemOf,
   othersHidden,
-  projectText,
   releaseLost,
   type Scope,
   scopeOf,

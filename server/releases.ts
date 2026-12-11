@@ -1,7 +1,16 @@
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
-import { accessCovers, OWN_ONLY, type Project, projectOfPaseo, type SessionAccess, type TaskProjectId } from "../shared/projects.js";
 import {
-  type AccessByKey,
+  accessCovers,
+  accessReach,
+  type HolderPlace,
+  OWN_ONLY,
+  type Project,
+  projectOfPaseo,
+  projectText,
+  type SessionAccess,
+  type TaskProjectId,
+} from "../shared/projects.js";
+import {
   type AccessRequest,
   projectOfKey,
   type ReleasedItem,
@@ -12,8 +21,7 @@ import {
   type UpdatePatch,
   USER,
 } from "../shared/tasks.js";
-import { projectText } from "./access.js";
-import { holderPlaces } from "./projects.js";
+import { holderPlace, holderPlaces } from "./projects.js";
 import { ArchivedProjectError, type HolderPlaces, type Release, type TaskStore } from "./store.js";
 
 /*
@@ -48,15 +56,12 @@ function requestedAccess(request: AccessRequest, projects: readonly Project[]): 
   return { all: false, added };
 }
 
-/** An access by the current keys of its added projects, as the answers to `/pboard` and the Access row name it. */
-export function accessByKey(access: SessionAccess, projects: readonly Project[]): AccessByKey {
-  if (access.all) return { all: true };
-  return { all: false, added: access.added.flatMap((id) => projects.find((project) => project.id === id)?.key ?? []) };
-}
-
-/** A change to a session's access: what it is now, and the items it released; or why it was not made. */
+/**
+ * A change to a session's access: what it is now, the items it released, and where the session is
+ * when the change needed to know; or why it was not made.
+ */
 export type AccessChange =
-  | { ok: true; access: SessionAccess; projects: readonly Project[]; released: Task[] }
+  | { ok: true; access: SessionAccess; projects: readonly Project[]; released: Task[]; place: HolderPlace | null }
   | { ok: false; message: string };
 
 /**
@@ -77,7 +82,7 @@ export async function changeAccess(
   const places = (await store.holders()).includes(agentId) ? await holderPlaces(paseo, [agentId]) : NO_PLACES;
   try {
     const released = await store.setAccess(agentId, wanted, { places, actor: USER, dryRun });
-    return { ok: true, access: wanted, projects, released };
+    return { ok: true, access: wanted, projects, released, place: places.get(agentId) ?? null };
   } catch (err) {
     if (!(err instanceof ArchivedProjectError)) throw err;
     return {
@@ -85,6 +90,16 @@ export async function changeAccess(
       message: `The project ${projectText(err.project)} is archived; restore it in the task board's Projects view to add it.`,
     };
   }
+}
+
+/**
+ * What a changed access covers, as the agent is told it: with the session's own project where
+ * Paseo says, asked now when the change did not; without naming it when Paseo cannot say.
+ */
+export async function changedReach(paseo: Paseo, agentId: string, changed: Extract<AccessChange, { ok: true }>): Promise<string> {
+  const place = changed.place ?? (await holderPlace(paseo, agentId).catch(() => null));
+  const own = place?.kind === "folder" ? projectOfPaseo(changed.projects, place.paseoProjectId) : null;
+  return accessReach(own, changed.access, changed.projects);
 }
 
 /** Where every session that holds items is: a change to a folder's link can concern any of them. */

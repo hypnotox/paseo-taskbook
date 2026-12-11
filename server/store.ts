@@ -642,22 +642,27 @@ export class TaskStore {
   /**
    * Moves the items a session holds, or held when it was archived, to the session continuing it;
    * archived ones too, which stay archived. Unless the successor's access is `all`, the projects of
-   * those items are added to it in the same change, so nothing it takes over falls outside.
+   * those items that its access lacks are added to it in the same change, so nothing it takes over
+   * falls outside. `place` is where the successor is, resolved through Paseo before the call, which
+   * gives its own project; when it is not known (null, or `gone`), each project is added unless the
+   * access has it, as in `claim`.
    */
-  async inherit(fromAgentId: string, to: Assignee): Promise<number> {
+  async inherit(fromAgentId: string, to: Assignee, place: HolderPlace | null): Promise<number> {
     return this.transaction((db) => {
+      const state = readState(db);
       const at = now();
       let count = 0;
       const projects = new Set<TaskProjectId>();
-      for (const task of readState(db).tasks) {
+      for (const task of state.tasks) {
         const held = task.assignee?.agentId === fromAgentId || (task.assignee === null && task.releasedFrom === fromAgentId);
         if (!held) continue;
         commit(db, task, { ...task, assignee: to, releasedFrom: null }, { type: "inherited", actor: SYSTEM, at, keepUpdatedAt: true });
         projects.add(task.projectId);
         count += 1;
       }
-      // A handoff never releases: the successor's access gains what it takes over.
-      if (!readAccess(db, to.agentId).access.all) addProjects(db, to.agentId, [...projects]);
+      // A handoff never releases: the successor's access gains what it takes over and lacks.
+      if (readAccess(db, to.agentId).access.all) return count;
+      for (const id of projects) widenTo(db, state, to.agentId, projectById(state.projects, id), place);
       return count;
     });
   }
@@ -1391,7 +1396,8 @@ function writeAccess(db: DatabaseSync, agentId: string, access: SessionAccess): 
 
 /**
  * Adds `project` to the session's access when the access does not cover it with the session where
- * `place` says (see `TaskStore.claim`); returns the project when it was added, else null.
+ * `place` says (see `TaskStore.claim` and `TaskStore.inherit`); returns the project when it was
+ * added, else null.
  */
 function widenTo(db: DatabaseSync, state: State, agentId: string, project: Project, place: HolderPlace | null): Project | null {
   const own: ProjectResolution = place?.kind === "folder" ? projectOfPaseo(state.projects, place.paseoProjectId) : { kind: "none" };

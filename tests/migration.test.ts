@@ -506,7 +506,7 @@ describe.each(Array.from({ length: MIGRATIONS.length - 1 }, (_, index) => index 
       );
       // A successor that was not settled yet still inherits the predecessor's items and their projects.
       expect(await store.inheritAccess("s2", "n2")).toEqual({ all: false, added: [id.GAM] });
-      expect(await store.inherit("s2", { agentId: "n2", title: null })).toBe(2);
+      expect(await store.inherit("s2", { agentId: "n2", title: null }, null)).toBe(2);
     });
   },
 );

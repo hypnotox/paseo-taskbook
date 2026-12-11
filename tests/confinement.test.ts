@@ -15,13 +15,15 @@ import { fakePaseo, session, sessionTools, tempStores, unlink } from "./helpers.
 
 const temp = tempStores();
 
+/** What the access of a session in alpha with its own project only covers, as refusals name it. */
+const OWN_REACH = "this session's project alpha (ALP) only";
 /** What a session is told about an item outside its access: by default, a session in alpha about an item of beta. */
-const outside = (key: string, project = "beta (BET)", reach = "its own project alpha (ALP)", command = "/pboard BET") =>
-  `${key} is in the project ${project}, outside this session's access: ${reach}. ` +
+const outside = (key: string, project = "beta (BET)", reach = OWN_REACH, command = "/pboard BET") =>
+  `${key} is in the project ${project}, outside this session's access, which covers ${reach}. ` +
   `The user can hand it to this session by typing /ptask ${key}, or widen this session to its project by typing ${command}; you cannot run either command.`;
 /** What a session in alpha is told about a project argument that names a project outside its access. */
-const otherProject = (named: string, command: string, reach = "its own project alpha (ALP)") =>
-  `This session works on ${reach}, not on ${named}. The user can widen this session to it by typing ${command}; you cannot run that command.`;
+const otherProject = (named: string, command: string, reach = OWN_REACH) =>
+  `This session's access covers ${reach}, not ${named}. The user can widen this session to it by typing ${command}; you cannot run that command.`;
 const STRANDED =
   "Without a project, and with no project the user added, this session can reach and hold no item. " +
   "The user can widen it to a project by typing /pboard KEY, or to every project by typing /pboard all, or hand it an item by typing /ptask KEY; you cannot run these commands.";
@@ -202,7 +204,7 @@ describe("a session in its own project only", () => {
     expect(await call("task_list", { project: "nowhere" })).toEqual({
       isError: true,
       text:
-        'No project "nowhere" that this session can name: it works on its own project alpha (ALP). ' +
+        'No project "nowhere" that this session can name: its access covers this session\'s project alpha (ALP) only. ' +
         "The user can widen this session to another project by typing /pboard KEY with that project's key, or to every project by typing /pboard all; you cannot run either command.",
     });
   });
@@ -212,7 +214,7 @@ describe("a session in its own project only", () => {
     expect(await call("task_read", { key: "ALP-2" })).toEqual({
       isError: true,
       text:
-        "ALP-2 was moved and is now BET-4 in the project beta (BET), outside this session's access: its own project alpha (ALP). " +
+        "ALP-2 was moved and is now BET-4 in the project beta (BET), outside this session's access, which covers this session's project alpha (ALP) only. " +
         "The user can hand it to this session by typing /ptask BET-4, or widen this session to its project by typing /pboard BET; you cannot run either command.",
     });
   });
@@ -248,7 +250,7 @@ describe("a session with added projects", () => {
 
   it("refuses another project with the command that keeps the added ones", async () => {
     const { call } = await added();
-    const reach = "its own project alpha (ALP) and beta (BET)";
+    const reach = "this session's project alpha (ALP) and the project its access adds, beta (BET)";
     expect(await call("task_read", { key: "GAM-1" })).toEqual({
       isError: true,
       text: outside("GAM-1", "gamma (GAM)", reach, "/pboard BET GAM"),
@@ -281,7 +283,11 @@ describe("a session with added projects", () => {
     });
     expect(await call("task_list", { project: "inbox" })).toEqual({
       isError: true,
-      text: otherProject("inbox (T)", "/pboard GAM BET T", "its own project alpha (ALP) and gamma (GAM, archived), beta (BET)"),
+      text: otherProject(
+        "inbox (T)",
+        "/pboard GAM BET T",
+        "this session's project alpha (ALP) and the projects its access adds, gamma (GAM, archived, so out of reach until restored) and beta (BET)",
+      ),
     });
     await store.restoreProject(gamma);
     expect((await call("task_read", { key: "GAM-1" })).text).toMatch(/^GAM-1: gamma task/);
@@ -359,7 +365,9 @@ describe("the backstop", () => {
     await hand(store, "ALP-1");
     const call = sessionTools(store, { cwd: "/work/beta", workspaceId: "w1", paseo: fakePaseo({}, { w1: "prj_a" }, ["w1"]) });
     const before = written();
-    expect((await call("task_list")).text).not.toContain("Released");
+    const answer = await call("task_list");
+    expect(answer.isError).toBe(false);
+    expect(answer.text).not.toContain("Released");
     expect(written()).toEqual(before);
     expect((await store.resolve("ALP-1"))?.assignee?.agentId).toBe("a1");
   });
@@ -493,7 +501,9 @@ describe.each(CAUSES)("a session without a project because $cause", ({ arrange, 
     const { store, beta, call } = await stranded();
     await add(store, "a1", beta);
     expect((await call("task_list")).text).toMatch(/^4 items: task\/epic, project beta, /);
-    expect((await call("task_read", { key: "ALP-1" })).text).toBe(outside("ALP-1", "alpha (ALP)", "beta (BET)", "/pboard BET ALP"));
+    expect((await call("task_read", { key: "ALP-1" })).text).toBe(
+      outside("ALP-1", "alpha (ALP)", "the project this session's access adds, beta (BET)", "/pboard BET ALP"),
+    );
     const unnamed = { isError: true, text: `${reason} Name a project instead of "current"; task_projects lists them.` };
     expect(await call("task_create", { title: "new" })).toEqual(unnamed);
     expect((await call("task_create", { title: "new", project: "beta" })).text).toMatch(/^Created:\nBET-5: new/);

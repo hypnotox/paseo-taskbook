@@ -7,7 +7,7 @@ import {
   type SessionAccess,
   type TaskProjectId,
 } from "../shared/projects";
-import { type AccessByKey, type AccessRequest, type Assignee, accessReach, type ReleasedItem, type Task } from "../shared/tasks";
+import type { AccessRequest, Assignee, ReleasedItem, Task } from "../shared/tasks";
 
 /*
  * The decisions behind a session's access in the apps, as plain functions the suite tests without
@@ -146,8 +146,11 @@ export function untoldText(untold: readonly string[]): string | null {
   return `The change stands, but telling ${untold.map((name) => `“${name}”`).join(", ")} what ${untold.length === 1 ? "it" : "they"} lost failed.`;
 }
 
-/** What the app says when an access was set but its agent could not be told; `retry` says how to tell it again. */
-export function accessUntoldText(access: AccessByKey, released: readonly string[], reason: string, retry: string): string {
-  const lost = released.length > 0 ? ` and no longer holds ${released.join(", ")}` : "";
-  return `This session's agent now reaches ${accessReach(access)}${lost}, but telling it failed (${reason}). ${retry}`;
+/**
+ * What the app says when an access was set but its agent could not be told: `reach` as the daemon
+ * says it, and `retry`, how to tell it again.
+ */
+export function accessUntoldText(reach: string, released: readonly string[], reason: string, retry: string): string {
+  const lost = released.length > 0 ? `; it no longer holds ${released.join(", ")}` : "";
+  return `This session's agent now reaches ${reach}${lost}, but telling it failed (${reason}). ${retry}`;
 }
