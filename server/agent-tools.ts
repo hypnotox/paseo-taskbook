@@ -47,13 +47,15 @@ const projectText = (project: Pick<Project, "name" | "key">) => `${project.name}
 
 /**
  * The project a `project` argument names: by its current or a former key as typed, else by its
- * name without regard to case. Throws with the projects that exist otherwise, so an agent can
- * correct itself; ids and root paths name nothing.
+ * name without regard to case; null when it names none. Ids and root paths name nothing.
  */
-function namedProject(projects: readonly Project[], reference: string): Project {
+function findProject(projects: readonly Project[], reference: string): Project | null {
   const wanted = reference.trim();
-  const found = projectOfKey(projects, wanted) ?? projects.find((project) => sameName(project.name, wanted));
-  if (found) return found;
+  return projectOfKey(projects, wanted) ?? projects.find((project) => sameName(project.name, wanted)) ?? null;
+}
+
+/** Throws with the projects that exist, so an agent can correct itself. */
+function unknownProject(projects: readonly Project[], reference: string): never {
   const known =
     projects.length > 0
       ? `Projects: ${projects.map(projectText).join(", ")}`
@@ -71,11 +73,24 @@ async function ownProject(context: AgentToolContext, store: TaskStore): Promise<
 /** What a `project` argument selects: one project, or everything. */
 type Scope = { kind: "project"; project: Project } | { kind: "all" };
 
+/**
+ * A key can spell one of the words (`ALL`, from a project named "Alloy"), and a key is upper-case
+ * as typed. So the words as written here win, then a project by key or name, and only then the
+ * words in another case.
+ */
 async function scopeOf(reference: string, context: AgentToolContext, store: TaskStore): Promise<Scope> {
-  const lower = reference.trim().toLowerCase();
-  if (lower === "all") return { kind: "all" };
-  if (lower === "current") return { kind: "project", project: await ownProject(context, store) };
-  return { kind: "project", project: namedProject(await store.projects(), reference) };
+  const typed = reference.trim();
+  const word = (text: string): Promise<Scope> | Scope | null => {
+    if (text === "all") return { kind: "all" };
+    if (text === "current") return ownProject(context, store).then((project) => ({ kind: "project", project }));
+    return null;
+  };
+  const exact = word(typed);
+  if (exact) return exact;
+  const projects = await store.projects();
+  const project = findProject(projects, typed);
+  if (project) return { kind: "project", project };
+  return word(typed.toLowerCase()) ?? unknownProject(projects, reference);
 }
 
 const inScope = (task: Task, scope: Scope) => scope.kind === "all" || task.projectId === scope.project.id;

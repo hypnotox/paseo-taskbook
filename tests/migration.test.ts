@@ -1,9 +1,9 @@
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { MIGRATIONS, migrate } from "../server/schema.ts";
+import { MIGRATIONS, migrate, schemaVersion } from "../server/schema.ts";
 import { TaskStore } from "../server/store.ts";
 import type { Project } from "../shared/projects.ts";
 import { describeEvent, USER } from "../shared/tasks.ts";
@@ -170,15 +170,16 @@ describe.each(DATABASES)("a database from schema version %i whose global board i
     for (const id of ids) expect(id).toMatch(/^tp_[0-9a-f]{12}$/);
   });
 
-  it("links each former Paseo project's board to that Paseo project, and the global board to none", () => {
+  it("links each former Paseo project's board to that Paseo project under its last stored name, and the global board to none", () => {
     const links = Object.fromEntries(projects.map((project) => [project.key, project.links]));
-    const unknown = { name: null, rootPath: null };
+    // The name is the one the items stored, without a key appended; the root path is not known yet.
+    const link = (paseoProjectId: string, name: string | null) => [{ paseoProjectId, name, rootPath: null }];
     expect(links).toEqual({
-      ALP: [{ paseoProjectId: "prj_a", ...unknown }],
-      BET: [{ paseoProjectId: "prj_b", ...unknown }],
-      GAM: [{ paseoProjectId: "prj_c", ...unknown }],
-      DEL: [{ paseoProjectId: "prj_d", ...unknown }],
-      EVE: [{ paseoProjectId: "prj_e", ...unknown }],
+      ALP: link("prj_a", "alpha renamed"),
+      BET: link("prj_b", "shared"),
+      GAM: link("prj_c", "Shared"),
+      DEL: link("prj_d", null),
+      EVE: link("prj_e", "Current"),
       ...(global === "empty" ? {} : { T: [] }),
     });
   });
@@ -322,6 +323,41 @@ describe("the migration to task projects", () => {
 
     const names = (await temp.open().projects()).map((project) => project.name).sort();
     expect(names).toEqual(["Web (TWO)", "web (ONE) (ONE)", "web (one) (SIX)"]);
+  });
+
+  it("appends the key to each reserved name, in any case", async () => {
+    const db = new DatabaseSync(temp.files.database);
+    for (const step of MIGRATIONS.slice(0, BEFORE)) step(db);
+    db.exec(`PRAGMA user_version = ${BEFORE}`);
+    db.exec("INSERT INTO boards (id, key) VALUES ('prj_a', 'ONE'), ('prj_b', 'TWO'), ('prj_c', 'SIX'), ('prj_d', 'TEN')");
+    const item = db.prepare(
+      "INSERT INTO items (board_id, number, title, status, project_name, created_at, updated_at) VALUES (?, 1, 'x', 'todo', ?, 't', 't')",
+    );
+    item.run("prj_a", "All");
+    item.run("prj_b", "own");
+    item.run("prj_c", "CURRENT");
+    item.run("prj_d", "allotment");
+    db.close();
+
+    const names = (await temp.open().projects()).map((project) => project.name).sort();
+    expect(names).toEqual(["All (ONE)", "CURRENT (SIX)", "allotment", "own (TWO)"]);
+  });
+
+  it("replaces a file left at the copy's name, such as a copy cut short, with a whole copy", async () => {
+    writeOldDatabase(temp.files.database, BEFORE, "with items");
+    mkdirSync(temp.files.backups, { recursive: true });
+    const copyPath = join(temp.files.backups, `taskbook-schema-${BEFORE}.db`);
+    writeFileSync(copyPath, "partial");
+    await temp.open().projects();
+
+    const copy = new DatabaseSync(copyPath, { readOnly: true });
+    try {
+      expect(schemaVersion(copy)).toBe(BEFORE);
+      expect(copy.prepare("SELECT count(*) AS n FROM boards WHERE id = 'prj_a'").get()?.n).toBe(1);
+    } finally {
+      copy.close();
+    }
+    expect(readdirSync(temp.files.backups).filter((name) => name.startsWith("taskbook-schema-"))).toEqual([`taskbook-schema-${BEFORE}.db`]);
   });
 
   it("keeps a global board whose items are all deleted, since its counter shows it had some", async () => {

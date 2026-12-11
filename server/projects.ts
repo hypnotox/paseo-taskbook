@@ -69,6 +69,13 @@ export async function sessionProject(
 
 /** Why a session has no task project, as its tools tell it. */
 export function noProjectReason(resolution: Exclude<ProjectResolution, { kind: "linked" }>, cwd: string): string {
-  if (resolution.kind === "none") return `Your cwd ${cwd} is in no Paseo project, so this session has no task project.`;
-  return "This session's folder is linked to no task project; the user can link it or create a project in the Paseo app.";
+  switch (resolution.kind) {
+    case "none":
+      return `Your cwd ${cwd} is in no Paseo project, so this session has no task project.`;
+    case "unlinked":
+      return "This session's folder is linked to no task project; the user can link it or create a project in the Paseo app.";
+    default:
+      // A new cause must get its own wording here.
+      return resolution satisfies never;
+  }
 }

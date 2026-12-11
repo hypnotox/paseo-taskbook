@@ -106,7 +106,7 @@ Drafts (`server/drafts.ts`) are kept by the daemon because plugin client code ha
 
 `backupDaily` copies the database with `VACUUM INTO` to `backups/taskbook-<local date>.db` once per day, at open and at the first hourly check after midnight, and keeps the newest 7. The copy is made after the open has migrated the database, so it never holds the schema from before an upgrade.
 
-Before an open runs any pending migration on an existing database, `backupBeforeUpgrade` copies it to `backups/taskbook-schema-<version>.db`, where the version is the schema the copy holds. The daily rotation matches only dated names, so it neither counts nor deletes this copy; it stays until the user removes it.
+Before an open runs any pending migration on an existing database, `backupBeforeUpgrade` copies it to `backups/taskbook-schema-<version>.db`, where the version is the schema the copy holds. The copy is written under another name and renamed when complete, and replaces a copy an earlier attempt at the same upgrade left. The daily rotation matches only dated names, so it neither counts nor deletes this copy; it stays until the user removes it.
 
 ## Running the store under the daemon's runtime
 

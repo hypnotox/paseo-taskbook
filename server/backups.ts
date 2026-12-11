@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
@@ -30,14 +30,20 @@ export function backupDaily(db: DatabaseSync, dir: string, now: Date, keep: numb
 
 /**
  * Copies the database as it is before a schema upgrade to `<dir>/taskbook-schema-<version>.db`,
- * where `version` is the schema the copy holds. The daily rotation neither counts nor deletes a
- * file of that name, so the copy stays until the user removes it. Returns its path, or null when
- * an earlier attempt at the same upgrade already made it.
+ * where `version` is the schema the copy holds, and returns that path. The daily rotation neither
+ * counts nor deletes a file of that name, so the copy stays until the user removes it.
+ *
+ * The copy is written under another name and renamed when complete, so a process killed halfway
+ * leaves no file that passes for the copy. A copy from an earlier attempt at the same upgrade is
+ * replaced: the database may have changed since.
  */
-export function backupBeforeUpgrade(db: DatabaseSync, dir: string, version: number): string | null {
+export function backupBeforeUpgrade(db: DatabaseSync, dir: string, version: number): string {
   mkdirSync(dir, { recursive: true });
   const target = join(dir, `taskbook-schema-${version}.db`);
-  if (existsSync(target)) return null;
-  db.prepare("VACUUM INTO ?").run(target);
+  const partial = `${target}.partial`;
+  // `VACUUM INTO` refuses a file that exists.
+  rmSync(partial, { force: true });
+  db.prepare("VACUUM INTO ?").run(partial);
+  renameSync(partial, target);
   return target;
 }

@@ -220,6 +220,18 @@ describe("the project argument", () => {
     }
   });
 
+  it("reads an upper-case word as the project with that key, when there is one", async () => {
+    const { store } = await temp.board();
+    const call = tools(store);
+    await call("task_create", { title: "here" });
+    // A one-word name starting "All" is suggested the key ALL.
+    const alloy = await store.createProject({ name: "Alloy" });
+    expect(alloy.key).toBe("ALL");
+    await call("task_create", { title: "there", project: "ALL" });
+    expect((await call("task_list", { project: "ALL" })).text).toMatch(/^1 item: task\/epic, project Alloy/);
+    expect((await call("task_list", { project: "all" })).text).toMatch(/^2 items: task\/epic, all projects/);
+  });
+
   it("never prints a project's id", async () => {
     const { store, alpha, beta } = await temp.board();
     const call = tools(store);

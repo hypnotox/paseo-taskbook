@@ -173,9 +173,12 @@ CREATE INDEX attachments_item ON attachments(item_id, id);
  * - Every board becomes a project with a new id. Its name is the newest stored name among its
  *   items (by creation), else its key. A name that is reserved or that several boards would share
  *   gets the key appended: `name (KEY)`.
- * - A board that belonged to a Paseo project gets one link to it.
+ * - A board that belonged to a Paseo project gets one link to it, named as its items last stored
+ *   that project's name, so the link can be recognized when Paseo no longer lists the project.
  * - The `global` board becomes the project "Global", without a link, when it has or ever had an
- *   item (items, former places, or a counter that moved). Otherwise it is removed.
+ *   item (items, former places, or a counter that moved; the plugin never wrote a former place
+ *   without moving the counter, so that clause only keeps hand-edited data from failing the
+ *   foreign keys). Otherwise it is removed.
  * - Drafts follow: a new-item draft moves to its board's new id, or is dropped with a board that
  *   is removed or never had a row. The project a draft's form names moves to the new id too; when
  *   it names none or no board, it becomes the draft's own project (an item draft: the item's).
@@ -216,6 +219,8 @@ function migrateToTaskProjects(db: DatabaseSync): void {
       oldId: String(row.id),
       key: String(row.key),
       used: Number(row.used) === 1,
+      // The name Paseo had for the board's project at an item's last save: the link's last-known name.
+      paseoName: text(row.stored_name)?.trim() ?? null,
       name: String(row.id) === GLOBAL ? "Global" : (text(row.stored_name)?.trim() ?? String(row.key)),
     }));
 
@@ -242,7 +247,9 @@ function migrateToTaskProjects(db: DatabaseSync): void {
     for (const table of ["board_former_keys", "items", "item_former_places"]) {
       db.prepare(`UPDATE ${table} SET board_id = ? WHERE board_id = ?`).run(id, board.oldId);
     }
-    if (board.oldId !== GLOBAL) db.prepare("INSERT INTO board_links (paseo_project_id, board_id) VALUES (?, ?)").run(board.oldId, id);
+    if (board.oldId !== GLOBAL) {
+      db.prepare("INSERT INTO board_links (paseo_project_id, board_id, name) VALUES (?, ?, ?)").run(board.oldId, id, board.paseoName);
+    }
   }
 
   const drafts = db

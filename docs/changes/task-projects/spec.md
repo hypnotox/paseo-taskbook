@@ -72,7 +72,7 @@ An item is **accessible** to a session when its project is not archived and the 
 
 "Every project" and "any project" leave out archived ones, as [Archive](#projects) says.
 
-- A `project` argument is `current`, a project's current or former key as typed, or else a name without regard to case; `all` where the table allows it. Project ids and root paths are not accepted, and ids are no longer shown to agents. Anything else, such as `global`, an id or a path, gets the unknown-project error, which lists the projects the session can name.
+- A `project` argument is `current`, a project's current or former key as typed, or else a name without regard to case; `all` where the table allows it. The two words are lower-case: `ALL` or `CURRENT` names the project with that key when there is one, and is read as the word otherwise. Project ids and root paths are not accepted, and ids are no longer shown to agents. Anything else, such as `global`, an id or a path, gets the unknown-project error, which lists the projects the session can name.
 - A session without a project and without the grant gets one answer from every tool, worded by cause: the folder is in no Paseo project; or the user can link it or create a project in the app; or its project is archived and the user can restore it. It can still work on items it holds.
 - A refusal for an item outside the session's reach names the item's project and says that the user can hand the item over with `/ptask KEY` or widen the session with `/pboard all`, and that the agent can run neither. A refusal for a project names `/pboard all` the same way.
 - An item's relations to items the session cannot access (a note's produced items) show the key only.
@@ -122,8 +122,8 @@ A session can always read, change, move into its own project, attach to, release
 ## Migration
 
 - A one-off copy of the database is made before the migration runs, under a name the daily rotation does not delete.
-- Every board becomes a project with a new id. Its name is the project name stored on its most recently created item, else its key. A name that is reserved, or that several boards would share, gets the key appended: `name (KEY)`.
-- Each board that belonged to a Paseo project gets one link to it. The link's name and root path are filled in when Paseo's project list is next read.
+- Every board becomes a project with a new id. Its name is the project name stored on its most recently created item that has one, else its key. A name that is reserved, or that several boards would share, gets the key appended: `name (KEY)`.
+- Each board that belonged to a Paseo project gets one link to it, with the name its items last stored as the link's last-known name. The name and root path are brought up to date when Paseo's project list is next read.
 - The global board becomes an ordinary project named "Global" with its key and no link when it has, or ever had, an item. Otherwise it is removed.
 - Every key that resolved before resolves to the same item after.
 - Drafts move to the new ids. An item's draft whose stored project is none or no longer a project takes the item's own project. A new-item draft for a board that is removed or never existed is dropped.
