@@ -4,11 +4,11 @@ import { describe, expect, it } from "vitest";
 import { taskTools } from "../server/agent-tools.ts";
 import type { TaskStore } from "../server/store.ts";
 import { MAX_ATTACHMENT_BYTES } from "../shared/attachments.ts";
-import { fakePaseo, tempStores, toolContext } from "./helpers.ts";
+import { fakePaseo, paseoId, tempStores, toolContext } from "./helpers.ts";
 
 const temp = tempStores();
 
-/** Calls the store's tools as a session working in project alpha (`prj_a`, `/work/alpha`), or in `cwd`. */
+/** Calls the store's tools as a session working in `/work/alpha`, the folder linked to project alpha, or in `cwd`. */
 function tools(store: TaskStore, cwd = "/work/alpha", agentId = "a1") {
   const byName = new Map(taskTools(store).map((tool) => [tool.name, tool]));
   const context = toolContext(agentId, cwd, fakePaseo({ a2: "other session" }));
@@ -22,7 +22,7 @@ function tools(store: TaskStore, cwd = "/work/alpha", agentId = "a1") {
 
 describe("task_list", () => {
   it("lists the own project's open tasks and epics, notes only when asked", async () => {
-    const store = temp.open();
+    const { store } = await temp.board();
     const call = tools(store);
     await call("task_create", { title: "open task" });
     await call("task_create", { title: "an epic", kind: "epic" });
@@ -44,14 +44,14 @@ describe("task_list", () => {
   });
 
   it("refuses a status filter that fits no listed kind", async () => {
-    const call = tools(temp.open());
+    const call = tools((await temp.board()).store);
     const result = await call("task_list", { status: ["processed"] });
     expect(result.isError).toBe(true);
     expect(result.text).toMatch(/never have status processed/);
   });
 
   it("leaves archived items out unless asked for them", async () => {
-    const store = temp.open();
+    const { store } = await temp.board();
     const call = tools(store);
     await call("task_create", { title: "old one", status: "done" });
     await store.archive(new Date(Date.now() + 15 * 24 * 60 * 60 * 1000), 14);
@@ -60,7 +60,7 @@ describe("task_list", () => {
   });
 
   it("lists the session's own items with mine", async () => {
-    const store = temp.open();
+    const { store } = await temp.board();
     const call = tools(store);
     await call("task_create", { title: "mine" });
     await call("task_create", { title: "not mine" });
@@ -73,10 +73,10 @@ describe("task_list", () => {
 
 describe("task_search", () => {
   it("finds notes and archived items in every project", async () => {
-    const store = temp.open();
+    const { store } = await temp.board();
     const call = tools(store);
     await call("task_create", { title: "apple note", kind: "note", project: "beta" });
-    await call("task_create", { title: "apple done", status: "done", project: "global" });
+    await call("task_create", { title: "apple done", status: "done", project: "inbox" });
     await store.archive(new Date(Date.now() + 15 * 24 * 60 * 60 * 1000), 14);
     const { text } = await call("task_search", { query: "apple" });
     expect(text).toMatch(/^2 items:/);
@@ -87,7 +87,7 @@ describe("task_search", () => {
 
 describe("task_read", () => {
   it("shows an epic with its progress and tasks, and a note with what it produced", async () => {
-    const store = temp.open();
+    const { store } = await temp.board();
     const call = tools(store);
     await call("task_create", { title: "the epic", kind: "epic" });
     await call("task_create", { title: "child", parent: "ALP-1", status: "done" });
@@ -104,13 +104,13 @@ describe("task_read", () => {
   });
 
   it("refuses a lower-case key and names an unknown one", async () => {
-    const call = tools(temp.open());
+    const call = tools((await temp.board()).store);
     expect(await call("task_read", { key: "alp-1" })).toMatchObject({ isError: true, text: expect.stringMatching(/is not a key/) });
     expect(await call("task_read", { key: "ALP-9" })).toMatchObject({ isError: true, text: "No item ALP-9 on the board." });
   });
 
   it("marks an archived item", async () => {
-    const store = temp.open();
+    const { store } = await temp.board();
     const call = tools(store);
     await call("task_create", { title: "old", status: "done" });
     await store.archive(new Date(Date.now() + 15 * 24 * 60 * 60 * 1000), 14);
@@ -120,7 +120,7 @@ describe("task_read", () => {
 
 describe("task_create and task_update", () => {
   it("create a note and a task in an epic, and remove the epic with parent none", async () => {
-    const store = temp.open();
+    const { store } = await temp.board();
     const call = tools(store);
     expect((await call("task_create", { title: "idea", kind: "note" })).text).toMatch(/^Created:\nALP-n1: idea\nkind: note\nstatus: open/);
     await call("task_create", { title: "epic", kind: "epic" });
@@ -131,7 +131,7 @@ describe("task_create and task_update", () => {
   });
 
   it("add produced keys to a note's links", async () => {
-    const store = temp.open();
+    const { store } = await temp.board();
     const call = tools(store);
     await call("task_create", { title: "idea", kind: "note" });
     await call("task_create", { title: "one" });
@@ -142,7 +142,7 @@ describe("task_create and task_update", () => {
   });
 
   it("record the agent as actor and refuse taking a held item without takeover, changing nothing", async () => {
-    const store = temp.open();
+    const { store } = await temp.board();
     await tools(store)("task_create", { title: "held" });
     await tools(store)("task_update", { key: "ALP-1", assign: "me" });
     const other = tools(store, "/work/alpha", "a3");
@@ -160,7 +160,7 @@ describe("task_create and task_update", () => {
 
 describe("task_delete", () => {
   it("names the tasks an epic leaves without one", async () => {
-    const call = tools(temp.open());
+    const call = tools((await temp.board()).store);
     await call("task_create", { title: "epic", kind: "epic" });
     await call("task_create", { title: "child", parent: "ALP-1" });
     const { text } = await call("task_delete", { key: "ALP-1" });
@@ -168,37 +168,171 @@ describe("task_delete", () => {
   });
 });
 
+describe("the project argument", () => {
+  it("takes a current or former key as typed, a name in any case, and current", async () => {
+    const { store, beta } = await temp.board();
+    const call = tools(store);
+    await store.setProjectKey(beta, "BX");
+    await call("task_create", { title: "by key", project: "BX" });
+    await call("task_create", { title: "by former key", project: "BET" });
+    await call("task_create", { title: "by name", project: "BeTa" });
+    await call("task_create", { title: "own", project: "current" });
+    expect((await store.list()).map((task) => task.key).sort()).toEqual(["ALP-1", "BX-1", "BX-2", "BX-3"]);
+    expect((await call("task_list", { project: "BX" })).text).toMatch(/^3 items: task\/epic, project beta, /);
+    expect((await call("task_search", { query: "by", project: " beta " })).text).toMatch(/^3 items: "by" in project beta/);
+  });
+
+  it("prefers a key to a name that reads the same", async () => {
+    const { store, beta } = await temp.board();
+    await store.renameProject(beta, "ALP");
+    const call = tools(store);
+    expect((await call("task_create", { title: "t", project: "ALP" })).text).toMatch(/^Created:\nALP-1: t/);
+    expect((await call("task_create", { title: "t", project: "alp" })).text).toMatch(/^Created:\nBET-1: t/);
+  });
+
+  it("names the projects by name and key for anything else: an id, a Paseo id, a path, a lower-case key, global", async () => {
+    const { store, alpha } = await temp.board();
+    const call = tools(store);
+    for (const project of [alpha, "prj_a", "/work/alpha", "bet", "global", "none", "nowhere"]) {
+      const result = await call("task_create", { title: "t", project });
+      expect(result.isError).toBe(true);
+      expect(result.text).toBe(
+        `No project "${project}". Name a project by its key or name. Projects: alpha (ALP), beta (BET), gamma (GAM), inbox (T).`,
+      );
+    }
+    expect((await call("task_update", { key: "T-1", project: "prj_b" })).isError).toBe(true);
+    expect(await store.list()).toEqual([]);
+    expect((await store.projects()).map((project) => project.name)).toEqual(["alpha", "beta", "gamma", "inbox"]);
+  });
+
+  it("allows all for listing and searching only", async () => {
+    const { store } = await temp.board();
+    const call = tools(store);
+    await call("task_create", { title: "here" });
+    await call("task_create", { title: "there", project: "beta" });
+    expect((await call("task_list", { project: "all" })).text).toMatch(/^2 items: task\/epic, all projects/);
+    expect((await call("task_search", { query: "e", project: "ALL" })).text).toMatch(/^2 items/);
+    for (const refused of [
+      await call("task_create", { title: "t", project: "all" }),
+      await call("task_update", { key: "ALP-1", project: "all" }),
+    ]) {
+      expect(refused).toEqual({ isError: true, text: 'An item belongs to one project, not "all".' });
+    }
+  });
+
+  it("never prints a project's id", async () => {
+    const { store, alpha, beta } = await temp.board();
+    const call = tools(store);
+    const created = await call("task_create", { title: "t" });
+    expect(created.text).toContain("\nproject: alpha (ALP)\n");
+    const moved = await call("task_update", { key: "ALP-1", project: "beta" });
+    expect(moved.text).toContain("\nproject: beta (BET)\n");
+    const texts = [
+      created,
+      moved,
+      await call("task_read", { key: "BET-1" }),
+      await call("task_list", { project: "all" }),
+      await call("task_projects"),
+    ];
+    for (const { text } of texts) {
+      for (const id of [alpha, beta, "prj_a", "prj_b"]) expect(text).not.toContain(id);
+    }
+    expect((await call("task_list", { project: "all" })).text).toContain("project: beta");
+  });
+
+  it("fails for current in a session without a project, by cause, and still takes a named project", async () => {
+    const { store } = await temp.board();
+    await store.unlinkProject(paseoId("prj_c"));
+    const unlinked = tools(store, "/work/gamma");
+    const noLink = await unlinked("task_list");
+    expect(noLink.isError).toBe(true);
+    expect(noLink.text).toMatch(
+      /^This session's folder is linked to no task project; the user can link it or create a project in the Paseo app\./,
+    );
+    expect(noLink.text).toContain("task_projects lists them");
+
+    const outside = tools(store, "/tmp/scratch");
+    const noFolder = await outside("task_create", { title: "t" });
+    expect(noFolder.isError).toBe(true);
+    expect(noFolder.text).toMatch(/^Your cwd \/tmp\/scratch is in no Paseo project, so this session has no task project\./);
+    expect(await store.list()).toEqual([]);
+
+    expect((await outside("task_create", { title: "named", project: "gamma" })).text).toMatch(/^Created:\nGAM-1: named/);
+    // `mine` looks in every project, so it needs no project of the session's own.
+    expect((await outside("task_list", { mine: true })).isError).toBe(false);
+  });
+
+  it("creates no project, whatever is named", async () => {
+    const store = temp.open();
+    const call = tools(store);
+    const result = await call("task_create", { title: "t", project: "alpha" });
+    expect(result).toEqual({
+      isError: true,
+      text: 'No project "alpha". Name a project by its key or name. There are no projects yet; the user creates them in the Paseo app.',
+    });
+    expect((await call("task_create", { title: "t" })).isError).toBe(true);
+    expect(await store.projects()).toEqual([]);
+  });
+});
+
 describe("task_projects", () => {
-  it("counts open tasks and notes per board and marks the own project", async () => {
-    const call = tools(temp.open());
+  it("lists the projects with key, counts and linked folders, and marks the session's own", async () => {
+    const { store, alpha } = await temp.board();
+    await store.linkProject(alpha, paseoId("prj_b"));
+    await store.linkProject(alpha, paseoId("prj_gone"));
+    const call = tools(store);
     await call("task_create", { title: "one" });
     await call("task_create", { title: "two", status: "done" });
     await call("task_create", { title: "idea", kind: "note" });
     const { text } = await call("task_projects");
-    expect(text).toContain("alpha (prj_a, /work/alpha): key ALP, 1 open task, 1 open note ← your project");
-    expect(text).toContain("beta (prj_b, /work/beta): no items yet, 0 open tasks, 0 open notes");
-    expect(text).toContain("global: key T, 0 open tasks, 0 open notes");
+    expect(text.split("\n")).toEqual([
+      "alpha (ALP): 1 open task, 1 open note; folders: /work/alpha, /work/beta, a folder Paseo does not list ← your project",
+      "beta (BET): 0 open tasks, 0 open notes; no linked folder",
+      "gamma (GAM): 0 open tasks, 0 open notes; folders: /work/gamma",
+      "inbox (T): 0 open tasks, 0 open notes; no linked folder",
+    ]);
+  });
+
+  it("says why a session has no project", async () => {
+    const { store } = await temp.board();
+    await store.unlinkProject(paseoId("prj_c"));
+    const unlinked = (await tools(store, "/work/gamma")("task_projects")).text.split("\n");
+    expect(unlinked).toHaveLength(5);
+    expect(unlinked.join("\n")).not.toContain("your project");
+    expect(unlinked[4]).toBe(
+      "This session's folder is linked to no task project; the user can link it or create a project in the Paseo app.",
+    );
+    const outside = (await tools(store, "/tmp/scratch")("task_projects")).text.split("\n");
+    expect(outside[4]).toBe("Your cwd /tmp/scratch is in no Paseo project, so this session has no task project.");
+  });
+
+  it("says when there is no project at all", async () => {
+    const { text } = await tools(temp.open())("task_projects");
+    expect(text.split("\n")).toEqual([
+      "There are no projects yet; the user creates them in the Paseo app.",
+      "This session's folder is linked to no task project; the user can link it or create a project in the Paseo app.",
+    ]);
   });
 });
 
 describe("task_attach", () => {
   it("copies a file named relative to the cwd and lists it in task_read", async () => {
-    const store = temp.open();
+    const { store } = await temp.board();
     const call = tools(store, temp.dir);
-    await call("task_create", { title: "t", project: "global" });
+    await call("task_create", { title: "t", project: "inbox" });
     writeFileSync(join(temp.dir, "shot.png"), "png");
     const attached = await call("task_attach", { key: "T-1", path: "shot.png", name: "screen.png" });
     expect(attached.text).toMatch(/^Attached screen\.png \(3 B\) to T-1, stored at /);
     const read = await call("task_read", { key: "T-1" });
     expect(read.text).toContain("- screen.png (image/png, 3 B): ");
     expect(read.text).toContain(temp.files.attachments);
-    expect((await call("task_list", { project: "global" })).text).toContain("1 attachment");
+    expect((await call("task_list", { project: "inbox" })).text).toContain("1 attachment");
   });
 
   it("refuses a folder, a missing file, an oversized file and an unknown key", async () => {
-    const store = temp.open();
+    const { store } = await temp.board();
     const call = tools(store, temp.dir);
-    await call("task_create", { title: "t", project: "global" });
+    await call("task_create", { title: "t", project: "inbox" });
     const huge = join(temp.dir, "huge.bin");
     writeFileSync(huge, "");
     truncateSync(huge, MAX_ATTACHMENT_BYTES + 1);

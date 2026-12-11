@@ -15,18 +15,20 @@ paths:
 
 Every test that opens a database gets its own temporary directory from `tempStores()` in `tests/helpers.ts`, which hands out `TaskStore`s and plain `DatabaseSync` connections on that directory and removes it after the test.
 
+A new database has no projects and nothing creates one implicitly, so `open()` gives an empty store. `board()` gives a store with the projects most tests work in: `alpha`, `beta` and `gamma` (keys `ALP`, `BET`, `GAM`), each linked to the Paseo project of the same name that `fakePaseo()` lists, and `inbox` with the key `T` and no link. Project ids are minted at random, so tests take them from `board()` instead of writing them down.
+
 `tests/server.test.ts` loads the real `index.server.ts`, which takes its data directory from `XDG_DATA_HOME` when the module loads. The file stubs that variable to a temporary directory before the dynamic import; keep any new test of `index.server.ts` in that file, or repeat the stub before importing it.
 
 ## Stand-ins for Paseo
 
-- `fakePaseo()` answers `projects.list` with three projects (`alpha`, `beta`, `gamma`, rooted at `/work/<name>`), has no workspaces, and knows the sessions passed to it. Boards therefore get the keys `ALP`, `BET` and `GAM`. `server/projects.ts` caches the project list for 15 seconds per process, so every test file must use the same project set.
+- `fakePaseo()` answers `projects.list` with three Paseo projects (`prj_a`, `prj_b` and `prj_c`, named `alpha`, `beta` and `gamma` and rooted at `/work/<name>`), and knows the sessions and workspaces passed to it. A session's cwd under `/work/alpha` therefore puts it in the project `alpha` of `board()`. `server/projects.ts` caches the project list for 15 seconds per process, so every test file must use the same set.
 - `toolContext()` builds an agent tool call's context; `tests/agent-tools.test.ts` parses each input with the tool's own schema before calling `execute`, as Paseo does.
 - `tests/server.test.ts` passes `contribute()` a stand-in server that records RPC handlers and hooks and serves settings the test controls.
 - Time-dependent archive checks pass the clock to `TaskStore.archive`. Where the server archives with the real clock, the test moves an item's events into the past with a hand edit.
 
 ## What the suite covers
 
-Store behavior (numbering, keys, moves, renames, claims and handoffs, history, epics, notes and links, drafts, archive, Restore and the archive page, backups, attachments and uploads), the schema migrations from each older version, the permission rules, the composer's attachment search and ticket text, the client's draft logic (`client/drafts.ts`), the agent tools, and the server's RPC handlers, settings and session hooks.
+Store behavior (projects and their links, numbering, keys, moves, renames, claims and handoffs, history, epics, notes and links, drafts, archive, Restore and the archive page, backups, attachments and uploads), the schema migrations from each older version, the permission rules, the composer's attachment search and ticket text, the client's draft logic (`client/drafts.ts`) and its choice of a new item's project (`client/projects.ts`), how a session's project is resolved, the agent tools, and the server's RPC handlers, settings and session hooks.
 
 ## Still checked by hand
 

@@ -5,7 +5,7 @@ import { taskTools } from "./server/agent-tools.js";
 import { ARCHIVE_CHECK_MS } from "./server/archive.js";
 import { Uploads } from "./server/attachments.js";
 import { attachmentReadApproval, ownToolApproval } from "./server/permissions.js";
-import { listProjects, nameResolver, projectOfAgent } from "./server/projects.js";
+import { paseoProjects, sessionProject } from "./server/projects.js";
 import { HeldError, message, TaskStore, UnknownKeyError } from "./server/store.js";
 import { attachSearchRpc, searchAttachments } from "./shared/attach.js";
 import {
@@ -17,27 +17,29 @@ import {
   uploadChunkRpc,
   uploadFinishRpc,
 } from "./shared/attachments.js";
+import type { ProjectResolution } from "./shared/projects.js";
 import { DEFAULT_SETTINGS, taskbookSettings } from "./shared/settings.js";
 import {
   archivedTasksRpc,
   assignTaskRpc,
-  type Boards,
   claimTaskRpc,
+  createProjectRpc,
   createTaskRpc,
   deleteTaskRpc,
   draftClearRpc,
   draftGetRpc,
   draftPutRpc,
-  GLOBAL_BOARD,
   getTaskRpc,
-  type Project,
-  projectsRpc,
+  linkProjectRpc,
+  paseoProjectsRpc,
   relatedTasksRpc,
+  renameProjectRpc,
   resolveTaskRpc,
   restoreTaskRpc,
-  setBoardKeyRpc,
+  setProjectKeyRpc,
   taskHistoryRpc,
   USER,
+  unlinkProjectRpc,
   updateTaskRpc,
   watchTasks,
 } from "./shared/tasks.js";
@@ -55,14 +57,18 @@ const report = (err: unknown) => console.error("taskbook:", message(err));
 /** Metadata paseo-continuity puts on the session that continues another after a handoff. */
 const PREDECESSOR_KEY = "paseo-continuity.predecessor";
 
-/** The lines every session gets, so a bare `HL-12` or `HL-n3` from the user leads to the board. */
-function guidance(project: Project | null, boards: Boards): string {
-  const own = project ? boards[project.id] : undefined;
-  const where = project
-    ? `This session's project is ${project.name}${own ? `, key ${own.key}` : ", which has no items yet"}.`
-    : "This session is in no Paseo project.";
+/**
+ * The lines every session gets, so a bare `HL-12` or `HL-n3` from the user leads to the board. The
+ * block is written when the session opens and a link can follow later, so a session without a
+ * project is pointed at `task_projects` for the state at the time.
+ */
+function guidance(own: ProjectResolution): string {
+  const where =
+    own.kind === "linked"
+      ? `This session's project is ${own.project.name}, key ${own.project.key}.`
+      : "This session's folder has no task project now; task_projects reports the current state.";
   return [
-    `The user keeps a task board in Paseo with tasks, epics and notes. Keys look like HL-12 for a task or epic and HL-n3 for a note (board key in capitals, then the number; the n marks a note). ${where} Global items use ${boards[GLOBAL_BOARD]?.key ?? "T"}.`,
+    `The user keeps a task board in Paseo with tasks, epics and notes. Keys look like HL-12 for a task or epic and HL-n3 for a note (board key in capitals, then the number; the n marks a note). ${where}`,
     "When the user mentions a key, read it with task_read. The task_* tools list, search, create and update items across projects; task_list leaves notes out unless asked for kind note. A task can belong to an epic on its board (parent); an epic's progress counts its done tasks. task_read lists an item's attached files (such as screenshots) with paths you can read; task_attach adds a local file to an item. Finished items are archived after a while: task_read and task_search still find them, task_list shows them with archived.",
     "Work on a task assigned to you: keep it current; when finished, set it to review (the user sets done). Do not take over an item another session holds unless the user says so.",
     "Notes are ideas the user wrote down quickly. To ingest one, process it to the end: discuss it with the user as far as needed, create the tasks or epics it calls for with task_create, then set the note to processed with task_update, passing their keys in produced; or set it discarded once the user agrees nothing should come of it.",
@@ -78,11 +84,23 @@ export default function contribute(server: PluginServerContext) {
   const toolNames = tools.map((tool) => tool.name);
 
   // Requests from the apps are the user's changes.
-  server.handle(createTaskRpc, (input, { paseo }) => store.create(input, nameResolver(paseo), USER));
-  server.handle(updateTaskRpc, ({ id, patch }, { paseo }) => store.update(id, patch, nameResolver(paseo), USER));
+  server.handle(createTaskRpc, (input) => store.create(input, USER));
+  server.handle(updateTaskRpc, ({ id, patch }) => store.update(id, patch, USER));
   server.handle(deleteTaskRpc, async ({ id }) => ({ deleted: await store.delete(id, USER) }));
   server.handle(assignTaskRpc, ({ id, assignee, takeover }) => store.assign(id, assignee, takeover, USER));
-  server.handle(setBoardKeyRpc, ({ projectId, key }) => store.setBoardKey(projectId, key));
+  // Projects are the user's alone to manage: agents have no tool for these.
+  server.handle(createProjectRpc, (input) => store.createProject(input));
+  server.handle(renameProjectRpc, ({ id, name }) => store.renameProject(id, name));
+  server.handle(setProjectKeyRpc, ({ id, key }) => store.setProjectKey(id, key));
+  server.handle(linkProjectRpc, async ({ id, paseoProjectId }, { paseo }) => {
+    await store.linkProject(id, paseoProjectId);
+    // The new link gets its folder's name and root path now; without Paseo's list, at the next read.
+    await paseoProjects(paseo, store).catch(report);
+    const linked = (await store.projects()).find((project) => project.id === id);
+    if (!linked) throw new Error(`Project ${id} does not exist.`);
+    return linked;
+  });
+  server.handle(unlinkProjectRpc, ({ paseoProjectId }) => store.unlinkProject(paseoProjectId));
   server.handle(taskHistoryRpc, async ({ id }) => ({ events: await store.history(id) }));
   server.handle(restoreTaskRpc, ({ id }) => store.restore(id, USER));
   server.handle(draftGetRpc, async ({ scope }) => ({ draft: await store.draft(scope) }));
@@ -94,7 +112,7 @@ export default function contribute(server: PluginServerContext) {
     await store.clearDraft(scope);
     return {};
   });
-  server.handle(projectsRpc, async (_input, { paseo }) => ({ projects: await listProjects(paseo) }));
+  server.handle(paseoProjectsRpc, async (_input, { paseo }) => ({ projects: await paseoProjects(paseo, store) }));
   server.handle(archivedTasksRpc, (input) => store.archived(input));
   server.handle(relatedTasksRpc, async ({ id }) => ({ items: await store.related(id) }));
   server.handle(getTaskRpc, async ({ id }) => ({ task: await store.get(id) }));
@@ -195,8 +213,7 @@ export default function contribute(server: PluginServerContext) {
     if (request.purpose !== "interactive") return;
     let note: string[] = [];
     try {
-      const [project, boards] = await Promise.all([projectOfAgent(paseo, request), store.boards()]);
-      note = [guidance(project, boards)];
+      note = [guidance(await sessionProject(paseo, request, store))];
     } catch (err) {
       report(err);
     }

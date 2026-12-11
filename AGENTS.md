@@ -1,6 +1,6 @@
 # Agent guide
 
-`paseo-taskbook` is a Paseo plugin that keeps a task board per Paseo project: tasks, epics that group them, and notes for quick ideas. You manage the board in the Paseo apps (desktop and phone), and agents read and change it through `task_*` tools. The repository root is the plugin, which Paseo compiles directly: `index.server.ts` and `server/` run in the daemon on Node's type stripping with a SQLite store (`node:sqlite`), `index.client.tsx` and `client/` render React Native UI in every app, and `shared/` holds the contracts both sides use. Subsystem guidance is in `docs/topics/`. Own correctness across desktop, phone and agents as well as the immediate change.
+`paseo-taskbook` is a Paseo plugin that keeps a task board per project: tasks, epics that group them, and notes for quick ideas. Projects are the taskbook's own, and Paseo's projects are linked to them. You manage the board in the Paseo apps (desktop and phone), and agents read and change it through `task_*` tools. The repository root is the plugin, which Paseo compiles directly: `index.server.ts` and `server/` run in the daemon on Node's type stripping with a SQLite store (`node:sqlite`), `index.client.tsx` and `client/` render React Native UI in every app, and `shared/` holds the contracts both sides use. Subsystem guidance is in `docs/topics/`. Own correctness across desktop, phone and agents as well as the immediate change.
 
 ## Repository rules
 

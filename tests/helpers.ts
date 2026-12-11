@@ -5,12 +5,42 @@ import { DatabaseSync } from "node:sqlite";
 import type { AgentToolContext } from "@getpaseo/plugin/server";
 import { afterEach, beforeEach } from "vitest";
 import { type StoreFiles, TaskStore } from "../server/store.ts";
+import { paseoProjectIdSchema, type TaskProjectId } from "../shared/projects.ts";
 import type { Actor } from "../shared/tasks.ts";
 
-/** Project names the tests' stand-in for Paseo knows; boards get keys from them (`alpha` → `ALP`). */
-const PROJECTS: Readonly<Record<string, string>> = { prj_a: "alpha", prj_b: "beta", prj_c: "gamma" };
+/** The Paseo projects the tests' stand-in for Paseo lists, by id; each is rooted at `/work/<name>`. */
+const PASEO_PROJECTS: Readonly<Record<string, string>> = { prj_a: "alpha", prj_b: "beta", prj_c: "gamma" };
 
-export const nameOf = async (projectId: string) => PROJECTS[projectId] ?? null;
+/** A Paseo project's id as the plugin types it. */
+export const paseoId = (id: string) => paseoProjectIdSchema.parse(id);
+
+/**
+ * A store with the projects most tests work in: `alpha` (key `ALP`), `beta` (`BET`) and `gamma`
+ * (`GAM`), each linked to the stand-in's Paseo project of the same name, and `inbox` (key `T`)
+ * without a link.
+ */
+interface Board {
+  store: TaskStore;
+  alpha: TaskProjectId;
+  beta: TaskProjectId;
+  gamma: TaskProjectId;
+  inbox: TaskProjectId;
+}
+
+/** Creates the projects of `Board` in the store. */
+async function seedProjects(store: TaskStore): Promise<Omit<Board, "store">> {
+  const linked = async (name: string, paseoProjectId: string) => {
+    const { id } = await store.createProject({ name });
+    await store.linkProject(id, paseoId(paseoProjectId));
+    return id;
+  };
+  return {
+    alpha: await linked("alpha", "prj_a"),
+    beta: await linked("beta", "prj_b"),
+    gamma: await linked("gamma", "prj_c"),
+    inbox: (await store.createProject({ name: "inbox", key: "T" })).id,
+  };
+}
 
 export const session = (agentId: string) => ({ agentId, title: `session ${agentId}` });
 
@@ -20,8 +50,10 @@ export interface TempStores {
   /** The temporary directory of the current test. */
   readonly dir: string;
   readonly files: StoreFiles;
-  /** A store on the current test's files, closed after the test. */
+  /** A store on the current test's files, closed after the test. A new database has no projects. */
   open(): TaskStore;
+  /** A store on the current test's files with the projects of `Board`, closed after the test. */
+  board(): Promise<Board>;
   /** A plain connection to the database, closed after the test, for hand edits and checks. */
   sqlite(): DatabaseSync;
 }
@@ -50,6 +82,14 @@ export function tempStores(): TempStores {
     attachments: join(dir, "attachments"),
   });
 
+  const open = () => {
+    const store = new TaskStore(files(), (err) => {
+      throw err;
+    });
+    closers.push(() => store.close());
+    return store;
+  };
+
   return {
     get dir() {
       return dir;
@@ -57,12 +97,10 @@ export function tempStores(): TempStores {
     get files() {
       return files();
     },
-    open() {
-      const store = new TaskStore(files(), (err) => {
-        throw err;
-      });
-      closers.push(() => store.close());
-      return store;
+    open,
+    async board() {
+      const store = open();
+      return { store, ...(await seedProjects(store)) };
     },
     sqlite() {
       const db = new DatabaseSync(files().database);
@@ -81,13 +119,13 @@ const paseoProject = ([projectId, name]: [string, string]) => ({
 });
 
 /**
- * A stand-in for the part of Paseo's API the plugin uses: the projects in `PROJECTS`, no
- * workspaces, and the sessions in `sessions` by id.
+ * A stand-in for the part of Paseo's API the plugin uses: the projects in `PASEO_PROJECTS`, the
+ * workspaces in `workspaces` (id to Paseo project id), and the sessions in `sessions` by id.
  */
-export function fakePaseo(sessions: Record<string, string> = {}): AgentToolContext["paseo"] {
+export function fakePaseo(sessions: Record<string, string> = {}, workspaces: Record<string, string> = {}): AgentToolContext["paseo"] {
   const paseo = {
-    projects: { list: async () => ({ projects: Object.entries(PROJECTS).map(paseoProject) }) },
-    workspaces: { ref: () => ({ refresh: async () => null }) },
+    projects: { list: async () => ({ projects: Object.entries(PASEO_PROJECTS).map(paseoProject) }) },
+    workspaces: { ref: (id: string) => ({ refresh: async () => (id in workspaces ? { projectId: workspaces[id] } : null) }) },
     agents: {
       ref: (id: string) => ({
         refresh: async () => (id in sessions ? { agent: { id, title: sessions[id] } } : null),
@@ -97,8 +135,8 @@ export function fakePaseo(sessions: Record<string, string> = {}): AgentToolConte
   return paseo as unknown as AgentToolContext["paseo"];
 }
 
-/** A tool call's context: a session with this id, working in `cwd`. */
-export function toolContext(agentId: string, cwd: string, paseo = fakePaseo()): AgentToolContext {
-  const hookAgent = { id: agentId, title: `session ${agentId}`, cwd, workspaceId: null, metadata: {} };
+/** A tool call's context: a session with this id, working in `cwd`, in the workspace `workspaceId` if any. */
+export function toolContext(agentId: string, cwd: string, paseo = fakePaseo(), workspaceId: string | null = null): AgentToolContext {
+  const hookAgent = { id: agentId, title: `session ${agentId}`, cwd, workspaceId, metadata: {} };
   return { agent: hookAgent as unknown as AgentToolContext["agent"], paseo, signal: new AbortController().signal };
 }

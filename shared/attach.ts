@@ -5,18 +5,7 @@ import {
   PluginAttachmentSearchPayloadSchema,
 } from "@getpaseo/plugin";
 import { z } from "zod";
-import {
-  attachedTicket,
-  byRecent,
-  epicOf,
-  type ItemRef,
-  isUnfinished,
-  KIND_LABEL,
-  matchesText,
-  STATUS_LABEL,
-  type Task,
-  ticketProject,
-} from "./tasks.js";
+import { attachedTicket, byRecent, epicOf, type ItemRef, isUnfinished, KIND_LABEL, matchesText, STATUS_LABEL, type Task } from "./tasks.js";
 
 /**
  * The composer's `+` menu searches the board through this RPC, once per keystroke. Paseo passes
@@ -79,14 +68,13 @@ function findAttachable(items: readonly Task[], query: string, limit = ATTACH_LI
  * beats sending the user to a browser or to a handler prompt for a made-up scheme.
  */
 function attachmentItem(task: Task, epic: ItemRef | null): PluginAttachmentItem {
-  const project = ticketProject(task);
   return {
     id: task.key,
     identifier: task.key,
     title: task.title,
-    subtitle: [KIND_LABEL[task.kind], STATUS_LABEL[task.status], project, ...(epic ? [`Epic ${epic.key}`] : [])].join(" · "),
+    subtitle: [KIND_LABEL[task.kind], STATUS_LABEL[task.status], task.projectName, ...(epic ? [`Epic ${epic.key}`] : [])].join(" · "),
     url: `paseo://taskbook/${encodeURIComponent(task.key)}`,
-    text: attachedTicket(task, project, epic),
+    text: attachedTicket(task, epic),
     resourceType: task.kind,
   };
 }

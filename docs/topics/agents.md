@@ -14,9 +14,17 @@ paths:
 
 ## What a session gets
 
-`agent.open.before` adds the `task_*` tools (`server/agent-tools.ts`) and a short guidance block (`guidance` in `index.server.ts`) to every interactive session; history loads get nothing. Sessions already open get them when they reopen. Plugin tools need `daemon.tools.enabled`. The guidance names the session's project and board key, the key formats, the rule to read a mentioned key with `task_read`, how to ingest a note, and how to treat a `/ptask KEY` message and an attached ticket the app did not run. Wording changes here change agent behavior across five harnesses; check them with real sessions (see [testing](testing.md)).
+`agent.open.before` adds the `task_*` tools (`server/agent-tools.ts`) and a short guidance block (`guidance` in `index.server.ts`) to every interactive session; history loads get nothing. Sessions already open get them when they reopen. Plugin tools need `daemon.tools.enabled`. The guidance names the session's project and its key, or says that the folder has no task project now and that `task_projects` reports the current state: the block is written when the session opens, and a link can follow later. It also gives the key formats, the rule to read a mentioned key with `task_read`, how to ingest a note, and how to treat a `/ptask KEY` message and an attached ticket the app did not run. Wording changes here change agent behavior across five harnesses; check them with real sessions (see [testing](testing.md)).
 
-Tools return errors as tool errors with a message the agent can act on (an unknown key, a status no listed kind can have, an ambiguous project with the known ones listed) instead of failing the call. A session's project is its workspace's project, else the project whose root holds its cwd (`server/projects.ts`, which caches Paseo's project list for 15 seconds).
+Tools return errors as tool errors with a message the agent can act on (an unknown key, a status no listed kind can have, an unknown project with the existing ones listed) instead of failing the call.
+
+## Projects in the tools
+
+- **A session's project** is the task project linked to its workspace's Paseo project, else to the Paseo project whose root holds its cwd, the deepest when roots nest (`sessionProject` in `server/projects.ts`, which caches Paseo's project list for 15 seconds). It is resolved on each call, so a link made while a session runs takes effect at once. A session has none when its folder is in no Paseo project or that Paseo project has no link.
+- **A `project` argument** is `current`, a project's current or former key as typed, else a name without regard to case; `all` where a tool lists or searches. Project ids and root paths name nothing, and no tool prints an id: a project reads `name (KEY)`. Anything else gets the unknown-project error, which lists the projects by name and key.
+- **`current` in a session without a project** fails with the cause (`noProjectReason`). A named project still works: sessions are not confined to their own project.
+- **`task_projects`** lists the projects with key, counts and linked folders by root path, marks the session's own, and says why a session has none.
+- Agents have no tool to create, rename, link or unlink projects; the user does that in the apps.
 
 ## Handing items over
 

@@ -1,8 +1,8 @@
 # paseo-taskbook
 
-A task board for every [Paseo](https://paseo.sh) project, in the Paseo apps on desktop and phone, shared with your agents. Write down an idea mid-prompt without putting it in the prompt, plan work as tasks and epics, and hand an item to an agent with `/ptask WEB-12` or by attaching it to a message. Agents read and change the same board through `task_*` tools.
+A task board for each of your projects in [Paseo](https://paseo.sh), in the Paseo apps on desktop and phone, shared with your agents. Write down an idea mid-prompt without putting it in the prompt, plan work as tasks and epics, and hand an item to an agent with `/ptask WEB-12` or by attaching it to a message. Agents read and change the same board through `task_*` tools.
 
-Each project has its own board, plus a global board for items without a project. There are three kinds of item:
+Each project has its own board, and every item belongs to one project. A project is the taskbook's own, with its own name and key. Paseo's projects, which are folders such as two checkouts of one repository, are linked to it, and sessions in any linked folder work on the same board. There are three kinds of item:
 
 - **Tasks:** Backlog → Todo → In progress → Review → Done, or Cancelled. **Review means the work is finished and waits for you**: agents set it, you set Done or send it back.
 - **Epics** group the tasks of one board, with the task statuses and a progress count.
@@ -28,9 +28,9 @@ Run `paseo plugin ls` to confirm `taskbook` is `running`. **Each app asks once w
 
 ## Using the board
 
-- **Open it** with **Tasks** in the sidebar or **Open task board** in the Command Center. **Tasks** and **Notes** switch between the two lists; filter by project, Global and text (keys too). The task list is grouped by status, with Done and Cancelled collapsed; **By epic** groups it by epic. The sidebar entry counts the items in Review across all projects.
+- **Open it** with **Tasks** in the sidebar or **Open task board** in the Command Center. **Tasks** and **Notes** switch between the two lists; filter by project and text (keys too). **New task** without a project filter asks for the project first when there are several. The task list is grouped by status, with Done and Cancelled collapsed; **By epic** groups it by epic. The sidebar entry counts the items in Review across all projects.
 - **Change a status** with the badge on the right of a row. Pressing the rest of the row opens the item read-only: its project, epic, source note, description as Markdown, attachments, progress or produced items, assignee, and its history. **Edit** opens the editor in place.
-- **In a session,** the pill above the composer shows the key of the item the session works on, or **Tasks** with the project's count of open tasks. It opens a dialog with the session's items, a new task (or **New note**) for the project, and the project's other unfinished work. From there you can **Assign to this session**, **Take over** or **Unassign**, and **Insert in prompt** puts `WEB-12 ("Title")` into the composer. The New workspace page has a **Tasks** field with the same dialog.
+- **In a session,** the pill above the composer shows the key of the item the session works on, or **Tasks** with the project's count of open tasks. The project is the one the session's folder is linked to; in a folder without one, the pill shows only while the session holds an item. It opens a dialog with the session's items, a new task (or **New note**) for the project, and the project's other unfinished work. From there you can **Assign to this session**, **Take over** or **Unassign**, and **Insert in prompt** puts `WEB-12 ("Title")` into the composer. The New workspace page has a **Tasks** field with the same dialog once the chosen folder is linked to a project.
 - **Drafts:** the editor keeps unsaved text in the daemon, so a plugin reload, an app restart or an accidental close loses at most the last half second of typing, and the desktop app and the phone share it. Reopening the item restores it with **Discard** to go back; Save, Delete and Discard clear it.
 - **History:** an item's changes show newest first with who made them (you, a session, or Paseo). The apps cannot revert a change; the old values stay in the database's event records (see [Your data](#your-data)). A deleted item is gone with its history.
 
@@ -49,11 +49,11 @@ Done and Cancelled tasks and epics, and Processed and Discarded notes, leave the
 
 ### Keys
 
-A task's or epic's key is its board's key and a number, `WEB-12`; a note's has an `n`, `WEB-n3`. Global items use `T`. **Numbers are never reused**, not after a delete or a move.
+A task's or epic's key is its project's key and a number, `WEB-12`; a note's has an `n`, `WEB-n3`. **Numbers are never reused**, not after a delete or a move.
 
-- **Board keys are upper-case:** `web-12` is not a key, and `/ptask` and the tools refuse it. The note marker may be typed `N`.
-- **A new board gets a suggested key** from the project name: the initials of a multi-word name (`paseo-continuity` → `PC`), else its first three letters (`webshop` → `WEB`). **Rename** it on the board while filtered to the project (or Global): 1–10 letters and digits, starting with a letter.
-- **Old keys keep working.** A renamed board keeps its former keys reserved, and an item moved to another board keeps answering to its old key.
+- **Project keys are upper-case:** `web-12` is not a key, and `/ptask` and the tools refuse it. The note marker may be typed `N`.
+- **A new project gets a suggested key** from its name: the initials of a multi-word name (`paseo-continuity` → `PC`), else its first three letters (`webshop` → `WEB`). **Rename** it on the board while filtered to the project: 1–10 letters and digits, starting with a letter.
+- **Old keys keep working.** A project keeps its former keys reserved, and an item moved to another project keeps answering to its old key.
 
 ## Handing items to agents
 
@@ -78,14 +78,14 @@ Every interactive session gets these tools and a few lines in its system prompt 
 
 | Tool | Does |
 |---|---|
-| `task_list` | Lists items, newest change first: by default the session project's tasks and epics in Backlog, Todo or In progress (Review excluded). `kind`, `status`, `mine`, `project` (`all`, `global`, a name, id or path) and `archived` narrow or widen it. |
+| `task_list` | Lists items, newest change first: by default the session project's tasks and epics in Backlog, Todo or In progress (Review excluded). `kind`, `status`, `mine`, `project` (`all`, or a project's key or name) and `archived` narrow or widen it. |
 | `task_search` | Finds items whose key, title or description contains every query word, in every project, status and kind, archived ones too. |
 | `task_read` | One item by key with its description, assignee, epic or tasks and progress, produced items, former keys, last changes, and attached files with their paths. |
 | `task_create` | Adds a task, epic or note, to the session's project unless told otherwise. |
 | `task_update` | Changes the fields passed, including `assign` (`me`, `none` or a session id), `parent` and a note's `produced` links. Taking a held item needs `takeover`. |
 | `task_attach` | Copies a local file to an item. |
 | `task_delete` | Deletes an item for good, with its files. |
-| `task_projects` | Lists the projects with their keys and counts of open tasks and notes. |
+| `task_projects` | Lists the projects with their keys, counts of open tasks and notes, and linked folders, and marks the session's own. |
 
 ## Your data
 
@@ -106,11 +106,7 @@ This replaces everything, the number counters too, so numbers given out since th
 
 ### Going back to an older version
 
-A version with a new database schema migrates the database when it first opens it, and an older version then refuses to open it. The day's backup is made after that migration, so **copy the database yourself before updating** across a schema change:
-
-```bash
-sqlite3 ~/.local/share/paseo-taskbook/taskbook.db ".backup '/somewhere/safe/taskbook.db'"
-```
+A version with a new database schema migrates the database when it first opens it, and an older version then refuses to open it. Before it migrates, the plugin copies the database to `backups/taskbook-schema-<n>.db`, where `<n>` is the schema version the copy holds. The daily rotation leaves that copy alone, so delete it yourself once you no longer need it.
 
 To go back, restore that copy (or an older day's) with `.restore` as above, then switch to the older version with `paseo plugin update taskbook --ref <tag or commit>`. Items and changes made since are lost.
 

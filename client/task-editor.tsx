@@ -1,6 +1,7 @@
 import { Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
+import type { Project, TaskProjectId } from "../shared/projects";
 import {
   type Actor,
   type Assignee,
@@ -11,7 +12,6 @@ import {
   isUnfinished,
   type Kind,
   keyLookup,
-  type Project,
   parseKey,
   resolveKey,
   sourcesOf,
@@ -136,7 +136,7 @@ function TaskForm({ theme, projects, target, onDone, onCancel, onInsert, heading
   const [title, setTitle] = useState(initial.title);
   const [description, setDescription] = useState(initial.description);
   const [status, setStatus] = useState<ItemStatus>(initial.status);
-  const [projectId, setProjectId] = useState<string | null>(initial.projectId);
+  const [projectId, setProjectId] = useState<TaskProjectId>(initial.projectId);
   const [parentId, setParentId] = useState<number | null>(initial.parentId);
   const [saving, setSaving] = useState(false);
   const [descriptionWidth, setDescriptionWidth] = useState(400);
@@ -175,12 +175,12 @@ function TaskForm({ theme, projects, target, onDone, onCancel, onInsert, heading
     writer.rebase(fields, isTask(stored) ? stored.updatedAt : null);
   };
 
-  // Only a task has an epic, and only one on its own board.
+  // Only a task has an epic, and only one in its own project.
   const changeKind = (next: Kind) => {
     setKind(next);
     if (next !== "task") setParentId(null);
   };
-  const changeProject = (next: string | null) => {
+  const changeProject = (next: TaskProjectId) => {
     setProjectId(next);
     const epic = items.find((item) => item.id === parentId);
     if (epic && epic.projectId !== next) setParentId(null);
@@ -322,13 +322,13 @@ function TaskForm({ theme, projects, target, onDone, onCancel, onInsert, heading
 /** A chip label cut to fit a phone's width. */
 const short = (text: string, max = 32) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
-/** A task's epic: none, or one of the unfinished epics on the task's board (plus the current one). */
+/** A task's epic: none, or one of the unfinished epics in the task's project (plus the current one). */
 function EpicPicker(props: {
   theme: Theme;
   items: readonly Task[];
   /** The item being edited, which cannot be its own epic (an epic turning into a task). */
   selfId: number | null;
-  projectId: string | null;
+  projectId: TaskProjectId;
   value: number | null;
   onChange(parentId: number | null): void;
 }) {
@@ -342,7 +342,7 @@ function EpicPicker(props: {
     <View>
       <Label theme={theme}>Epic</Label>
       {epics.length === 0 && value === null ? (
-        <Text style={{ fontSize: 12, color: theme.colors.foregroundMuted }}>No open epics on this board</Text>
+        <Text style={{ fontSize: 12, color: theme.colors.foregroundMuted }}>No open epics in this project</Text>
       ) : (
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
           <Chip theme={theme} label="None" selected={value === null} onPress={() => onChange(null)} />
@@ -379,7 +379,7 @@ export function EpicProgress({ theme, epic }: { theme: Theme; epic: Task }) {
 function ProducedLinks({ theme, note, items }: { theme: Theme; note: Task; items: readonly Task[] }) {
   const { colors } = theme;
   const toast = useToast();
-  const { boards } = useBoard();
+  const { projects } = useBoard();
   const [text, setText] = useState("");
   const [linking, setLinking] = useState(false);
   const linked = note.produced.flatMap((id) => items.filter((item) => item.id === id));
@@ -389,7 +389,7 @@ function ProducedLinks({ theme, note, items }: { theme: Theme; note: Task; items
       .then(() => toast.show(done, { variant: "success" }))
       .catch(failed);
   // An archived item is not on this client's board unless it is already related: the daemon knows it.
-  const find = async (ref: string) => resolveKey(items, boards, ref) ?? (await resolveTask(ref));
+  const find = async (ref: string) => resolveKey(items, projects, ref) ?? (await resolveTask(ref));
   const add = async () => {
     const ref = text.trim();
     if (!parseKey(ref)) {
@@ -567,18 +567,18 @@ export function AssigneeLine({ theme, task, session }: { theme: Theme; task: Tas
 function ProjectPicker(props: {
   theme: Theme;
   projects: readonly Project[];
-  value: string | null;
-  onChange(projectId: string | null): void;
+  value: TaskProjectId;
+  onChange(projectId: TaskProjectId): void;
 }) {
   const { theme, projects, value, onChange } = props;
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState("");
-  const current = value ? (projects.find((p) => p.id === value)?.name ?? value) : "Global (no project)";
+  const current = projects.find((p) => p.id === value)?.name ?? "Unknown project";
   const shown = useMemo(() => {
     const lower = filter.trim().toLowerCase();
     return lower ? projects.filter((p) => p.name.toLowerCase().includes(lower)) : projects;
   }, [projects, filter]);
-  const pick = (projectId: string | null) => {
+  const pick = (projectId: TaskProjectId) => {
     onChange(projectId);
     setOpen(false);
     setFilter("");
@@ -587,7 +587,7 @@ function ProjectPicker(props: {
     <View>
       <Label theme={theme}>Project</Label>
       <View style={{ flexDirection: "row", gap: 6, alignItems: "center" }}>
-        <Chip theme={theme} icon={value ? "Folder" : "Globe"} label={current} selected onPress={() => setOpen(!open)} />
+        <Chip theme={theme} icon="Folder" label={current} selected onPress={() => setOpen(!open)} />
         <Text style={{ fontSize: 12, color: theme.colors.foregroundMuted }}>{open ? "pick one below" : "change"}</Text>
       </View>
       {open ? (
@@ -603,7 +603,6 @@ function ProjectPicker(props: {
             />
           ) : null}
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-            <Chip theme={theme} icon="Globe" label="Global" selected={value === null} onPress={() => pick(null)} />
             {shown.map((p) => (
               <Chip key={p.id} theme={theme} label={p.name} selected={value === p.id} onPress={() => pick(p.id)} />
             ))}

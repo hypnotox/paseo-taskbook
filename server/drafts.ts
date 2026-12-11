@@ -3,13 +3,13 @@ import { z } from "zod";
 import { type Draft, type DraftScope, type FormFields, formFieldsSchema } from "../shared/tasks.js";
 
 /**
- * The `drafts` row a scope names: by item, or by board and series for a board's new item. The
- * column names are fixed here, never input.
+ * The `drafts` row a scope names: by item, or by project (`board_id`) and series for a project's
+ * new item. The column names are fixed here, never input.
  */
 function keyOf(scope: DraftScope): { columns: readonly string[]; values: SQLInputValue[] } {
   return "taskId" in scope
     ? { columns: ["item_id"], values: [scope.taskId] }
-    : { columns: ["board_id", "series"], values: [scope.boardId, scope.series] };
+    : { columns: ["board_id", "series"], values: [scope.projectId, scope.series] };
 }
 
 const matching = (columns: readonly string[]) => columns.map((column) => `${column} = ?`).join(" AND ");
@@ -28,7 +28,7 @@ export function readDraft(db: DatabaseSync, scope: DraftScope): Draft | null {
   };
 }
 
-/** Replaces the scope's draft. An item scope must name an existing item. */
+/** Replaces the scope's draft. An item scope must name an existing item; that a project scope names a project is the caller's check. */
 export function writeDraft(db: DatabaseSync, scope: DraftScope, fields: FormFields, baseUpdatedAt: string | null, at: string): void {
   const { columns, values } = keyOf(scope);
   db.prepare(

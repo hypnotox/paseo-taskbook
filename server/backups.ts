@@ -27,3 +27,17 @@ export function backupDaily(db: DatabaseSync, dir: string, now: Date, keep: numb
   for (const old of copies.slice(keep)) rmSync(join(dir, old));
   return made ? target : null;
 }
+
+/**
+ * Copies the database as it is before a schema upgrade to `<dir>/taskbook-schema-<version>.db`,
+ * where `version` is the schema the copy holds. The daily rotation neither counts nor deletes a
+ * file of that name, so the copy stays until the user removes it. Returns its path, or null when
+ * an earlier attempt at the same upgrade already made it.
+ */
+export function backupBeforeUpgrade(db: DatabaseSync, dir: string, version: number): string | null {
+  mkdirSync(dir, { recursive: true });
+  const target = join(dir, `taskbook-schema-${version}.db`);
+  if (existsSync(target)) return null;
+  db.prepare("VACUUM INTO ?").run(target);
+  return target;
+}

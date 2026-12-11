@@ -10,6 +10,7 @@ import {
 import { Action, ComposerPill, SidebarRow, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
+import { paseoProjectIdOf, projectOfPaseo } from "../shared/projects";
 import { isUnfinished, OPEN_STATUSES, type Task } from "../shared/tasks";
 import { BOARD_SCREEN } from "./board-screen";
 import { onNotice } from "./notices";
@@ -55,10 +56,12 @@ const reference = (task: Task) => `${task.key} ("${task.title}")`;
 
 /**
  * The pill above each agent's composer: the key of the item this session works on, else the
- * project's open-task count (tasks only, not epics or notes); pressing it opens the dialog.
+ * project's open-task count (tasks only, not epics or notes); pressing it opens the dialog. The
+ * project is the one linked to the workspace's Paseo project; without one the pill is hidden,
+ * unless the session holds an item.
  */
 export function TasksPill({ workspaceId, agentId, theme, openScreen }: PluginComposerPillItemProps) {
-  const projectId = useWorkspace(workspaceId, (w) => w.projectId);
+  const paseoProjectId = useWorkspace(workspaceId, (w) => w.projectId);
   const title = useAgent(agentId, (a) => a.title);
   const board = useBoard();
   const [composer] = useComposers({ agentId });
@@ -67,8 +70,10 @@ export function TasksPill({ workspaceId, agentId, theme, openScreen }: PluginCom
   useEffect(() => onNotice((target, text) => target === agentId && toast.error(text)), [agentId, toast]);
   const session = useMemo(() => ({ agentId, title: title ?? null }), [agentId, title]);
   const assigned = board.tasks.filter((t) => t.assignee?.agentId === agentId && isUnfinished(t));
-  if (!projectId && assigned.length === 0) return null;
-  const count = board.tasks.filter((t) => t.projectId === projectId && t.kind === "task" && OPEN_STATUSES.includes(t.status)).length;
+  const own = projectOfPaseo(board.projects, paseoProjectIdOf(paseoProjectId));
+  const project = own.kind === "linked" ? own.project : null;
+  if (!project && assigned.length === 0) return null;
+  const count = board.tasks.filter((t) => t.projectId === project?.id && t.kind === "task" && OPEN_STATUSES.includes(t.status)).length;
   const first = assigned[0];
   const label = first ? `${first.key}${assigned.length > 1 ? ` +${assigned.length - 1}` : ""}` : count > 0 ? `Tasks ${count}` : "Tasks";
   return (
@@ -83,24 +88,29 @@ export function TasksPill({ workspaceId, agentId, theme, openScreen }: PluginCom
         theme={theme}
         open={open}
         onOpenChange={setOpen}
-        projectId={projectId ?? null}
+        project={project}
         session={session}
         onInsert={composer ? (task) => composer.insertText(reference(task)) : undefined}
-        onOpenBoard={() => openScreen({ screenId: BOARD_SCREEN, params: projectId ? { project: projectId } : {} })}
+        onOpenBoard={() => openScreen({ screenId: BOARD_SCREEN, params: project ? { project: project.id } : {} })}
       />
     </>
   );
 }
 
-/** A Tasks field in the New workspace setup, for the chosen project or global tasks. */
+/**
+ * A Tasks field in the New workspace setup, for the task project linked to the chosen Paseo
+ * project; hidden while none is chosen or the chosen one has no link.
+ */
 export function NewWorkspaceTasks({ theme }: PluginNewWorkspaceItemProps) {
   const newWorkspace = useNewWorkspace();
-  const projectId = newWorkspace.project?.id ?? null;
+  const board = useBoard();
   const [open, setOpen] = useState(false);
+  const own = projectOfPaseo(board.projects, paseoProjectIdOf(newWorkspace.project?.id));
+  if (own.kind !== "linked") return null;
   return (
     <>
       <Action title="Tasks" icon="ListTodo" onPress={() => setOpen(true)} />
-      <TaskDialog theme={theme} open={open} onOpenChange={setOpen} projectId={projectId} />
+      <TaskDialog theme={theme} open={open} onOpenChange={setOpen} project={own.project} />
     </>
   );
 }

@@ -2,6 +2,7 @@ import { basename, resolve as resolvePath } from "node:path";
 import { type AgentToolContext, type AgentToolResult, defineAgentTool } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { MAX_ATTACHMENT_BYTES, sizeText } from "../shared/attachments.js";
+import { type Project, sameName } from "../shared/projects.js";
 import {
   type Actor,
   type Assignee,
@@ -16,6 +17,8 @@ import {
   NOTE_STATUSES,
   OPEN_NOTE_STATUSES,
   OPEN_STATUSES,
+  projectKeyOf,
+  projectOfKey,
   STATUSES,
   sourcesOf,
   statusesOf,
@@ -23,7 +26,7 @@ import {
   type TaskEvent,
   UNFINISHED_STATUSES,
 } from "../shared/tasks.js";
-import { findProject, listProjects, nameResolver, projectOfAgent } from "./projects.js";
+import { noProjectReason, sessionProject } from "./projects.js";
 import { message, type TaskStore, UnknownKeyError } from "./store.js";
 
 const STATUS_HELP =
@@ -33,46 +36,57 @@ const STATUS_HELP =
 const RECENT_EVENTS = 2;
 const KEY_HELP =
   "The item key: HL-12 for a task or epic, HL-n3 for a note. The board key is upper-case and case-sensitive (hl-12 is not a key); the note's n may be N.";
-const PROJECT_HELP =
-  'A project name, id (prj_…) or root path; "current" for your own workspace\'s project; "global" for items without a project';
+const PROJECT_HELP = "A project's key (the HL in HL-12) or its name; \"current\" for your own workspace's project";
 const KIND_HELP = "task (work), epic (groups a board's tasks) or note (a quick idea of the user's, to ingest into tasks or epics)";
 
 /** Tasks and epics: what `task_list` shows unless a kind is asked for. */
 const WORK_KINDS: readonly Kind[] = ["task", "epic"];
 
-/** What a `project` argument selects: one project, global items only, or everything. */
-type Scope = { kind: "project"; id: string; name: string } | { kind: "global" } | { kind: "all" };
+/** `webshop (WEB)`: a project by the two things a `project` argument can name it with. */
+const projectText = (project: Pick<Project, "name" | "key">) => `${project.name} (${project.key})`;
 
-async function scopeOf(reference: string, context: AgentToolContext): Promise<Scope> {
+/**
+ * The project a `project` argument names: by its current or a former key as typed, else by its
+ * name without regard to case. Throws with the projects that exist otherwise, so an agent can
+ * correct itself; ids and root paths name nothing.
+ */
+function namedProject(projects: readonly Project[], reference: string): Project {
+  const wanted = reference.trim();
+  const found = projectOfKey(projects, wanted) ?? projects.find((project) => sameName(project.name, wanted));
+  if (found) return found;
+  const known =
+    projects.length > 0
+      ? `Projects: ${projects.map(projectText).join(", ")}`
+      : "There are no projects yet; the user creates them in the Paseo app";
+  throw new Error(`No project "${reference}". Name a project by its key or name. ${known}.`);
+}
+
+/** The session's own project. Throws with the cause when it has none. */
+async function ownProject(context: AgentToolContext, store: TaskStore): Promise<Project> {
+  const own = await sessionProject(context.paseo, context.agent, store);
+  if (own.kind === "linked") return own.project;
+  throw new Error(`${noProjectReason(own, context.agent.cwd)} Name a project instead of "current"; task_projects lists them.`);
+}
+
+/** What a `project` argument selects: one project, or everything. */
+type Scope = { kind: "project"; project: Project } | { kind: "all" };
+
+async function scopeOf(reference: string, context: AgentToolContext, store: TaskStore): Promise<Scope> {
   const lower = reference.trim().toLowerCase();
   if (lower === "all") return { kind: "all" };
-  if (lower === "global" || lower === "none") return { kind: "global" };
-  if (lower === "current") {
-    const own = await projectOfAgent(context.paseo, context.agent);
-    if (!own) throw new Error(`Your cwd ${context.agent.cwd} is in no Paseo project; name the project, or use "global" or "all".`);
-    return { kind: "project", id: own.id, name: own.name };
-  }
-  const project = await findProject(context.paseo, reference);
-  return { kind: "project", id: project.id, name: project.name };
+  if (lower === "current") return { kind: "project", project: await ownProject(context, store) };
+  return { kind: "project", project: namedProject(await store.projects(), reference) };
 }
 
-function inScope(task: Task, scope: Scope): boolean {
-  if (scope.kind === "all") return true;
-  if (scope.kind === "global") return task.projectId === null;
-  return task.projectId === scope.id;
-}
+const inScope = (task: Task, scope: Scope) => scope.kind === "all" || task.projectId === scope.project.id;
 
-function describeScope(scope: Scope): string {
-  if (scope.kind === "all") return "all projects";
-  if (scope.kind === "global") return "global items";
-  return `project ${scope.name}`;
-}
+const describeScope = (scope: Scope) => (scope.kind === "all" ? "all projects" : `project ${scope.project.name}`);
 
-/** The project id a create or update stores: null for global. */
-async function projectIdOf(reference: string, context: AgentToolContext): Promise<string | null> {
-  const scope = await scopeOf(reference, context);
-  if (scope.kind === "all") throw new Error('An item belongs to one project or is "global", not "all".');
-  return scope.kind === "project" ? scope.id : null;
+/** The one project a create or a move names. */
+async function projectOf(reference: string, context: AgentToolContext, store: TaskStore): Promise<Project> {
+  const scope = await scopeOf(reference, context, store);
+  if (scope.kind === "all") throw new Error('An item belongs to one project, not "all".');
+  return scope.project;
 }
 
 function assigneeText(task: Task, self: string): string {
@@ -95,7 +109,7 @@ function summary(task: Task, items: readonly Task[], self: string): string {
   const parts = [`${task.key} [${task.status}]${kind} ${task.title}`];
   const epic = items.find((item) => item.id === task.parentId);
   if (epic) parts.push(`epic ${epic.key}`);
-  parts.push(`project: ${task.projectId ? (task.projectName ?? task.projectId) : "global"}`);
+  parts.push(`project: ${task.projectName}`);
   if (task.produced.length > 0) parts.push(`produced: ${task.produced.map(keyLookup(items)).filter(Boolean).join(", ")}`);
   if (task.assignee) parts.push(`assigned: ${assigneeText(task, self)}`);
   const files = task.attachments.length;
@@ -157,7 +171,7 @@ function full(
     `kind: ${task.kind}`,
     `status: ${task.status}`,
     ...(task.archivedAt ? [`archived: ${task.archivedAt} (off the board; a status that is not final brings it back)`] : []),
-    `project: ${task.projectId ? `${task.projectName ?? "?"} (${task.projectId})` : "global"}`,
+    `project: ${projectText({ name: task.projectName, key: projectKeyOf(task) })}`,
     ...relations(task, items),
     `assigned to: ${assigneeText(task, self)}`,
     ...(task.formerKeys.length > 0 ? [`former keys: ${task.formerKeys.join(", ")}`] : []),
@@ -255,7 +269,7 @@ export function taskTools(store: TaskStore) {
       }),
       execute: guarded(async (input, context) => {
         const self = context.agent.id;
-        const scope = input.mine && input.project === "current" ? ({ kind: "all" } as const) : await scopeOf(input.project, context);
+        const scope = input.mine && input.project === "current" ? ({ kind: "all" } as const) : await scopeOf(input.project, context, store);
         const kinds = input.kind ? [input.kind] : WORK_KINDS;
         if (input.status) checkStatuses(input.status, kinds);
         // Archived items are all in a final status, so the open-work default would find none.
@@ -280,7 +294,7 @@ export function taskTools(store: TaskStore) {
         ...filters,
       }),
       execute: guarded(async (input, context) => {
-        const scope = await scopeOf(input.project, context);
+        const scope = await scopeOf(input.project, context, store);
         const kinds: readonly Kind[] = input.kind ? [input.kind] : ["task", "epic", "note"];
         if (input.status) checkStatuses(input.status, kinds);
         const items = await store.list();
@@ -321,7 +335,7 @@ export function taskTools(store: TaskStore) {
       name: "task_create",
       title: "Create task",
       description:
-        "Add a task, epic or note to the user's Paseo task board. It goes to your own workspace's project unless you name another project or \"global\". A task can belong to an epic on the same board (parent).",
+        "Add a task, epic or note to the user's Paseo task board. It goes to your own workspace's project unless you name another project. A task can belong to an epic on the same board (parent).",
       input: z.object({
         title: z.string().min(1).describe("One line naming the work or idea."),
         description: z.string().default("").describe("Details, context and acceptance criteria; Markdown."),
@@ -331,9 +345,9 @@ export function taskTools(store: TaskStore) {
         parent: z.string().optional().describe("For a task: the key of its epic, on the same board."),
       }),
       execute: guarded(async ({ project, parent, ...input }, context) => {
-        const projectId = await projectIdOf(project, context);
+        const { id: projectId } = await projectOf(project, context, store);
         const parentId = parent === undefined ? null : await parentIdOf(store, parent);
-        const task = await store.create({ ...input, projectId, parentId }, nameResolver(context.paseo), actorOf(context));
+        const task = await store.create({ ...input, projectId, parentId }, actorOf(context));
         return `Created:\n${full(task, await store.list(), context.agent.id)}`;
       }),
     }),
@@ -362,7 +376,7 @@ export function taskTools(store: TaskStore) {
       }),
       execute: guarded(async ({ key, project, parent, produced, assign, takeover, ...patch }, context) => {
         const current = await resolved(store, key);
-        const projectId = project === undefined ? undefined : await projectIdOf(project, context);
+        const projectId = project === undefined ? undefined : (await projectOf(project, context, store)).id;
         const parentId = parent === undefined ? undefined : await parentIdOf(store, parent);
         const links =
           produced === undefined
@@ -370,12 +384,7 @@ export function taskTools(store: TaskStore) {
             : [...current.produced, ...(await Promise.all(produced.map((ref) => resolved(store, ref)))).map((item) => item.id)];
         // Assign first: an item held elsewhere stays unchanged.
         if (assign !== undefined) await store.assign(current.id, await assigneeOf(assign, context), takeover, actorOf(context));
-        const task = await store.update(
-          current.id,
-          { ...patch, projectId, parentId, produced: links },
-          nameResolver(context.paseo),
-          actorOf(context),
-        );
+        const task = await store.update(current.id, { ...patch, projectId, parentId, produced: links }, actorOf(context));
         return `Updated:\n${full(task, await store.list(), context.agent.id)}`;
       }),
     }),
@@ -398,25 +407,28 @@ export function taskTools(store: TaskStore) {
       name: "task_projects",
       title: "List task projects",
       description:
-        "List the Paseo projects that items can belong to, with each board's key and counts of open tasks and open notes, plus global items. Your own project is marked.",
+        "List the projects of the user's Paseo task board, with each one's key, counts of open tasks and open notes, and linked folders. Your own project is marked.",
       input: z.object({}),
       execute: guarded(async (_input, context) => {
-        const [projects, { tasks, boards }, own] = await Promise.all([
-          listProjects(context.paseo),
-          store.snapshot(),
-          projectOfAgent(context.paseo, context.agent),
-        ]);
-        const count = (projectId: string | null) => {
-          const here = tasks.filter((task) => task.projectId === projectId);
+        // The session's project first: resolving it brings the folders' paths up to date.
+        const own = await sessionProject(context.paseo, context.agent, store);
+        const { tasks, projects } = await store.snapshot();
+        const count = (project: Project) => {
+          const here = tasks.filter((task) => task.projectId === project.id);
           const open = here.filter((task) => task.kind === "task" && OPEN_STATUSES.includes(task.status)).length;
           const notes = here.filter((task) => task.kind === "note" && OPEN_NOTE_STATUSES.includes(task.status)).length;
           return `${open} open task${open === 1 ? "" : "s"}, ${notes} open note${notes === 1 ? "" : "s"}`;
         };
-        const key = (boardId: string) => (boards[boardId] ? `key ${boards[boardId].key}` : "no items yet");
-        const lines = projects.map(
-          (p) => `${p.name} (${p.id}, ${p.rootPath}): ${key(p.id)}, ${count(p.id)}${p.id === own?.id ? " ← your project" : ""}`,
-        );
-        lines.push(`global: ${key("global")}, ${count(null)}`);
+        const folders = (project: Project) =>
+          project.links.length > 0
+            ? `folders: ${project.links.map((link) => link.rootPath ?? "a folder Paseo does not list").join(", ")}`
+            : "no linked folder";
+        const lines = projects.map((project) => {
+          const mark = own.kind === "linked" && own.project.id === project.id ? " ← your project" : "";
+          return `${projectText(project)}: ${count(project)}; ${folders(project)}${mark}`;
+        });
+        if (lines.length === 0) lines.push("There are no projects yet; the user creates them in the Paseo app.");
+        if (own.kind !== "linked") lines.push(noProjectReason(own, context.agent.cwd));
         return lines.join("\n");
       }),
     }),

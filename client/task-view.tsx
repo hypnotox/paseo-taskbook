@@ -1,11 +1,12 @@
 import { Icon, Markdown, useToast } from "@getpaseo/plugin/client/ui";
 import { type ReactNode, useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { type Assignee, epicOf, KIND_LABEL, type Project, sourcesOf, type Task } from "../shared/tasks";
+import type { Project } from "../shared/projects";
+import { type Assignee, epicOf, KIND_LABEL, sourcesOf, type Task } from "../shared/tasks";
 import { AttachmentsSection, isImage } from "./attachments";
 import { restoreFrom } from "./drafts";
 import { ImageViewer } from "./image-viewer";
-import { clearDraft, loadDraft, projectLabel, restoreTask, useBoard } from "./store";
+import { clearDraft, loadDraft, restoreTask, useBoard } from "./store";
 import { AssigneeLine, EpicProgress, History, TaskEditor, useItemsAround, when } from "./task-editor";
 import { MoveTo, StatusBadge, useMove } from "./task-row";
 import { Button, Label, type Theme } from "./ui";
@@ -57,7 +58,6 @@ export function TaskPanel({ theme, projects, task, session, onInsert, editHeadin
   return (
     <TaskView
       theme={theme}
-      projects={projects}
       task={task}
       session={session}
       onInsert={onInsert}
@@ -101,7 +101,6 @@ function Fact({ theme, label, children }: { theme: Theme; label: string; childre
 /** The item read-only, showing only what is filled in; the status changes from its badge. */
 function TaskView(props: {
   theme: Theme;
-  projects: readonly Project[];
   task: Task;
   session?: Assignee | undefined;
   onInsert?: ((task: Task) => void) | undefined;
@@ -109,7 +108,7 @@ function TaskView(props: {
   onEdit(): void;
   onOpenImage(id: number): void;
 }) {
-  const { theme, projects, task, session, onInsert } = props;
+  const { theme, task, session, onInsert } = props;
   const { colors } = theme;
   const { archivedEpics } = useBoard();
   const items = useItemsAround(task);
@@ -170,21 +169,17 @@ function TaskView(props: {
         </Text>
       </View>
 
-      {task.projectId || epic || sources.length > 0 ? (
-        <View style={{ gap: 4 }}>
-          {task.projectId ? (
-            <Fact theme={theme} label="Project">
-              {projectLabel(projects, task)}
-            </Fact>
-          ) : null}
-          {epic ? <Fact theme={theme} label="Epic">{`${epic.key} · ${epic.title}`}</Fact> : null}
-          {sources.length > 0 ? (
-            <Fact theme={theme} label="From">
-              {sources.map((note) => `${note.key} · ${note.title}`).join("\n")}
-            </Fact>
-          ) : null}
-        </View>
-      ) : null}
+      <View style={{ gap: 4 }}>
+        <Fact theme={theme} label="Project">
+          {task.projectName}
+        </Fact>
+        {epic ? <Fact theme={theme} label="Epic">{`${epic.key} · ${epic.title}`}</Fact> : null}
+        {sources.length > 0 ? (
+          <Fact theme={theme} label="From">
+            {sources.map((note) => `${note.key} · ${note.title}`).join("\n")}
+          </Fact>
+        ) : null}
+      </View>
 
       {description ? <Markdown>{task.description}</Markdown> : null}
 

@@ -1,7 +1,7 @@
 ---
 type: Project Topic
 title: Task store
-description: How the daemon keeps the board in SQLite (tables, keys, history, archive, attachments, drafts, backups) and the rules the code keeps that SQLite does not; read before changing server/ storage code, shared/tasks.ts contracts, or the schema.
+description: How the daemon keeps projects and their items in SQLite (tables, keys, links to Paseo projects, history, archive, attachments, drafts, backups) and the rules the code keeps that SQLite does not; read before changing server/ storage code, the contracts in shared/tasks.ts and shared/projects.ts, or the schema.
 paths:
   - 'index.server.ts'
   - 'client/drafts.ts'
@@ -13,6 +13,7 @@ paths:
   - 'server/backups.ts'
   - 'server/drafts.ts'
   - 'shared/tasks.ts'
+  - 'shared/projects.ts'
   - 'shared/attachments.ts'
   - 'shared/settings.ts'
 ---
@@ -24,9 +25,20 @@ paths:
 ## Reads, writes and pushes
 
 - Every read goes to the database, inside one transaction, so a concurrent `sqlite3` edit is seen whole and agents' tools see hand edits at once.
-- Every change runs in one synchronous `BEGIN IMMEDIATE` transaction, so changes never interleave, also across connections. Project names are resolved from Paseo before the transaction starts, so a write never waits on Paseo. The busy timeout is 1 second: `node:sqlite` waits synchronously and blocks the plugin's thread meanwhile.
-- After a change that wrote anything, listeners get the snapshot the apps receive (`watchTasks`): every item on the board and every board. Archived items stay out, so the push does not grow with them; only the archived epics of tasks on the board go along as `archivedEpics` (id, key, title). Each epic's `progress` is counted over all its tasks, archived ones too, because clients lack them.
-- A new database is built under a temporary name with the global board `T`, then renamed into place, so a failed creation leaves nothing behind.
+- Every change runs in one synchronous `BEGIN IMMEDIATE` transaction, so changes never interleave, also across connections. No write asks Paseo for anything, so none waits on it. The busy timeout is 1 second: `node:sqlite` waits synchronously and blocks the plugin's thread meanwhile.
+- After a change that wrote anything, listeners get the snapshot the apps receive (`watchTasks`): every project with its links and every item on the board. Archived items stay out, so the push does not grow with them; only the archived epics of tasks on the board go along as `archivedEpics` (id, key, title). Each epic's `progress` is counted over all its tasks, archived ones too, because clients lack them.
+- A new database is built under a temporary name, then renamed into place, so a failed creation leaves nothing behind. It has no projects.
+
+## Projects and links
+
+A project is the taskbook's own: a name, a key, an id the store mints (`tp_…`) and its items. It is not a Paseo project. Paseo projects, which are checkouts and folders, are linked to it: any number per project, and each Paseo project to one project at most. The two ids are distinct branded types in `shared/projects.ts` (`TaskProjectId`, `PaseoProjectId`), so the compiler refuses one where the other is expected.
+
+- **Projects exist only once created.** `createProject` is the only call that makes one. Creating an item in, moving an item to, setting a key for, linking to, or saving a new-item draft for an id that is no project fails.
+- **Names** are trimmed, not empty, unique without regard to case, and never `all`, `own` or `current`, which the agents' tools read as `project` arguments (`nameProblem`).
+- **An item's `projectName` is its project's name when it is read.** It is not stored with the item, so a rename shows on every item at once and writes no event.
+- **A link keeps the Paseo project's last-known name and root path,** so a link to a Paseo project that Paseo no longer lists can still be recognized. `refreshLinks` updates them from Paseo's list and writes only when one differs; `paseoProjects` in `server/projects.ts` calls it on every read of the list.
+- **One rule maps a Paseo project to its project:** `projectOfPaseo` in `shared/projects.ts`, which the daemon and the apps both use. Its result names why there is none: the folder is in no Paseo project, or its Paseo project has no link.
+- The apps manage projects through the `taskbook.project.*` RPCs. Projects have no history: events belong to items.
 
 ## Schema
 
@@ -34,25 +46,31 @@ paths:
 
 | Table | Holds |
 |---|---|
-| `boards` | One row per project id plus `global`: key, `next_task` (shared by tasks and epics), `next_note` |
-| `board_former_keys` | Keys a board had before renames, in order |
-| `items` | Tasks, epics and notes (`kind`): board, series (`task` or `note`), number, `parent_id`, title, description, status, the project name at the last save, assignee, `released_from`, timestamps, `archived_at` |
+| `boards` | One row per project: id, name, key, `next_task` (shared by tasks and epics), `next_note` |
+| `board_former_keys` | Keys a project had before renames, in order |
+| `board_links` | The Paseo projects linked to a project, one row per Paseo project: its last-known name and root path, null until Paseo's list is read |
+| `items` | Tasks, epics and notes (`kind`): project (`board_id`), series (`task` or `note`), number, `parent_id`, title, description, status, assignee, `released_from`, timestamps, `archived_at` |
 | `item_links` | The tasks and epics a note produced; deleted with either item |
-| `item_former_places` | Board, series and number before each move |
+| `item_former_places` | Project, series and number before each move |
 | `events` | Every change: time, actor (`user`, `system` or an agent id), type, and the changed fields' old and new values as JSON. The `undoes` column is neither read nor written |
 | `attachments` | Files on items: name, type, size, sha256, an optional preview data URL, who added it and when |
-| `drafts` | The editor's unsaved fields per item, or per board and series for a new item |
+| `drafts` | The editor's unsaved fields per item, or per project and series for a new item |
 
-Keys are not stored: an item's key is its board's current key plus its number, with `n` before a note's (`formatKey`, `parseKey`, `resolveKey` in `shared/tasks.ts`). Its project id is its `board_id` except `global`. A key resolves through current and former board keys, then current and former places.
+The tables and columns named `board` hold projects: `boards` is the projects table, and every `board_id` is a project's id.
+
+Keys are not stored: an item's key is its project's current key plus its number, with `n` before a note's (`formatKey`, `parseKey`, `resolveKey` in `shared/tasks.ts`). A key resolves through current and former project keys, then current and former places.
+
+Events written before schema version 5, when a board was a Paseo project or the `global` board, hold a Paseo project id or null as `projectId` and a name or null as `projectName`. Nothing resolves them, so `changesSchema` reads both as plain text.
 
 ## Rules SQLite does not check
 
 The code (`validate` and friends in `server/store.ts`) keeps these, and a hand edit must too:
 
-- A board key is used by no other board, as a current or a former key.
+- A project's key is used by no other project, as a current or a former key.
+- A project's name is used by no other project in any case, and is not reserved. The index on `boards.name` refuses only names that differ in ASCII case.
 - `status` belongs to the item's kind: `backlog`, `todo`, `in_progress`, `review`, `done`, `cancelled` for tasks and epics, `open`, `processed`, `discarded` for notes. Another value makes every read fail with the parse error.
 - A note's series is `note`, a task's or epic's `task`; `kind` changes only between `task` and `epic`, and an epic with tasks stays an epic.
-- `parent_id` is set only on a task and names an epic on the same board.
+- `parent_id` is set only on a task and names an epic in the same project.
 - `item_links` go from a note to tasks and epics.
 - `next_task` and `next_note` only grow, so numbers are never reused.
 - `archived_at` is set only on an item in a final status. Clearing it by hand puts the item back until the next hourly check; use Restore in the apps or set a status instead.
@@ -87,6 +105,8 @@ Drafts (`server/drafts.ts`) are kept by the daemon because plugin client code ha
 ## Backups
 
 `backupDaily` copies the database with `VACUUM INTO` to `backups/taskbook-<local date>.db` once per day, at open and at the first hourly check after midnight, and keeps the newest 7. The copy is made after the open has migrated the database, so it never holds the schema from before an upgrade.
+
+Before an open runs any pending migration on an existing database, `backupBeforeUpgrade` copies it to `backups/taskbook-schema-<version>.db`, where the version is the schema the copy holds. The daily rotation matches only dated names, so it neither counts nor deletes this copy; it stays until the user removes it.
 
 ## Running the store under the daemon's runtime
 

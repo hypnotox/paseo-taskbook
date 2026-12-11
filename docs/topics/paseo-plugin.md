@@ -18,7 +18,9 @@ The repository root is the plugin, compiled by Paseo directly from `index.server
 
 - Client code renders React Native in every app (web, desktop, Android) with React supplied by Paseo; `react` is a development dependency for type checks only.
 - RPC and subscription contracts live in `shared/` (`shared/tasks.ts`, `shared/attachments.ts`, `shared/attach.ts`); RPC names must match `^[a-z][a-z0-9._-]*$`. Requests from the apps are recorded as the user's changes.
-- The client holds the pushed board (`client/store.ts`) and loads archived items on demand (`taskbook.archived`, `taskbook.related`, `taskbook.get`, `taskbook.resolve`).
+- The client holds the pushed board, which is every project with its links and every item on the board (`client/store.ts`), and loads archived items on demand (`taskbook.archived`, `taskbook.related`, `taskbook.get`, `taskbook.resolve`).
+- The apps name projects by task project id. Paseo hands the apps a Paseo project id (a workspace's, or the one chosen in New workspace), which `projectOfPaseo` in `shared/projects.ts` maps to the linked project. Where there is none, the composer pill is hidden unless the session holds an item, and the New workspace field is hidden.
+- Every item needs a project. Where an item is created without one to take from (the board's New button without a project filter, the Command Center's New note), the user picks one first, or takes the only one there is (`newItemStart` in `client/projects.ts`).
 - Logs: server output with `paseo plugin logs taskbook`; client errors in the app's own log.
 
 ## SDK limits and the designs they force

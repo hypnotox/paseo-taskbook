@@ -6,7 +6,7 @@ import { attachmentPath, Uploads } from "../server/attachments.ts";
 import type { TaskStore } from "../server/store.ts";
 import { DOWNLOAD_CHUNK_BYTES, MAX_ATTACHMENT_BYTES, UPLOAD_CHUNK_BYTES } from "../shared/attachments.ts";
 import { USER } from "../shared/tasks.ts";
-import { nameOf, tempStores } from "./helpers.ts";
+import { tempStores } from "./helpers.ts";
 
 const temp = tempStores();
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -37,9 +37,9 @@ describe("stored file names", () => {
 
 describe("uploads", () => {
   it("store the bytes in chunks with their hash, an event, and the item's updatedAt unchanged", async () => {
-    const store = temp.open();
+    const { store, inbox } = await temp.board();
     const uploads = new Uploads(temp.files.attachments);
-    const task = await store.create({ title: "with files" }, nameOf, USER);
+    const task = await store.create({ title: "with files", projectId: inbox }, USER);
     const bytes = randomBytes(UPLOAD_CHUNK_BYTES * 2 + 17);
 
     const attachment = await upload(store, uploads, task.id, "data.bin", bytes);
@@ -56,9 +56,9 @@ describe("uploads", () => {
   });
 
   it("are refused without leaving a staging file", async () => {
-    const store = temp.open();
+    const { store, inbox } = await temp.board();
     const uploads = new Uploads(temp.files.attachments);
-    const task = await store.create({ title: "t" }, nameOf, USER);
+    const task = await store.create({ title: "t", projectId: inbox }, USER);
     const begin = (size: number) => uploads.begin({ taskId: task.id, name: "f.bin", mime: "", size });
     const chunk = (bytes: number) => Buffer.alloc(bytes).toString("base64");
 
@@ -98,9 +98,9 @@ describe("previews and image reads", () => {
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
 
   it("give the stored preview, a small image's own bytes, and none for large images or other files", async () => {
-    const store = temp.open();
+    const { store, inbox } = await temp.board();
     const uploads = new Uploads(temp.files.attachments);
-    const task = await store.create({ title: "t" }, nameOf, USER);
+    const task = await store.create({ title: "t", projectId: inbox }, USER);
     const small = await upload(store, uploads, task.id, "dot.png", png, "image/png");
     expect(await store.thumbnail(small.id)).toBe(`data:image/png;base64,${png.toString("base64")}`);
 
@@ -119,9 +119,9 @@ describe("previews and image reads", () => {
   });
 
   it("read an image back in chunks that join into the whole file", async () => {
-    const store = temp.open();
+    const { store, inbox } = await temp.board();
     const uploads = new Uploads(temp.files.attachments);
-    const task = await store.create({ title: "t" }, nameOf, USER);
+    const task = await store.create({ title: "t", projectId: inbox }, USER);
     for (const size of [1000, DOWNLOAD_CHUNK_BYTES * 2, DOWNLOAD_CHUNK_BYTES * 3 + 17, 0]) {
       const bytes = randomBytes(size);
       const image = await upload(store, uploads, task.id, "shot.png", bytes, "image/png");
@@ -144,10 +144,10 @@ describe("previews and image reads", () => {
 
 describe("removing and keeping files", () => {
   it("removes a detached file with a `detached` event", async () => {
-    const store = temp.open();
+    const { store, inbox } = await temp.board();
     const uploads = new Uploads(temp.files.attachments);
-    const task = await store.create({ title: "t" }, nameOf, USER);
-    await store.update(task.id, { title: "renamed" }, nameOf, USER);
+    const task = await store.create({ title: "t", projectId: inbox }, USER);
+    await store.update(task.id, { title: "renamed" }, USER);
     const attachment = await upload(store, uploads, task.id, "a.txt", Buffer.from("a"));
     const path = store.attachmentPath(task.id, attachment);
 
@@ -160,16 +160,16 @@ describe("removing and keeping files", () => {
   });
 
   it("keeps files through a move and a key rename, and deletes them with their item only", async () => {
-    const store = temp.open();
+    const { store, alpha, beta } = await temp.board();
     const uploads = new Uploads(temp.files.attachments);
-    const task = await store.create({ title: "t", projectId: "prj_a" }, nameOf, USER);
-    const other = await store.create({ title: "o", projectId: "prj_a" }, nameOf, USER);
+    const task = await store.create({ title: "t", projectId: alpha }, USER);
+    const other = await store.create({ title: "o", projectId: alpha }, USER);
     const attachment = await upload(store, uploads, task.id, "a.txt", Buffer.from("a"));
     const kept = await upload(store, uploads, other.id, "b.txt", Buffer.from("b"));
     const path = store.attachmentPath(task.id, attachment);
 
-    await store.update(task.id, { projectId: "prj_b" }, nameOf, USER);
-    await store.setBoardKey("prj_b", "BX");
+    await store.update(task.id, { projectId: beta }, USER);
+    await store.setProjectKey(beta, "BX");
     expect(existsSync(path)).toBe(true);
     expect((await store.get(task.id))?.attachments.map((file) => file.id)).toEqual([attachment.id]);
 
@@ -181,8 +181,8 @@ describe("removing and keeping files", () => {
 
 describe("attaching a local file", () => {
   it("copies it and refuses folders, missing files and files over the limit", async () => {
-    const store = temp.open();
-    const task = await store.create({ title: "t" }, nameOf, USER);
+    const { store, inbox } = await temp.board();
+    const task = await store.create({ title: "t", projectId: inbox }, USER);
     const source = join(temp.dir, "shot.png");
     writeFileSync(source, "png");
     const attachment = await store.attachFile(task.id, source, "shot.png", { kind: "agent", agentId: "a1", title: "A" });

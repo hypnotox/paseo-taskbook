@@ -1,11 +1,10 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { useSyncExternalStore } from "react";
+import type { Project, TaskProjectId } from "../shared/projects";
 import {
   type Assignee,
   archivedTasksRpc,
   assignTaskRpc,
-  type Board,
-  type Boards,
   type CreateInput,
   claimTaskRpc,
   createTaskRpc,
@@ -18,12 +17,10 @@ import {
   type FormFields,
   getTaskRpc,
   type ItemRef,
-  type Project,
-  projectsRpc,
   relatedTasksRpc,
   resolveTaskRpc,
   restoreTaskRpc,
-  setBoardKeyRpc,
+  setProjectKeyRpc,
   type Task,
   type TaskEvent,
   taskHistoryRpc,
@@ -33,22 +30,22 @@ import {
 } from "../shared/tasks";
 
 /**
- * The client's copy of the board: the daemon pushes every item after each change, so the board,
- * the pills and the dialogs on every device show the same items. `tasks` holds tasks, epics and
- * notes, but no archived ones; those load on demand (`archivedTasks`, `relatedTasks`, `getTask`,
+ * The client's copy of the board: the daemon pushes every project and item after each change, so
+ * the board, the pills and the dialogs on every device show the same. `tasks` holds tasks, epics
+ * and notes, but no archived ones; those load on demand (`archivedTasks`, `relatedTasks`, `getTask`,
  * `resolveTask`), apart from the archived epics' keys and titles.
  */
 export interface BoardState {
   status: "loading" | "ready" | "error";
   error: string | null;
   tasks: readonly Task[];
-  boards: Readonly<Boards>;
+  /** Every task project with its links, by name. */
+  projects: readonly Project[];
   /** The archived epics of tasks in `tasks`, by key and title (`epicOf`). */
   archivedEpics: readonly ItemRef[];
-  projects: readonly Project[];
 }
 
-const EMPTY: BoardState = { status: "loading", error: null, tasks: [], boards: {}, archivedEpics: [], projects: [] };
+const EMPTY: BoardState = { status: "loading", error: null, tasks: [], projects: [], archivedEpics: [] };
 let state: BoardState = EMPTY;
 let client: PluginClientContext | null = null;
 const listeners = new Set<() => void>();
@@ -82,16 +79,6 @@ export function connected(): PluginClientContext {
   return client;
 }
 
-/** Re-reads Paseo's projects, for pickers and names. */
-export async function refreshProjects(): Promise<void> {
-  try {
-    const { projects } = await connected().rpc(projectsRpc, {});
-    set({ projects });
-  } catch (err) {
-    console.warn(`[taskbook] reading projects failed: ${message(err)}`);
-  }
-}
-
 export function createTask(input: CreateInput): Promise<Task> {
   return connected().rpc(createTaskRpc, input);
 }
@@ -109,8 +96,8 @@ export function assignTask(id: number, assignee: Assignee | null, takeover = fal
   return connected().rpc(assignTaskRpc, { id, assignee, takeover });
 }
 
-export function setBoardKey(projectId: string | null, key: string): Promise<Board> {
-  return connected().rpc(setBoardKeyRpc, { projectId, key });
+export function setProjectKey(id: TaskProjectId, key: string): Promise<Project> {
+  return connected().rpc(setProjectKeyRpc, { id, key });
 }
 
 /** The task's history, newest first. */
@@ -123,9 +110,9 @@ export function restoreTask(id: number): Promise<Task> {
   return connected().rpc(restoreTaskRpc, { id });
 }
 
-/** A page of archived items matching `query` on one board (a project id or `global`) or all (null). */
-export function archivedTasks(query: string, boardId: string | null, offset: number, limit: number) {
-  return connected().rpc(archivedTasksRpc, { query, boardId, offset, limit });
+/** A page of archived items matching `query` in one project, or in all (null). */
+export function archivedTasks(query: string, projectId: TaskProjectId | null, offset: number, limit: number) {
+  return connected().rpc(archivedTasksRpc, { query, projectId, offset, limit });
 }
 
 /** The archived items related to an item, which the pushed board leaves out. */
@@ -192,20 +179,13 @@ export function startStore(context: PluginClientContext): () => void {
   const handle = context.subscribe(
     watchTasks,
     {},
-    ({ tasks, boards, archivedEpics }) => set({ status: "ready", error: null, tasks, boards, archivedEpics }),
+    ({ tasks, projects, archivedEpics }) => set({ status: "ready", error: null, tasks, projects, archivedEpics }),
     { onClosed: ({ error }) => set({ status: "error", error: error ? error.message : "The task board closed" }) },
   );
   handle.ready.catch((err: unknown) => set({ status: "error", error: message(err) }));
-  void refreshProjects();
   return () => {
     handle();
     client = null;
     state = EMPTY;
   };
-}
-
-/** The project's current name, else the name the task remembered, else its id. */
-export function projectLabel(projects: readonly Project[], task: Pick<Task, "projectId" | "projectName">): string {
-  if (!task.projectId) return "Global";
-  return projects.find((p) => p.id === task.projectId)?.name ?? task.projectName ?? task.projectId;
 }

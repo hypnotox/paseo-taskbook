@@ -2,21 +2,11 @@ import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, Modal, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import {
-  type Board,
-  boardIdOf,
-  formatKey,
-  type ItemStatus,
-  isUnfinished,
-  KIND_LABEL,
-  matchesText,
-  STATUS_LABEL,
-  type Task,
-} from "../shared/tasks";
+import { type Project, type TaskProjectId, taskProjectIdSchema } from "../shared/projects";
+import { formatKey, type ItemStatus, isUnfinished, KIND_LABEL, matchesText, STATUS_LABEL, type Task } from "../shared/tasks";
 import { type ArchivedItems, useArchived } from "./archived";
-import type { NewTask } from "./drafts";
-import { getTask, projectLabel, refreshProjects, setBoardKey, useBoard } from "./store";
-import { TaskEditor } from "./task-editor";
+import { NewItemEditor } from "./new-item";
+import { getTask, setProjectKey, useBoard } from "./store";
 import { TaskRow } from "./task-row";
 import { TaskPanel } from "./task-view";
 import { Button, Chip, inputStyle, statusColor, type Theme } from "./ui";
@@ -24,12 +14,19 @@ import { Button, Chip, inputStyle, statusColor, type Theme } from "./ui";
 export const BOARD_SCREEN = "board";
 
 /**
- * Screen params: `project` is a project id, `global`, or absent for every project; `view` is
- * `tasks` or `notes`; a new `compose` value opens a new note, for the Command Center's New note.
- * The `archived` view lists archived items of every kind, loaded from the daemon on demand.
+ * Screen params: `project` is a task project's id, or absent for every project; `view` is `tasks`
+ * or `notes`; a new `compose` value opens a new note, for the Command Center's New note. The
+ * `archived` view lists archived items of every kind, loaded from the daemon on demand.
  */
-const GLOBAL = "global";
 type BoardView = "tasks" | "notes" | "archived";
+/** A new item to compose: in the filtered project, or in one the user picks first when there is no filter. */
+interface NewItem {
+  projectId: TaskProjectId | null;
+  note: boolean;
+}
+
+/** A screen param as a project id; null when the param is absent. */
+const projectParam = (param: string | undefined): TaskProjectId | null => (param ? taskProjectIdSchema.parse(param) : null);
 type Grouping = "status" | "epic";
 
 /** Task sections top to bottom: what waits for the user, then current work. */
@@ -46,20 +43,17 @@ const byStatusOrder = (a: Task, b: Task) => TASK_SECTIONS.indexOf(a.status) - TA
 
 export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
   const board = useBoard();
-  const [project, setProject] = useState<string | null>(params.project ?? null);
+  const [project, setProject] = useState<TaskProjectId | null>(projectParam(params.project));
   const [view, setView] = useState<BoardView>(params.view === "notes" ? "notes" : "tasks");
   const [grouping, setGrouping] = useState<Grouping>("status");
   const [query, setQuery] = useState("");
   // Sections the user opened or closed, against their default.
   const [toggled, setToggled] = useState<ReadonlySet<string>>(new Set());
-  const [editing, setEditing] = useState<Task | NewTask | null>(null);
+  const [editing, setEditing] = useState<Task | NewItem | null>(null);
   const toast = useToast();
   const { colors } = theme;
 
-  useEffect(() => {
-    void refreshProjects();
-  }, []);
-  useEffect(() => setProject(params.project ?? null), [params.project]);
+  useEffect(() => setProject(projectParam(params.project)), [params.project]);
   useEffect(() => {
     if (params.view === "notes" || params.view === "tasks") setView(params.view);
   }, [params.view]);
@@ -67,29 +61,19 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
   useEffect(() => {
     if (!params.compose) return;
     setView("notes");
-    setEditing({ projectId: params.project && params.project !== GLOBAL ? params.project : null, note: true });
+    setEditing({ projectId: projectParam(params.project), note: true });
   }, [params.compose]);
 
   const archived = useArchived(view === "archived", query, project, board.tasks);
 
   // Projects that have items in this view, plus the filtered one, so the filter row stays short.
   const projectChips = useMemo(() => {
-    const places: readonly Pick<Task, "projectId" | "projectName">[] =
-      view === "archived" ? archived.projects.map((p) => ({ projectId: p.id, projectName: p.name })) : board.tasks;
-    const ids = new Set(places.flatMap((t) => (t.projectId ? [t.projectId] : [])));
-    if (project && project !== GLOBAL) ids.add(project);
-    return [...ids]
-      .map((id) => ({
-        id,
-        name: projectLabel(board.projects, places.find((t) => t.projectId === id) ?? { projectId: id, projectName: null }),
-      }))
-      .sort((a, b) => a.name.localeCompare(b.name));
-  }, [view, archived.projects, board.tasks, board.projects, project]);
+    const ids = new Set(view === "archived" ? archived.projectIds : board.tasks.map((t) => t.projectId));
+    return board.projects.filter((p) => ids.has(p.id) || p.id === project);
+  }, [view, archived.projectIds, board.tasks, board.projects, project]);
+  const filtered = project === null ? null : (board.projects.find((p) => p.id === project) ?? null);
 
-  const inProject = useMemo(
-    () => board.tasks.filter((t) => (project === null ? true : project === GLOBAL ? t.projectId === null : t.projectId === project)),
-    [board.tasks, project],
-  );
+  const inProject = useMemo(() => board.tasks.filter((t) => project === null || t.projectId === project), [board.tasks, project]);
   const ofView = useMemo(() => inProject.filter((t) => (view === "notes" ? t.kind === "note" : t.kind !== "note")), [inProject, view]);
   const shown = useMemo(() => ofView.filter((t) => matchesText(t, query)), [ofView, query]);
   const openNotes = inProject.filter((t) => t.kind === "note" && isUnfinished(t)).length;
@@ -102,7 +86,6 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
     setToggled(next);
   };
 
-  const newTask: NewTask = { projectId: project && project !== GLOBAL ? project : null };
   // An archived item is not on the board: it comes from the loaded archive, or as it was last read.
   const openItem = editing && "id" in editing ? editing : null;
   const editingTask = openItem
@@ -130,12 +113,12 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
       live = false;
     };
   }, [left?.id]);
-  const newNote = !!editing && !("id" in editing) && !!editing.note;
+  const newItem = editing && !("id" in editing) ? editing : null;
   const pad = layout.compact ? 12 : 20;
   const rowProps = (task: Task) => ({
     theme,
     task,
-    project: project === null ? projectLabel(board.projects, task) : null,
+    project: project === null ? task.projectName : null,
     onOpen: () => setEditing(task),
   });
 
@@ -209,7 +192,7 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
               kind="primary"
               icon="Plus"
               label={layout.compact ? "New" : view === "notes" ? "New note" : "New task"}
-              onPress={() => setEditing(view === "notes" ? { ...newTask, note: true } : newTask)}
+              onPress={() => setEditing({ projectId: project, note: view === "notes" })}
             />
           </View>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
@@ -235,19 +218,11 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
           </View>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
             <Chip theme={theme} label="All projects" selected={project === null} onPress={() => setProject(null)} />
-            <Chip theme={theme} icon="Globe" label="Global" selected={project === GLOBAL} onPress={() => setProject(GLOBAL)} />
             {projectChips.map((p) => (
               <Chip key={p.id} theme={theme} label={p.name} selected={project === p.id} onPress={() => setProject(p.id)} />
             ))}
           </ScrollView>
-          {project !== null ? (
-            <BoardKey
-              key={project}
-              theme={theme}
-              projectId={project === GLOBAL ? null : project}
-              board={board.boards[boardIdOf(project === GLOBAL ? null : project)]}
-            />
-          ) : null}
+          {filtered ? <ProjectKey key={filtered.id} theme={theme} project={filtered} /> : null}
           {board.status === "error" ? <Text style={{ color: colors.statusDanger }}>{board.error}</Text> : null}
           {board.status === "loading" ? <Text style={{ color: colors.foregroundMuted }}>Loading tasks…</Text> : null}
 
@@ -264,7 +239,7 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
       </ScrollView>
 
       <Modal
-        title={editingTask ? `${KIND_LABEL[editingTask.kind]} ${editingTask.key}` : newNote ? "New note" : "New task"}
+        title={editingTask ? `${KIND_LABEL[editingTask.kind]} ${editingTask.key}` : newItem?.note ? "New note" : "New task"}
         open={editing !== null}
         onOpenChange={(open) => {
           if (!open) setEditing(null);
@@ -279,12 +254,13 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
               task={editingTask}
               onClosed={() => setEditing(null)}
             />
-          ) : editing ? (
-            <TaskEditor
-              key={newNote ? "draft-note" : "draft"}
+          ) : newItem && board.status === "ready" ? (
+            <NewItemEditor
+              key={newItem.note ? "draft-note" : "draft"}
               theme={theme}
               projects={board.projects}
-              target={editing as NewTask}
+              projectId={newItem.projectId}
+              note={newItem.note}
               onDone={() => setEditing(null)}
               onCancel={() => setEditing(null)}
             />
@@ -370,14 +346,14 @@ function EpicGroup(props: {
   );
 }
 
-/** The filtered board's key, such as HL in HL-12, with a rename field. */
-function BoardKey({ theme, projectId, board }: { theme: Theme; projectId: string | null; board: Board | undefined }) {
+/** The filtered project's key, such as HL in HL-12, with a rename field. */
+function ProjectKey({ theme, project }: { theme: Theme; project: Project }) {
   const { colors } = theme;
   const toast = useToast();
   const [editing, setEditing] = useState(false);
-  const [text, setText] = useState(board?.key ?? "");
+  const [text, setText] = useState(project.key);
   const save = () =>
-    setBoardKey(projectId, text)
+    setProjectKey(project.id, text)
       .then((saved) => {
         toast.show(`Key is now ${saved.key}`, { variant: "success" });
         setEditing(false);
@@ -401,21 +377,19 @@ function BoardKey({ theme, projectId, board }: { theme: Theme; projectId: string
       </View>
     );
   }
-  const former = board && board.formerKeys.length > 0 ? ` · formerly ${board.formerKeys.join(", ")}` : "";
-  const next = board
-    ? `Key ${board.key} · next ${formatKey(board.key, "task", board.next)}, note ${formatKey(board.key, "note", board.nextNote)}${former}`
-    : "The key is set with the first item";
+  const former = project.formerKeys.length > 0 ? ` · formerly ${project.formerKeys.join(", ")}` : "";
+  const next = `Key ${project.key} · next ${formatKey(project.key, "task", project.next)}, note ${formatKey(project.key, "note", project.nextNote)}${former}`;
   return (
     <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
       <Text style={{ fontSize: 12, color: colors.foregroundMuted, flexShrink: 1 }}>{next}</Text>
       <Pressable
         accessibilityRole="button"
         onPress={() => {
-          setText(board?.key ?? "");
+          setText(project.key);
           setEditing(true);
         }}
       >
-        <Text style={{ fontSize: 12, color: colors.accent }}>{board ? "Rename" : "Set key"}</Text>
+        <Text style={{ fontSize: 12, color: colors.accent }}>Rename</Text>
       </Pressable>
     </View>
   );

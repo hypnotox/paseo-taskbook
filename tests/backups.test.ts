@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { backupDaily } from "../server/backups.ts";
 import { USER } from "../shared/tasks.ts";
-import { nameOf, tempStores } from "./helpers.ts";
+import { tempStores } from "./helpers.ts";
 
 const temp = tempStores();
 
@@ -14,13 +14,13 @@ const day = (date: number) => new Date(2026, 11, date, 12);
 describe("daily backups", () => {
   it("are made when the store opens", async () => {
     const store = temp.open();
-    await store.boards();
+    await store.projects();
     expect(readdirSync(temp.files.backups)).toHaveLength(1);
   });
 
   it("make one copy per day and keep the newest 7", async () => {
-    const store = temp.open();
-    await store.create({ title: "kept in the copy" }, nameOf, USER);
+    const { store, inbox } = await temp.board();
+    await store.create({ title: "kept in the copy", projectId: inbox }, USER);
     const db = new DatabaseSync(temp.files.database);
     try {
       const dir = join(temp.dir, "daily");

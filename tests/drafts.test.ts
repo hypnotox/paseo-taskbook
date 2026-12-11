@@ -1,28 +1,32 @@
 import { describe, expect, it } from "vitest";
 import { DraftWriter, draftScopeOf, formOf, restoreFrom, type Schedule } from "../client/drafts.ts";
+import { taskProjectIdSchema } from "../shared/projects.ts";
 import type { Draft, FormFields } from "../shared/tasks.ts";
 import { USER } from "../shared/tasks.ts";
-import { nameOf, tempStores } from "./helpers.ts";
+import { tempStores } from "./helpers.ts";
 
 const temp = tempStores();
+
+/** A project id for the client's draft logic, which needs no store. */
+const PROJECT = taskProjectIdSchema.parse("tp_test");
 
 const fields = (title: string, overrides: Partial<FormFields> = {}): FormFields => ({
   kind: "task",
   title,
   description: "",
   status: "backlog",
-  projectId: null,
+  projectId: PROJECT,
   parentId: null,
   ...overrides,
 });
 
 describe("drafts in the store", () => {
-  it("keep an item's, a board's new task's and a board's new note's apart", async () => {
-    const store = temp.open();
-    const task = await store.create({ title: "stored" }, nameOf, USER);
+  it("keep an item's, a project's new task's and a project's new note's apart", async () => {
+    const { store, inbox } = await temp.board();
+    const task = await store.create({ title: "stored", projectId: inbox }, USER);
     const own = { taskId: task.id };
-    const newTask = { boardId: "global", series: "task" as const };
-    const newNote = { boardId: "global", series: "note" as const };
+    const newTask = { projectId: inbox, series: "task" as const };
+    const newNote = { projectId: inbox, series: "note" as const };
 
     await store.saveDraft(own, fields("typed"), task.updatedAt);
     await store.saveDraft(newTask, fields("new task"), null);
@@ -42,8 +46,8 @@ describe("drafts in the store", () => {
   });
 
   it("are no item changes: no push and no history", async () => {
-    const store = temp.open();
-    const task = await store.create({ title: "stored" }, nameOf, USER);
+    const { store, inbox } = await temp.board();
+    const task = await store.create({ title: "stored", projectId: inbox }, USER);
     let pushes = 0;
     store.onChange(() => pushes++);
     await store.saveDraft({ taskId: task.id }, fields("typed"), task.updatedAt);
@@ -53,8 +57,8 @@ describe("drafts in the store", () => {
   });
 
   it("go with their item, and only exist for items that do", async () => {
-    const store = temp.open();
-    const task = await store.create({ title: "stored" }, nameOf, USER);
+    const { store, inbox } = await temp.board();
+    const task = await store.create({ title: "stored", projectId: inbox }, USER);
     await store.saveDraft({ taskId: task.id }, fields("typed"), task.updatedAt);
     await store.delete(task.id, USER);
     expect(await store.draft({ taskId: task.id })).toBeNull();
@@ -62,16 +66,16 @@ describe("drafts in the store", () => {
   });
 
   it("read back a draft saved before kinds existed", async () => {
-    const store = temp.open();
-    await store.boards();
+    const { store, inbox } = await temp.board();
     temp
       .sqlite()
-      .prepare("INSERT INTO drafts (board_id, series, fields, base_updated_at, saved_at) VALUES ('global', 'task', ?, NULL, ?)")
+      .prepare("INSERT INTO drafts (board_id, series, fields, base_updated_at, saved_at) VALUES (?, 'task', ?, NULL, ?)")
       .run(
-        JSON.stringify({ title: "old", description: "", status: "todo", projectId: null, tagsText: "a, b" }),
+        inbox,
+        JSON.stringify({ title: "old", description: "", status: "todo", projectId: inbox, tagsText: "a, b" }),
         "2026-01-01T00:00:00.000Z",
       );
-    expect((await store.draft({ boardId: "global", series: "task" }))?.fields).toEqual(fields("old", { status: "todo" }));
+    expect((await store.draft({ projectId: inbox, series: "task" }))?.fields).toEqual(fields("old", { status: "todo", projectId: inbox }));
   });
 });
 
@@ -89,9 +93,9 @@ describe("restoring a draft in the editor", () => {
     expect(restoreFrom(draft("typed", "2025-12-31T00:00:00.000Z"), task)?.taskChanged).toBe(true);
   });
 
-  it("uses the board's scope and empty fields for a new item", () => {
-    expect(draftScopeOf({ projectId: "prj_a", note: true })).toEqual({ boardId: "prj_a", series: "note" });
-    expect(formOf({ projectId: null, note: true })).toEqual(fields("", { kind: "note", status: "open" }));
+  it("uses the project's scope and empty fields for a new item", () => {
+    expect(draftScopeOf({ projectId: PROJECT, note: true })).toEqual({ projectId: PROJECT, series: "note" });
+    expect(formOf({ projectId: PROJECT, note: true })).toEqual(fields("", { kind: "note", status: "open" }));
     expect(draftScopeOf(task)).toEqual({ taskId: 1 });
   });
 });

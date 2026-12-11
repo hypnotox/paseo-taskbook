@@ -1,18 +1,19 @@
 import type { PluginHandlerContext, PluginHookAgent } from "@getpaseo/plugin/server";
-import type { Project } from "../shared/tasks.js";
+import { type PaseoProject, type ProjectResolution, paseoProjectIdOf, paseoProjectIdSchema, projectOfPaseo } from "../shared/projects.js";
+import type { TaskStore } from "./store.js";
 
 type Paseo = PluginHandlerContext["paseo"];
 
 const TTL_MS = 15_000;
-let cache: { at: number; value: Promise<Project[]> } | null = null;
+let cache: { at: number; value: Promise<PaseoProject[]> } | null = null;
 
 /** Paseo's projects with their shown names, cached briefly. */
-export function listProjects(paseo: Paseo): Promise<Project[]> {
+function listPaseoProjects(paseo: Paseo): Promise<PaseoProject[]> {
   if (cache && Date.now() - cache.at < TTL_MS) return cache.value;
   const value = paseo.projects.list().then((result) =>
     result.projects
       .map((project) => ({
-        id: project.projectId,
+        id: paseoProjectIdSchema.parse(project.projectId),
         name: project.projectCustomName || project.projectDisplayName,
         rootPath: project.projectRootPath,
       }))
@@ -26,42 +27,48 @@ export function listProjects(paseo: Paseo): Promise<Project[]> {
   return value;
 }
 
-export function nameResolver(paseo: Paseo) {
-  return async (projectId: string) => (await listProjects(paseo)).find((p) => p.id === projectId)?.name ?? null;
+/**
+ * Paseo's projects, the folders a task project can be linked to. Every read also brings the
+ * links' last-known names and root paths in the store up to date, which writes only on a difference.
+ */
+export async function paseoProjects(paseo: Paseo, store: TaskStore): Promise<PaseoProject[]> {
+  const listed = await listPaseoProjects(paseo);
+  await store.refreshLinks(listed);
+  return listed;
 }
 
-/** The project of the agent's workspace, else the project whose root holds the agent's cwd. */
-export async function projectOfAgent(paseo: Paseo, agent: Pick<PluginHookAgent, "cwd" | "workspaceId">): Promise<Project | null> {
-  const projects = await listProjects(paseo);
-  if (agent.workspaceId) {
-    try {
-      const workspace = await paseo.workspaces.ref(agent.workspaceId).refresh();
-      const found = projects.find((p) => p.id === workspace?.projectId);
-      if (found) return found;
-    } catch {
-      // Fall back to the cwd.
-    }
-  }
-  const inside = projects.filter((p) => agent.cwd === p.rootPath || agent.cwd.startsWith(`${p.rootPath}/`));
+/** The Paseo project whose root holds `cwd`, the deepest when roots nest; null when none does. */
+export function paseoProjectAt(listed: readonly PaseoProject[], cwd: string): PaseoProject | null {
+  const inside = listed.filter((project) => cwd === project.rootPath || cwd.startsWith(`${project.rootPath}/`));
   return inside.sort((a, b) => b.rootPath.length - a.rootPath.length)[0] ?? null;
 }
 
 /**
- * Finds a project by id, name (case-insensitive) or root path. Throws with the known projects
- * when none or several match, so an agent can correct itself.
+ * The session's task project: the one linked to its workspace's Paseo project, else to the Paseo
+ * project whose root holds its cwd. Resolved on each call, so a link made while the session runs
+ * takes effect at once.
  */
-export async function findProject(paseo: Paseo, reference: string): Promise<Project> {
-  const projects = await listProjects(paseo);
-  const wanted = reference.trim();
-  const lower = wanted.toLowerCase();
-  const exact = projects.filter((p) => p.id === wanted || p.rootPath === wanted || p.name.toLowerCase() === lower);
-  const [match] = exact;
-  if (match && exact.length === 1) return match;
-  const known = projects.map((p) => `${p.name} (${p.id})`).join(", ");
-  if (exact.length > 1) {
-    throw new Error(
-      `"${reference}" names several projects; pass the id instead. Matches: ${exact.map((p) => `${p.name} (${p.id}, ${p.rootPath})`).join(", ")}`,
-    );
+export async function sessionProject(
+  paseo: Paseo,
+  agent: Pick<PluginHookAgent, "cwd" | "workspaceId">,
+  store: TaskStore,
+): Promise<ProjectResolution> {
+  const listed = await paseoProjects(paseo, store);
+  const projects = await store.projects();
+  if (agent.workspaceId) {
+    try {
+      const workspace = await paseo.workspaces.ref(agent.workspaceId).refresh();
+      const ofWorkspace = paseoProjectIdOf(workspace?.projectId);
+      if (ofWorkspace) return projectOfPaseo(projects, ofWorkspace);
+    } catch {
+      // Fall back to the cwd.
+    }
   }
-  throw new Error(`No project "${reference}". Known projects: ${known}`);
+  return projectOfPaseo(projects, paseoProjectAt(listed, agent.cwd)?.id ?? null);
+}
+
+/** Why a session has no task project, as its tools tell it. */
+export function noProjectReason(resolution: Exclude<ProjectResolution, { kind: "linked" }>, cwd: string): string {
+  if (resolution.kind === "none") return `Your cwd ${cwd} is in no Paseo project, so this session has no task project.`;
+  return "This session's folder is linked to no task project; the user can link it or create a project in the Paseo app.";
 }

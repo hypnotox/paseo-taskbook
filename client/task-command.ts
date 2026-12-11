@@ -1,5 +1,5 @@
 import type { PluginAgentCommandContext } from "@getpaseo/plugin/client";
-import { epicOf, type ItemRef, refOf, type Task, ticketProject, ticketPrompt } from "../shared/tasks";
+import { epicOf, type ItemRef, refOf, type Task, ticketPrompt } from "../shared/tasks";
 import { postNotice } from "./notices";
 import { claimTask, currentBoard, relatedTasks } from "./store";
 
@@ -53,7 +53,7 @@ async function run({ agent, args, paseo, rpc }: PluginAgentCommandContext & { ar
   const { task } = result;
   try {
     const epic = await epicOfClaimed(task);
-    await paseo.agents.ref(agent.id).send(ticketPrompt(task, ticketProject(task), extra, epic), { activeTurnBehavior: "queue" });
+    await paseo.agents.ref(agent.id).send(ticketPrompt(task, extra, epic), { activeTurnBehavior: "queue" });
   } catch (err) {
     throw new Error(`${task.key} is assigned to this session, but sending it failed (${message(err)}). Run /ptask ${task.key} again.`);
   }

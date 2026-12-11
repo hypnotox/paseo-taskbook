@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { TaskStore } from "../server/store.ts";
 import { searchAttachments } from "../shared/attach.ts";
 import { attachedTicket, ticketPrompt, USER } from "../shared/tasks.ts";
-import { nameOf, tempStores } from "./helpers.ts";
+import { tempStores } from "./helpers.ts";
 
 const temp = tempStores();
 
@@ -13,21 +13,23 @@ async function search(store: TaskStore, query: string): Promise<string[]> {
   return payload.items.map((item) => item.id);
 }
 
-/** A board `AX` with `count` tasks, AX-1 the oldest. */
-async function board(store: TaskStore, count: number) {
-  for (let n = 1; n <= count; n++) await store.create({ title: `task ${n}`, projectId: "prj_a" }, nameOf, USER);
-  await store.setBoardKey("prj_a", "AX");
+/** A store whose project `AX` has `count` tasks, AX-1 the oldest. */
+async function board(count: number): Promise<TaskStore> {
+  const { store, alpha } = await temp.board();
+  for (let n = 1; n <= count; n++) await store.create({ title: `task ${n}`, projectId: alpha }, USER);
+  await store.setProjectKey(alpha, "AX");
+  return store;
 }
 
 describe("attaching items: the search", () => {
   it("offers unfinished work and open notes only, also when asked by key", async () => {
-    const store = temp.open();
+    const { store, alpha, inbox } = await temp.board();
     const make = (title: string, kind: "task" | "epic" | "note", status: Parameters<TaskStore["create"]>[0]["status"]) =>
-      store.create({ title, kind, status, projectId: "prj_a" }, nameOf, USER);
+      store.create({ title, kind, status, projectId: alpha }, USER);
     await make("review", "task", "review");
     await make("epic", "epic", "todo");
     await make("open note", "note", "open");
-    await store.create({ title: "global" }, nameOf, USER);
+    await store.create({ title: "elsewhere", projectId: inbox }, USER);
     for (const [title, kind, status] of [
       ["done", "task", "done"],
       ["cancelled", "task", "cancelled"],
@@ -36,7 +38,7 @@ describe("attaching items: the search", () => {
     ] as const) {
       await make(title, kind, status);
     }
-    await store.create({ title: "archived", status: "done", projectId: "prj_a" }, nameOf, USER);
+    await store.create({ title: "archived", status: "done", projectId: alpha }, USER);
     await store.archive(new Date(Date.now() + 15 * 24 * 60 * 60 * 1000), 14);
 
     expect((await search(store, "")).sort()).toEqual(["ALP-1", "ALP-2", "ALP-n1", "T-1"]);
@@ -44,29 +46,27 @@ describe("attaching items: the search", () => {
   });
 
   it("ranks the exact key, then keys starting with the query, newest first, ignoring case and a leading #", async () => {
-    const store = temp.open();
-    await board(store, 17);
+    const store = await board(17);
     const expected = ["AX-1", "AX-17", "AX-16", "AX-15", "AX-14", "AX-13", "AX-12", "AX-11", "AX-10"];
     expect(await search(store, "AX-1")).toEqual(expected);
     expect(await search(store, "#ax-1")).toEqual(expected);
   });
 
   it("ranks a former key's exact match before a newer text match, and a title before a newer description", async () => {
-    const store = temp.open();
-    const moved = await store.create({ title: "moved", projectId: "prj_b" }, nameOf, USER);
-    await store.update(moved.id, { projectId: "prj_a" }, nameOf, USER);
-    await store.create({ title: "about BET-1", projectId: "prj_a" }, nameOf, USER);
+    const { store, alpha, beta } = await temp.board();
+    const moved = await store.create({ title: "moved", projectId: beta }, USER);
+    await store.update(moved.id, { projectId: alpha }, USER);
+    await store.create({ title: "about BET-1", projectId: alpha }, USER);
     expect(await search(store, "BET-1")).toEqual(["ALP-1", "ALP-2"]);
 
-    await store.create({ title: "red apple", projectId: "prj_a" }, nameOf, USER);
-    await store.create({ title: "fruit", description: "a red apple", projectId: "prj_a" }, nameOf, USER);
+    await store.create({ title: "red apple", projectId: alpha }, USER);
+    await store.create({ title: "fruit", description: "a red apple", projectId: alpha }, USER);
     expect(await search(store, "apple red")).toEqual(["ALP-3", "ALP-4"]);
     expect(await search(store, "apple green")).toEqual([]);
   });
 
   it("gives the 30 most recently changed items for an empty query, and at most 30 for any", async () => {
-    const store = temp.open();
-    await board(store, 32);
+    const store = await board(32);
     const recent = await search(store, "");
     expect(recent).toHaveLength(30);
     expect(recent[0]).toBe("AX-32");
@@ -74,9 +74,9 @@ describe("attaching items: the search", () => {
   });
 
   it("describes an item with its key, kind, status, project, epic and link", async () => {
-    const store = temp.open();
-    const epic = await store.create({ title: "the epic", kind: "epic", projectId: "prj_a" }, nameOf, USER);
-    await store.create({ title: "child", projectId: "prj_a", parentId: epic.id }, nameOf, USER);
+    const { store, alpha } = await temp.board();
+    const epic = await store.create({ title: "the epic", kind: "epic", projectId: alpha }, USER);
+    await store.create({ title: "child", projectId: alpha, parentId: epic.id }, USER);
     const [item] = searchAttachments(await store.snapshot(), "ALP-2").items;
     expect(item).toMatchObject({
       id: "ALP-2",
@@ -90,24 +90,25 @@ describe("attaching items: the search", () => {
   });
 
   it("names an archived epic", async () => {
-    const store = temp.open();
-    const epic = await store.create({ title: "old epic", kind: "epic", status: "done" }, nameOf, USER);
-    await store.create({ title: "child", parentId: epic.id }, nameOf, USER);
+    const { store, inbox } = await temp.board();
+    const epic = await store.create({ title: "old epic", kind: "epic", status: "done", projectId: inbox }, USER);
+    await store.create({ title: "child", parentId: epic.id, projectId: inbox }, USER);
     await store.archive(new Date(Date.now() + 15 * 24 * 60 * 60 * 1000), 14);
     const [item] = searchAttachments(await store.snapshot(), "T-2").items;
-    expect(item?.subtitle).toBe("Task · Backlog · global · Epic T-1");
+    expect(item?.subtitle).toBe("Task · Backlog · inbox · Epic T-1");
   });
 });
 
 describe("tickets", () => {
   it("tell an agent to run a task or an epic and to ingest a note", async () => {
-    const store = temp.open();
-    const task = await store.create({ title: "work", description: "do it" }, nameOf, USER);
-    const note = await store.create({ title: "idea", kind: "note" }, nameOf, USER);
+    const { store, inbox } = await temp.board();
+    const task = await store.create({ title: "work", description: "do it", projectId: inbox }, USER);
+    const note = await store.create({ title: "idea", kind: "note", projectId: inbox }, USER);
     await store.attachFile(task.id, import.meta.filename, "spec.ts", USER);
     const withFile = (await store.get(task.id)) ?? task;
 
-    const run = attachedTicket(withFile, "global");
+    const run = attachedTicket(withFile);
+    expect(run).toContain("Task · Backlog · Project: inbox");
     expect(run).toContain("The user attached ticket T-1 from their Paseo task board to this message, to run it.");
     expect(run).toContain('task_update T-1 with assign "me" and status in_progress');
     expect(run).toContain("If another session holds it, the update fails: do not take it over");
@@ -115,17 +116,17 @@ describe("tickets", () => {
     expect(run).toContain("Attached files (task_read T-1 gives their paths");
     expect(run).toContain("## Run it");
 
-    const ingest = attachedTicket(note, "global");
+    const ingest = attachedTicket(note);
     expect(ingest).toContain("to ingest it.");
     expect(ingest).toContain('assign "me"; leave its status open');
     expect(ingest).toContain("Do not implement anything.");
     expect(ingest).toContain("set T-n1 to processed with task_update, passing their keys in produced");
     expect(ingest).toContain("set it to discarded once the user agrees");
 
-    const prompt = ticketPrompt(withFile, "global", "  only the tests  ");
+    const prompt = ticketPrompt(withFile, "  only the tests  ");
     expect(prompt).toContain("You are now assigned ticket T-1 from the user's Paseo task board; it is set to In progress.");
     expect(prompt).toContain("## From the user\nonly the tests");
     expect(prompt).toContain("## Run it");
-    expect(ticketPrompt(note, "global", "")).toContain("## Ingest it");
+    expect(ticketPrompt(note, "")).toContain("## Ingest it");
   });
 });

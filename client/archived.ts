@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { TaskProjectId } from "../shared/projects";
 import type { Task } from "../shared/tasks";
 import { archivedTasks } from "./store";
 
@@ -12,8 +13,8 @@ interface ArchivedPage {
   items: readonly Task[];
   /** How many archived items match in all. */
   total: number;
-  /** Every project with archived items, whatever the query and board; the name is the one last saved. */
-  projects: readonly { id: string; name: string | null }[];
+  /** Every project with archived items, whatever the query and project. */
+  projectIds: readonly TaskProjectId[];
 }
 
 export interface ArchivedItems extends ArchivedPage {
@@ -24,17 +25,17 @@ export interface ArchivedItems extends ArchivedPage {
 }
 
 /**
- * The archived items matching `query` on one board (a project id or `global`) or every board
- * (null), loaded from the daemon while `active`. Loads again when `version` changes, such as on
- * each push of the board, so items changed or brought back elsewhere show as they are now.
+ * The archived items matching `query` in one project or in every project (null), loaded from the
+ * daemon while `active`. Loads again when `version` changes, such as on each push of the board,
+ * so items changed or brought back elsewhere show as they are now.
  */
-export function useArchived(active: boolean, query: string, boardId: string | null, version: unknown): ArchivedItems {
+export function useArchived(active: boolean, query: string, projectId: TaskProjectId | null, version: unknown): ArchivedItems {
   const [limit, setLimit] = useState(ARCHIVE_PAGE);
-  const [page, setPage] = useState<ArchivedPage>({ items: [], total: 0, projects: [] });
+  const [page, setPage] = useState<ArchivedPage>({ items: [], total: 0, projectIds: [] });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new search or board starts again from the first page.
-  useEffect(() => setLimit(ARCHIVE_PAGE), [query, boardId]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new search or project starts again from the first page.
+  useEffect(() => setLimit(ARCHIVE_PAGE), [query, projectId]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `version` is a trigger: each board push reloads the archive.
   useEffect(() => {
     if (!active) return;
@@ -42,7 +43,7 @@ export function useArchived(active: boolean, query: string, boardId: string | nu
     setLoading(true);
     // The loaded pages are read again as one, so a change elsewhere cannot leave gaps or doubles.
     const timer = setTimeout(() => {
-      archivedTasks(query, boardId, 0, limit)
+      archivedTasks(query, projectId, 0, limit)
         .then((next) => {
           if (!live) return;
           setPage(next);
@@ -59,6 +60,6 @@ export function useArchived(active: boolean, query: string, boardId: string | nu
       live = false;
       clearTimeout(timer);
     };
-  }, [active, query, boardId, limit, version]);
+  }, [active, query, projectId, limit, version]);
   return { ...page, loading, error, more: () => setLimit(limit + ARCHIVE_PAGE) };
 }

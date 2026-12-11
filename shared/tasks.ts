@@ -1,8 +1,9 @@
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
+import { type Project, paseoProjectIdSchema, paseoProjectSchema, projectSchema, taskProjectIdSchema } from "./projects.js";
 
 /**
- * What an item is. Tasks are work; an epic groups a board's tasks (one level); a note is a quick
+ * What an item is. Tasks are work; an epic groups a project's tasks (one level); a note is a quick
  * idea, processed into tasks or epics later.
  */
 const KINDS = ["task", "epic", "note"] as const;
@@ -58,12 +59,8 @@ export const isUnfinished = (item: Pick<Task, "kind" | "status">) =>
 const FINAL_STATUSES: readonly ItemStatus[] = ["done", "cancelled", "processed", "discarded"];
 export const isFinal = (item: Pick<Task, "status">) => FINAL_STATUSES.includes(item.status);
 
-/** The board key of global items until the user renames it. */
-export const GLOBAL_BOARD = "global";
-export const DEFAULT_GLOBAL_KEY = "T";
-
 /**
- * Each board numbers tasks and epics in one series (`HL-12`) and notes in another (`HL-n3`), so a
+ * Each project numbers tasks and epics in one series (`HL-12`) and notes in another (`HL-n3`), so a
  * kind change between task and epic keeps the key, and a note never becomes one.
  */
 const SERIES = ["task", "note"] as const;
@@ -116,22 +113,22 @@ const taskSchema = z.object({
   /** Internal and stable: survives moves and key renames. Never shown. */
   id: itemId,
   kind: kindSchema,
-  /** Shown id, `<board key>-<number>` such as `HL-12`, or `HL-n3` for a note. */
+  /** Shown id, `<project key>-<number>` such as `HL-12`, or `HL-n3` for a note. */
   key: z.string(),
-  /** Number within its board and series; never reused there. */
+  /** Number within its project and series; never reused there. */
   number: z.number().int().positive(),
-  /** The boards and numbers the item had before moves; they still find it under any of the board's keys. */
-  formerPlaces: z.array(z.object({ boardId: z.string(), number: z.number().int().positive() })),
-  /** `formerPlaces` under the boards' current keys, for showing and searching. */
+  /** The projects and numbers the item had before moves; they still find it under any of the project's keys. */
+  formerPlaces: z.array(z.object({ projectId: taskProjectIdSchema, number: z.number().int().positive() })),
+  /** `formerPlaces` under the projects' current keys, for showing and searching. */
   formerKeys: z.array(z.string()),
   title: z.string(),
   description: z.string(),
   status: itemStatusSchema,
-  /** Paseo project id (`prj_…`); null for a global item. */
-  projectId: z.string().nullable(),
-  /** The project's name when the item was last saved, for projects Paseo no longer lists. */
-  projectName: z.string().nullable(),
-  /** A task's epic, on the same board; null for epics, notes and tasks without one. */
+  /** The task project the item belongs to; every item has one. */
+  projectId: taskProjectIdSchema,
+  /** That project's name when the item was read; not stored with the item. */
+  projectName: z.string(),
+  /** A task's epic, in the same project; null for epics, notes and tasks without one. */
   parentId: itemId.nullable(),
   /** A note's links to the tasks and epics it was processed into, oldest first; empty for others. */
   produced: z.array(itemId),
@@ -160,20 +157,6 @@ const itemRefSchema = z.object({ id: itemId, key: z.string(), title: z.string() 
 export type ItemRef = z.infer<typeof itemRefSchema>;
 export const refOf = ({ id, key, title }: Pick<Task, "id" | "key" | "title">): ItemRef => ({ id, key, title });
 
-/** The key and counters of one project's items, or of the global items. */
-const boardSchema = z.object({
-  key: z.string(),
-  /** Keys this board had before a rename; reserved, and they still find its items. */
-  formerKeys: z.array(z.string()),
-  /** The next task or epic number. */
-  next: z.number().int().positive(),
-  /** The next note number. */
-  nextNote: z.number().int().positive(),
-});
-export type Board = z.infer<typeof boardSchema>;
-/** Boards by project id, and `global`. */
-export type Boards = Record<string, Board>;
-
 /**
  * What a history event did. `created` and `migrated` start an item's history; `migrated` marks an
  * item imported from the `tasks.json` of versions before SQLite and is no longer written. `undone`
@@ -200,7 +183,10 @@ export type EventType = (typeof EVENT_TYPES)[number];
 const change = <T extends z.ZodType>(value: T) => z.object({ old: value, new: value });
 /**
  * The fields an event changed, with their values before and after. A move changes projectId and
- * number. `tags` appears only in events from before tags were dropped.
+ * number and records both projects' names. `tags` appears only in events from before tags were
+ * dropped. `projectId` is history that nothing resolves: events from before task projects hold a
+ * Paseo project id there, or null for the global board of that time, and `projectName` could be
+ * null or change on its own.
  */
 export const changesSchema = z
   .object({
@@ -234,24 +220,21 @@ const taskEventSchema = z.object({
 });
 export type TaskEvent = z.infer<typeof taskEventSchema>;
 
-const projectSchema = z.object({ id: z.string(), name: z.string(), rootPath: z.string() });
-export type Project = z.infer<typeof projectSchema>;
-
 const fields = {
   title: z.string().trim().min(1, "An item needs a title"),
   description: z.string(),
   status: itemStatusSchema,
-  projectId: z.string().nullable(),
+  projectId: taskProjectIdSchema,
   parentId: itemId.nullable(),
 };
 
-/** A new item; the status defaults by kind (`defaultStatus`). */
+/** A new item in an existing project; the status defaults by kind (`defaultStatus`). */
 export const createInput = z.object({
   kind: kindSchema.default("task"),
   title: fields.title,
   description: fields.description.default(""),
   status: fields.status.optional(),
-  projectId: fields.projectId.default(null),
+  projectId: fields.projectId,
   parentId: fields.parentId.default(null),
 });
 export type CreateInput = z.input<typeof createInput>;
@@ -262,8 +245,9 @@ export const updatePatch = z.object({
   title: fields.title.optional(),
   description: fields.description.optional(),
   status: fields.status.optional(),
+  /** Moves the item to this existing project. */
   projectId: fields.projectId.optional(),
-  /** The epic; null removes it. A move to another board removes it unless a new one is given. */
+  /** The epic; null removes it. A move to another project removes it unless a new one is given. */
   parentId: fields.parentId.optional(),
   /** A note's whole list of linked items; replaces the old list. */
   produced: z.array(itemId).optional(),
@@ -295,11 +279,41 @@ export const assignTaskRpc = defineRpc({
   output: taskSchema,
 });
 
-/** Renames the key of a project's board (`projectId: null` for global items). */
-export const setBoardKeyRpc = defineRpc({
-  name: "taskbook.set-board-key",
-  input: z.object({ projectId: z.string().nullable(), key: z.string() }),
-  output: boardSchema,
+/**
+ * A new project. Without `key`, one is suggested from the name (`suggestKey`). Fails for a name
+ * that is empty, reserved or taken (`nameProblem`), and for a key that is invalid or taken.
+ */
+export const createProjectRpc = defineRpc({
+  name: "taskbook.project.create",
+  input: z.object({ name: z.string(), key: z.string().optional() }),
+  output: projectSchema,
+});
+
+export const renameProjectRpc = defineRpc({
+  name: "taskbook.project.rename",
+  input: z.object({ id: taskProjectIdSchema, name: z.string() }),
+  output: projectSchema,
+});
+
+/** Changes a project's key; the old key stays reserved and keeps finding its items. */
+export const setProjectKeyRpc = defineRpc({
+  name: "taskbook.project.set-key",
+  input: z.object({ id: taskProjectIdSchema, key: z.string() }),
+  output: projectSchema,
+});
+
+/** Links a Paseo project to the project, moving its link when it was linked to another one. */
+export const linkProjectRpc = defineRpc({
+  name: "taskbook.project.link",
+  input: z.object({ id: taskProjectIdSchema, paseoProjectId: paseoProjectIdSchema }),
+  output: projectSchema,
+});
+
+/** Removes a Paseo project's link; answers with the project it was linked to. */
+export const unlinkProjectRpc = defineRpc({
+  name: "taskbook.project.unlink",
+  input: z.object({ paseoProjectId: paseoProjectIdSchema }),
+  output: projectSchema,
 });
 
 /**
@@ -330,24 +344,27 @@ export const restoreTaskRpc = defineRpc({
   output: taskSchema,
 });
 
-/** Paseo's projects, for pickers and names. */
-export const projectsRpc = defineRpc({
-  name: "taskbook.projects",
+/**
+ * Paseo's projects, the folders a project can be linked to. Reading them also brings the links'
+ * last-known names and root paths up to date.
+ */
+export const paseoProjectsRpc = defineRpc({
+  name: "taskbook.paseo-projects",
   input: z.object({}),
-  output: z.object({ projects: z.array(projectSchema) }),
+  output: z.object({ projects: z.array(paseoProjectSchema) }),
 });
 
 /**
  * A page of archived items, newest archived first, and how many match in all; plus every project
- * with archived items, whatever the query and board, for the Archived view's project chips.
+ * with archived items, whatever the query and project, for the Archived view's project chips.
  */
 export const archivedTasksRpc = defineRpc({
   name: "taskbook.archived",
   input: z.object({
     /** Words that must all occur in the key, title or description, as on the board (`matchesText`). */
     query: z.string().default(""),
-    /** One board: a project id or `global`; null for every board. */
-    boardId: z.string().nullable().default(null),
+    /** One project; null for every project. */
+    projectId: taskProjectIdSchema.nullable().default(null),
     offset: z.number().int().nonnegative().default(0),
     /** The board reloads every page it shows at once, so this allows many. */
     limit: z.number().int().positive().max(2000).default(50),
@@ -355,8 +372,7 @@ export const archivedTasksRpc = defineRpc({
   output: z.object({
     items: z.array(taskSchema),
     total: z.number().int().nonnegative(),
-    /** By id, with the project name its newest archived item remembered; global items have none. */
-    projects: z.array(z.object({ id: z.string(), name: z.string().nullable() })),
+    projectIds: z.array(taskProjectIdSchema),
   }),
 });
 
@@ -386,8 +402,8 @@ export const resolveTaskRpc = defineRpc({
 });
 
 /**
- * Every board and every item except archived ones, sent on subscribe and again after each change.
- * `archivedEpics` names the archived epics that tasks on the board still belong to, so their rows
+ * Every project with its links, and every item except archived ones, sent on subscribe and again
+ * after each change. `archivedEpics` names the archived epics that tasks on the board still belong to, so their rows
  * and tickets can show them.
  */
 export const watchTasks = defineSubscription({
@@ -395,7 +411,7 @@ export const watchTasks = defineSubscription({
   input: z.object({}),
   event: z.object({
     tasks: z.array(taskSchema),
-    boards: z.record(z.string(), boardSchema),
+    projects: z.array(projectSchema),
     archivedEpics: z.array(itemRefSchema),
   }),
 });
@@ -409,24 +425,24 @@ export const formFieldsSchema = z.object({
   title: z.string(),
   description: z.string(),
   status: itemStatusSchema,
-  projectId: z.string().nullable(),
+  projectId: taskProjectIdSchema,
   parentId: itemId.nullable().default(null),
 });
 export type FormFields = z.infer<typeof formFieldsSchema>;
 
 /**
- * Whose draft: an existing item's, or the new item of a board (a project id or `global`): one
- * for a new task or epic (series `task`) and one for a new note.
+ * Whose draft: an existing item's, or the new item of a project: one for a new task or epic
+ * (series `task`) and one for a new note.
  */
 const draftScopeSchema = z.union([
   z.object({ taskId: itemId }),
-  z.object({ boardId: z.string().min(1), series: seriesSchema.default("task") }),
+  z.object({ projectId: taskProjectIdSchema, series: seriesSchema.default("task") }),
 ]);
 export type DraftScope = z.infer<typeof draftScopeSchema>;
 
 /**
  * Unsaved editor text, kept by the daemon so a plugin reload or an app restart loses nothing. One
- * per item and per board's new item, shared by every app. Not an item change: no history, no push.
+ * per item and per project's new item, shared by every app. Not an item change: no history, no push.
  */
 const draftSchema = z.object({
   fields: formFieldsSchema,
@@ -454,32 +470,32 @@ export const draftClearRpc = defineRpc({
   output: z.object({}),
 });
 
-/** The board an item with this project belongs to. */
-export const boardIdOf = (projectId: string | null) => projectId ?? GLOBAL_BOARD;
-
 /** Upper-case letters and digits, starting with a letter, at most 10 long. */
 const KEY_PATTERN = /^[A-Z][A-Z0-9]{0,9}$/;
 
-/** A board key as typed for a rename, upper-cased; null when it is not a valid key. */
+/** A project key as typed, upper-cased; null when it is not a valid key. */
 export function cleanKey(text: string): string | null {
   const key = text.trim().toUpperCase();
   return KEY_PATTERN.test(key) ? key : null;
 }
 
 /** `HL-12` for a task or epic, `HL-n3` for a note. */
-export function formatKey(boardKey: string, series: Series, number: number): string {
-  return `${boardKey}-${series === "note" ? "n" : ""}${number}`;
+export function formatKey(projectKey: string, series: Series, number: number): string {
+  return `${projectKey}-${series === "note" ? "n" : ""}${number}`;
 }
 
+/** The key of the item's project: its own key without the number. */
+export const projectKeyOf = (task: Pick<Task, "key">) => task.key.slice(0, task.key.lastIndexOf("-"));
+
 export interface ParsedKey {
-  /** The board key, upper-case as typed. */
+  /** The project key, upper-case as typed. */
   key: string;
   series: Series;
   number: number;
 }
 
 /**
- * `HL-12`, `HL-n3` or `HL-N3`, optionally after `#`. The board key is matched as typed, so it must
+ * `HL-12`, `HL-n3` or `HL-N3`, optionally after `#`. The project key is matched as typed, so it must
  * be upper-case: `hl-12` is not a key. Null when the text is not a key.
  */
 export function parseKey(text: string): ParsedKey | null {
@@ -489,19 +505,19 @@ export function parseKey(text: string): ParsedKey | null {
   return { key, series: note ? "note" : "task", number: Number(number) };
 }
 
-/**
- * The item a key names now or named before a move or key rename. The board is found by its
- * current or a former key; keys are never shared between boards, so at most one board matches.
- */
-export function resolveKey(items: readonly Task[], boards: Readonly<Boards>, ref: string): Task | null {
+/** The project a key belongs to, as its current or a former key; keys are never shared, so at most one matches. */
+export const projectOfKey = (projects: readonly Project[], key: string): Project | null =>
+  projects.find((project) => project.key === key || project.formerKeys.includes(key)) ?? null;
+
+/** The item a key names now or named before a move or key rename. */
+export function resolveKey(items: readonly Task[], projects: readonly Project[], ref: string): Task | null {
   const parsed = parseKey(ref);
   if (!parsed) return null;
-  const match = Object.entries(boards).find(([, board]) => board.key === parsed.key || board.formerKeys.includes(parsed.key));
-  if (!match) return null;
-  const [boardId] = match;
+  const project = projectOfKey(projects, parsed.key);
+  if (!project) return null;
   const inSeries = items.filter((item) => seriesOf(item.kind) === parsed.series);
-  const here = (item: Task) => boardIdOf(item.projectId) === boardId && item.number === parsed.number;
-  const before = (item: Task) => item.formerPlaces.some((p) => p.boardId === boardId && p.number === parsed.number);
+  const here = (item: Task) => item.projectId === project.id && item.number === parsed.number;
+  const before = (item: Task) => item.formerPlaces.some((p) => p.projectId === project.id && p.number === parsed.number);
   return inSeries.find(here) ?? inSeries.find(before) ?? null;
 }
 
@@ -572,10 +588,10 @@ export const sourcesOf = (item: Pick<Task, "id">, items: readonly Task[]) => ite
  * absolute paths depend on the daemon's data folder, which the apps do not know, so `task_read`
  * gives them.
  */
-function ticketText(task: Task, projectName: string, epic: ItemRef | null = null): string {
+function ticketText(task: Task, epic: ItemRef | null = null): string {
   const lines = [
     `# ${task.key}: ${task.title}`,
-    `${KIND_LABEL[task.kind]} · ${STATUS_LABEL[task.status]} · Project: ${projectName}${epic ? ` · Epic: ${epic.key} (${epic.title})` : ""}`,
+    `${KIND_LABEL[task.kind]} · ${STATUS_LABEL[task.status]} · Project: ${task.projectName}${epic ? ` · Epic: ${epic.key} (${epic.title})` : ""}`,
     "",
     task.description.trim() || "(no description)",
   ];
@@ -588,10 +604,6 @@ function ticketText(task: Task, projectName: string, epic: ItemRef | null = null
   }
   return lines.join("\n");
 }
-
-/** The project a ticket names: the name the item was last saved with, or `global`. */
-export const ticketProject = (task: Pick<Task, "projectId" | "projectName">): string =>
-  task.projectId ? (task.projectName ?? task.projectId) : "global";
 
 /** How "ticket", "epic" or "note" reads in a prompt's first line. */
 const ticketNoun = (task: Pick<Task, "kind">) => (task.kind === "task" ? "ticket" : task.kind);
@@ -617,13 +629,13 @@ function ticketSteps(task: Task): string[] {
 }
 
 /** The prompt `/ptask` sends after the app took the item: the whole ticket and its steps. */
-export function ticketPrompt(task: Task, projectName: string, extra: string, epic: ItemRef | null = null): string {
+export function ticketPrompt(task: Task, extra: string, epic: ItemRef | null = null): string {
   const lines = [
     task.kind === "note"
       ? `You are now assigned note ${task.key} from the user's Paseo task board, to ingest it.`
       : `You are now assigned ${ticketNoun(task)} ${task.key} from the user's Paseo task board; it is set to In progress.`,
     "",
-    ticketText(task, projectName, epic),
+    ticketText(task, epic),
   ];
   if (extra.trim()) lines.push("", "## From the user", extra.trim());
   lines.push("", ...ticketSteps(task));
@@ -635,7 +647,7 @@ export function ticketPrompt(task: Task, projectName: string, extra: string, epi
  * plugin nothing, so the agent takes the item itself. The ticket is a copy from when it was
  * attached, which can be well before the message is sent.
  */
-export function attachedTicket(task: Task, projectName: string, epic: ItemRef | null = null): string {
+export function attachedTicket(task: Task, epic: ItemRef | null = null): string {
   const take =
     task.kind === "note"
       ? `First take it: task_update ${task.key} with assign "me"; leave its status open.`
@@ -645,7 +657,7 @@ export function attachedTicket(task: Task, projectName: string, epic: ItemRef | 
     "If the user's message says otherwise (e.g. only discuss it, or don't take it), follow the message.",
     `${take} If another session holds it, the update fails: do not take it over; tell the user and wait for their answer. The ticket below is a copy from when it was attached; if task_read shows the item finished meanwhile, leave it as it is and tell the user.`,
     "",
-    ticketText(task, projectName, epic),
+    ticketText(task, epic),
     "",
     ...ticketSteps(task),
   ].join("\n");
@@ -653,6 +665,7 @@ export function attachedTicket(task: Task, projectName: string, epic: ItemRef | 
 
 const quoted = (text: string) => `"${text.length > 40 ? `${text.slice(0, 39)}…` : text}"`;
 const tagList = (tags: readonly string[]) => (tags.length > 0 ? tags.join(", ") : "none");
+/** A project as a move's event names it; an event from before task projects has null for the global board of that time. */
 const placeName = (projectId: string | null, projectName: string | null | undefined) => (projectId ? (projectName ?? projectId) : "Global");
 
 /** An item's current key by id; null for a deleted one. */

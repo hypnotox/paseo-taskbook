@@ -158,6 +158,119 @@ CREATE INDEX attachments_item ON attachments(item_id, id);
 `;
 
 /**
+ * Version 5: task projects. A board stops being a Paseo project and becomes the taskbook's own
+ * project, which Paseo projects are linked to.
+ *
+ * - `boards` is the projects table from here on: `id` is an id the taskbook mints (`tp_…`), never a
+ *   Paseo project id, and `name` is the project's own name. Names are unique without regard to
+ *   case: the index covers ASCII, the code the rest.
+ * - `board_links`: the Paseo projects linked to a project, at most one project each, with the name
+ *   and root path Paseo last listed for them (null until its list is read).
+ * - `items.project_name` is dropped: an item's project name is its project's.
+ *
+ * Existing rows:
+ *
+ * - Every board becomes a project with a new id. Its name is the newest stored name among its
+ *   items (by creation), else its key. A name that is reserved or that several boards would share
+ *   gets the key appended: `name (KEY)`.
+ * - A board that belonged to a Paseo project gets one link to it.
+ * - The `global` board becomes the project "Global", without a link, when it has or ever had an
+ *   item (items, former places, or a counter that moved). Otherwise it is removed.
+ * - Drafts follow: a new-item draft moves to its board's new id, or is dropped with a board that
+ *   is removed or never had a row. The project a draft's form names moves to the new id too; when
+ *   it names none or no board, it becomes the draft's own project (an item draft: the item's).
+ * - `events` keep the board ids and names they recorded; nothing resolves them any more.
+ *
+ * The ids are stored in `boards.id` and in every `board_id` column, so they change in place with
+ * the foreign keys deferred to the commit. `PRAGMA foreign_keys = OFF` has no effect inside a
+ * transaction; `defer_foreign_keys` does, and resets itself at the commit.
+ */
+function migrateToTaskProjects(db: DatabaseSync): void {
+  db.exec(`
+    PRAGMA defer_foreign_keys = ON;
+    ALTER TABLE boards ADD COLUMN name TEXT NOT NULL DEFAULT '';
+    CREATE TABLE board_links (
+      paseo_project_id TEXT PRIMARY KEY,
+      board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+      name TEXT,
+      root_path TEXT
+    ) STRICT;
+    CREATE INDEX board_links_board ON board_links(board_id);
+  `);
+
+  const GLOBAL = "global";
+  const RESERVED = ["all", "own", "current"];
+  const text = (value: unknown) => (typeof value === "string" ? value : null);
+  const boards = db
+    .prepare(
+      `SELECT b.id, b.key,
+         b.next_task > 1 OR b.next_note > 1
+           OR EXISTS (SELECT 1 FROM items WHERE board_id = b.id)
+           OR EXISTS (SELECT 1 FROM item_former_places WHERE board_id = b.id) AS used,
+         (SELECT project_name FROM items WHERE board_id = b.id AND trim(coalesce(project_name, '')) <> ''
+            ORDER BY created_at DESC, id DESC LIMIT 1) AS stored_name
+       FROM boards b ORDER BY b.rowid`,
+    )
+    .all()
+    .map((row) => ({
+      oldId: String(row.id),
+      key: String(row.key),
+      used: Number(row.used) === 1,
+      name: String(row.id) === GLOBAL ? "Global" : (text(row.stored_name)?.trim() ?? String(row.key)),
+    }));
+
+  const kept = boards.filter((board) => board.oldId !== GLOBAL || board.used);
+  // Appending the key can itself meet a name another board has, so repeat until none clash.
+  for (;;) {
+    const count = new Map<string, number>();
+    for (const board of kept) count.set(board.name.toLowerCase(), (count.get(board.name.toLowerCase()) ?? 0) + 1);
+    const clashing = kept.filter((board) => RESERVED.includes(board.name.toLowerCase()) || (count.get(board.name.toLowerCase()) ?? 0) > 1);
+    if (clashing.length === 0) break;
+    for (const board of clashing) board.name = `${board.name} (${board.key})`;
+  }
+
+  if (!kept.some((board) => board.oldId === GLOBAL)) {
+    db.exec("DELETE FROM board_former_keys WHERE board_id = 'global'; DELETE FROM boards WHERE id = 'global';");
+  }
+
+  const newIds = new Map<string, string>();
+  const mint = db.prepare("SELECT 'tp_' || lower(hex(randomblob(6))) AS id");
+  for (const board of kept) {
+    const id = String(mint.get()?.id);
+    newIds.set(board.oldId, id);
+    db.prepare("UPDATE boards SET id = ?, name = ? WHERE id = ?").run(id, board.name, board.oldId);
+    for (const table of ["board_former_keys", "items", "item_former_places"]) {
+      db.prepare(`UPDATE ${table} SET board_id = ? WHERE board_id = ?`).run(id, board.oldId);
+    }
+    if (board.oldId !== GLOBAL) db.prepare("INSERT INTO board_links (paseo_project_id, board_id) VALUES (?, ?)").run(board.oldId, id);
+  }
+
+  const drafts = db
+    .prepare(
+      `SELECT d.rowid AS draft, d.board_id, i.board_id AS item_board, json_extract(d.fields, '$.projectId') AS form_project
+       FROM drafts d LEFT JOIN items i ON i.id = d.item_id`,
+    )
+    .all();
+  for (const draft of drafts) {
+    // An item's board was renamed above, so `item_board` is a new id already.
+    const own = text(draft.item_board) ?? newIds.get(text(draft.board_id) ?? "");
+    if (own === undefined) {
+      db.prepare("DELETE FROM drafts WHERE rowid = ?").run(draft.draft ?? null);
+      continue;
+    }
+    const formProject = newIds.get(text(draft.form_project) ?? "") ?? own;
+    db.prepare(
+      "UPDATE drafts SET board_id = CASE WHEN item_id IS NULL THEN ? END, fields = json_set(fields, '$.projectId', ?) WHERE rowid = ?",
+    ).run(own, formProject, draft.draft ?? null);
+  }
+
+  db.exec(`
+    ALTER TABLE items DROP COLUMN project_name;
+    CREATE UNIQUE INDEX boards_name ON boards(name COLLATE NOCASE);
+  `);
+}
+
+/**
  * Schema migrations in order; the database's `PRAGMA user_version` counts how many have run.
  * Append new ones, never edit or reorder applied ones.
  */
@@ -166,12 +279,17 @@ export const MIGRATIONS: readonly ((db: DatabaseSync) => void)[] = [
   (db) => db.exec(SCHEMA_V2),
   (db) => db.exec(SCHEMA_V3),
   (db) => db.exec(SCHEMA_V4),
+  migrateToTaskProjects,
 ];
+
+/** How many migrations the database has had: its `PRAGMA user_version`. */
+export function schemaVersion(db: DatabaseSync): number {
+  return Number(db.prepare("PRAGMA user_version").get()?.user_version ?? 0);
+}
 
 /** Runs the migrations the database lacks, each in its own transaction. */
 export function migrate(db: DatabaseSync): void {
-  const row = db.prepare("PRAGMA user_version").get();
-  const current = Number(row?.user_version ?? 0);
+  const current = schemaVersion(db);
   if (current > MIGRATIONS.length) {
     throw new Error(`The task database has schema version ${current}, newer than this plugin's ${MIGRATIONS.length}.`);
   }

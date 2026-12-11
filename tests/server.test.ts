@@ -6,19 +6,29 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { attachSearchRpc } from "../shared/attach.ts";
 import { uploadBeginRpc } from "../shared/attachments.ts";
+import type { PaseoProject, Project } from "../shared/projects.ts";
 import {
   archivedTasksRpc,
   claimTaskRpc,
+  createProjectRpc,
   createTaskRpc,
   deleteTaskRpc,
+  draftGetRpc,
+  draftPutRpc,
   getTaskRpc,
+  linkProjectRpc,
+  paseoProjectsRpc,
   relatedTasksRpc,
+  renameProjectRpc,
   resolveTaskRpc,
   restoreTaskRpc,
+  setProjectKeyRpc,
   type Task,
   type TaskEvent,
   taskHistoryRpc,
+  unlinkProjectRpc,
   updateTaskRpc,
+  watchTasks,
 } from "../shared/tasks.ts";
 import { fakePaseo } from "./helpers.ts";
 
@@ -97,7 +107,18 @@ function start(settings: Settings) {
     current = next;
     await registered.listener?.();
   };
-  return { call, hooks, registered, changeSettings, stop, paseo };
+  /** Creates the project `inbox` (key `T`, no link) through the apps' request, and returns its id. */
+  const inbox = async () => (await call<Project>(createProjectRpc, { name: "inbox", key: "T" })).id;
+  /** Subscribes as an app does; returns the snapshots pushed so far. */
+  const watch = () => {
+    const pushed: { projects: Project[]; tasks: Task[] }[] = [];
+    const abort = new AbortController();
+    stops.unshift(() => abort.abort());
+    const handler = handlers.get(watchTasks.name);
+    void handler?.({}, { push: (snapshot: { projects: Project[]; tasks: Task[] }) => pushed.push(snapshot), signal: abort.signal });
+    return pushed;
+  };
+  return { call, hooks, registered, changeSettings, stop, paseo, inbox, watch };
 }
 
 const ready = (archiveAfterDays: number): Settings => ({ status: "ready", values: { archiveAfterDays }, revision: "1" });
@@ -119,8 +140,8 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 describe("the plugin's data directory", () => {
   it("is under XDG_DATA_HOME", async () => {
-    const { call } = start(ready(0));
-    await call(createTaskRpc, { title: "x" });
+    const { call, inbox } = start(ready(0));
+    await call(createTaskRpc, { title: "x", projectId: await inbox() });
     const db = new DatabaseSync(join(dataDir, "taskbook.db"), { readOnly: true });
     expect(db.prepare("SELECT title FROM items").all()).toEqual([{ title: "x" }]);
     db.close();
@@ -137,7 +158,7 @@ describe("the archive setting", () => {
 
   it("archives nothing at 0, archives after a change to 14, and stops listening when the plugin stops", async () => {
     const first = start(ready(0));
-    const task = await first.call<Task>(createTaskRpc, { title: "old", status: "done" });
+    const task = await first.call<Task>(createTaskRpc, { title: "old", status: "done", projectId: await first.inbox() });
     first.stop();
     age(task.id, 30);
 
@@ -153,7 +174,7 @@ describe("the archive setting", () => {
   it("falls back to 14 days with an error line when the settings are invalid", async () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const first = start(ready(0));
-    const task = await first.call<Task>(createTaskRpc, { title: "old", status: "done" });
+    const task = await first.call<Task>(createTaskRpc, { title: "old", status: "done", projectId: await first.inbox() });
     first.stop();
     age(task.id, 15);
 
@@ -167,8 +188,10 @@ describe("the archive setting", () => {
 describe("reading items for the apps", () => {
   it("resolves and gets archived items, and null for unknown keys and deleted ids", async () => {
     const first = start(ready(0));
-    const task = await first.call<Task>(createTaskRpc, { title: "old", status: "done", projectId: "prj_a" });
-    const gone = await first.call<Task>(createTaskRpc, { title: "gone" });
+    const inbox = await first.inbox();
+    const { id: alpha } = await first.call<Project>(createProjectRpc, { name: "alpha" });
+    const task = await first.call<Task>(createTaskRpc, { title: "old", status: "done", projectId: alpha });
+    const gone = await first.call<Task>(createTaskRpc, { title: "gone", projectId: inbox });
     await first.call(deleteTaskRpc, { id: gone.id });
     first.stop();
     age(task.id, 30);
@@ -180,20 +203,21 @@ describe("reading items for the apps", () => {
     expect((await call<{ task: Task | null }>(resolveTaskRpc, { ref: "XX-1" })).task).toBeNull();
     expect((await call<{ task: Task | null }>(getTaskRpc, { id: gone.id })).task).toBeNull();
 
-    const page = await call<{ total: number; projects: unknown[] }>(archivedTasksRpc, {
+    const page = await call<{ total: number; projectIds: unknown[] }>(archivedTasksRpc, {
       query: "nothing",
-      boardId: "global",
+      projectId: inbox,
       offset: 0,
       limit: 10,
     });
     expect(page.total).toBe(0);
-    expect(page.projects).toEqual([{ id: "prj_a", name: "alpha" }]);
+    expect(page.projectIds).toEqual([alpha]);
   });
 
   it("relates a task to its archived epic", async () => {
     const first = start(ready(0));
-    const epic = await first.call<Task>(createTaskRpc, { title: "epic", kind: "epic", status: "done" });
-    const task = await first.call<Task>(createTaskRpc, { title: "task", parentId: epic.id });
+    const projectId = await first.inbox();
+    const epic = await first.call<Task>(createTaskRpc, { title: "epic", kind: "epic", status: "done", projectId });
+    const task = await first.call<Task>(createTaskRpc, { title: "task", parentId: epic.id, projectId });
     first.stop();
     age(epic.id, 30);
 
@@ -207,8 +231,8 @@ describe("reading items for the apps", () => {
 
 describe("requests from the apps", () => {
   it("answer /ptask with the reason it was refused", async () => {
-    const { call } = start(ready(0));
-    await call(createTaskRpc, { title: "held" });
+    const { call, inbox } = start(ready(0));
+    await call(createTaskRpc, { title: "held", projectId: await inbox() });
     const holder = { agentId: "a1", title: "first session" };
     expect(await call(claimTaskRpc, { ref: "T-1", assignee: holder, takeover: false })).toMatchObject({ ok: true });
     expect(await call(claimTaskRpc, { ref: "T-1", assignee: { agentId: "a2", title: null }, takeover: false })).toEqual({
@@ -220,15 +244,15 @@ describe("requests from the apps", () => {
   });
 
   it("refuse an upload to a deleted item", async () => {
-    const { call } = start(ready(0));
-    const task = await call<Task>(createTaskRpc, { title: "t" });
+    const { call, inbox } = start(ready(0));
+    const task = await call<Task>(createTaskRpc, { title: "t", projectId: await inbox() });
     await call(deleteTaskRpc, { id: task.id });
     await expect(call(uploadBeginRpc, { taskId: task.id, name: "f.png", mime: "image/png", size: 1 })).rejects.toThrow(/was deleted/);
   });
 
   it("restore an archived item as the user's change, and refuse one that is on the board", async () => {
     const first = start(ready(0));
-    const task = await first.call<Task>(createTaskRpc, { title: "old", status: "done" });
+    const task = await first.call<Task>(createTaskRpc, { title: "old", status: "done", projectId: await first.inbox() });
     first.stop();
     age(task.id, 30);
 
@@ -247,10 +271,76 @@ describe("requests from the apps", () => {
   });
 
   it("record the user as the actor", async () => {
-    const { call } = start(ready(0));
-    const task = await call<Task>(createTaskRpc, { title: "t" });
+    const { call, inbox } = start(ready(0));
+    const task = await call<Task>(createTaskRpc, { title: "t", projectId: await inbox() });
     const updated = await call<Task>(updateTaskRpc, { id: task.id, patch: { title: "u" } });
     expect(updated.title).toBe("u");
+  });
+});
+
+describe("projects, managed from the apps", () => {
+  it("are created, renamed, re-keyed, linked and unlinked, and pushed with their links", async () => {
+    const { call, watch } = start(ready(0));
+    const pushed = watch();
+    const shop = await call<Project>(createProjectRpc, { name: " Web shop " });
+    expect(shop).toMatchObject({ name: "Web shop", key: "WS", formerKeys: [], next: 1, nextNote: 1, links: [] });
+    expect(shop.id).toMatch(/^tp_[0-9a-f]+$/);
+
+    expect((await call<Project>(renameProjectRpc, { id: shop.id, name: "Shop" })).name).toBe("Shop");
+    expect(await call<Project>(setProjectKeyRpc, { id: shop.id, key: "shop" })).toMatchObject({ key: "SHOP", formerKeys: ["WS"] });
+
+    // Linking reads Paseo's list, so the link has its folder's name and root path at once.
+    const linked = await call<Project>(linkProjectRpc, { id: shop.id, paseoProjectId: "prj_a" });
+    expect(linked.links).toEqual([{ paseoProjectId: "prj_a", name: "alpha", rootPath: "/work/alpha" }]);
+    const other = await call<Project>(createProjectRpc, { name: "Docs" });
+    const moved = await call<Project>(linkProjectRpc, { id: other.id, paseoProjectId: "prj_a" });
+    expect(moved.links).toEqual([{ paseoProjectId: "prj_a", name: "alpha", rootPath: "/work/alpha" }]);
+
+    await settle();
+    expect(pushed.at(-1)?.projects.map((project) => [project.name, project.links.length])).toEqual([
+      ["Docs", 1],
+      ["Shop", 0],
+    ]);
+    expect(await call<Project>(unlinkProjectRpc, { paseoProjectId: "prj_a" })).toMatchObject({ id: other.id, links: [] });
+    await expect(call(unlinkProjectRpc, { paseoProjectId: "prj_a" })).rejects.toThrow(/not linked/);
+  });
+
+  it("are listed apart from Paseo's projects, which are the folders to link", async () => {
+    const { call } = start(ready(0));
+    const { projects } = await call<{ projects: PaseoProject[] }>(paseoProjectsRpc, {});
+    expect(projects).toEqual([
+      { id: "prj_a", name: "alpha", rootPath: "/work/alpha" },
+      { id: "prj_b", name: "beta", rootPath: "/work/beta" },
+      { id: "prj_c", name: "gamma", rootPath: "/work/gamma" },
+    ]);
+  });
+
+  it("are never created by a request that names one: an item, a move, a key, a link or a draft", async () => {
+    const { call, inbox, watch } = start(ready(0));
+    const pushed = watch();
+    for (const projectId of ["prj_a", "global", "tp_000000000000"]) {
+      await expect(call(createTaskRpc, { title: "x", projectId })).rejects.toThrow(/does not exist/);
+      await expect(call(setProjectKeyRpc, { id: projectId, key: "NEW" })).rejects.toThrow(/does not exist/);
+      await expect(call(renameProjectRpc, { id: projectId, name: "new" })).rejects.toThrow(/does not exist/);
+      await expect(call(linkProjectRpc, { id: projectId, paseoProjectId: "prj_a" })).rejects.toThrow(/does not exist/);
+      const draft = { kind: "task", title: "typed", description: "", status: "backlog", projectId, parentId: null };
+      await expect(call(draftPutRpc, { scope: { projectId, series: "task" }, fields: draft, baseUpdatedAt: null })).rejects.toThrow(
+        /does not exist/,
+      );
+      expect(await call(draftGetRpc, { scope: { projectId, series: "task" } })).toEqual({ draft: null });
+    }
+    // The inputs that named no project before are refused as input now.
+    await expect(call(createTaskRpc, { title: "x" })).rejects.toThrow();
+    await expect(call(createTaskRpc, { title: "x", projectId: null })).rejects.toThrow();
+    await settle();
+    expect(pushed.at(-1)).toMatchObject({ projects: [], tasks: [] });
+
+    const task = await call<Task>(createTaskRpc, { title: "x", projectId: await inbox() });
+    await expect(call(updateTaskRpc, { id: task.id, patch: { projectId: "prj_b" } })).rejects.toThrow(/does not exist/);
+    await expect(call(updateTaskRpc, { id: task.id, patch: { projectId: null } })).rejects.toThrow();
+    await settle();
+    expect(pushed.at(-1)?.projects.map((project) => project.name)).toEqual(["inbox"]);
+    expect(pushed.at(-1)?.tasks.map((item) => item.key)).toEqual(["T-1"]);
   });
 });
 
@@ -258,8 +348,8 @@ describe("session hooks", () => {
   const hookAgent = (id: string, metadata: Record<string, unknown> = {}) => ({ id, title: `session ${id}`, cwd: "/", metadata });
 
   it("release an archived session's items and hand a successor its predecessor's items", async () => {
-    const { call, hooks } = start(ready(0));
-    const task = await call<Task>(createTaskRpc, { title: "t" });
+    const { call, hooks, inbox } = start(ready(0));
+    const task = await call<Task>(createTaskRpc, { title: "t", projectId: await inbox() });
     await call(claimTaskRpc, { ref: task.key, assignee: { agentId: "old", title: null }, takeover: false });
 
     await hooks.get("agent.archive.after")?.({ agent: hookAgent("old"), archivedAt: "" }, {});
@@ -272,13 +362,24 @@ describe("session hooks", () => {
   });
 
   it("give interactive sessions the tools and the board's guidance, and history loads nothing", async () => {
-    const { hooks, paseo } = start(ready(0));
+    const { call, hooks, paseo } = start(ready(0));
     const open = hooks.get("agent.open.before");
     const request = { purpose: "interactive", tools: [], cwd: "/work/alpha", workspaceId: null };
-    const opened = (await open?.({ request }, { paseo })) as { tools: { name: string }[]; appendSystemPrompt: string[] };
+    type Opened = { tools: { name: string }[]; appendSystemPrompt: string[] };
+    const opening = async () => (await open?.({ request }, { paseo })) as Opened;
+    const guidance = async () => (await opening()).appendSystemPrompt[0];
+    const opened = await opening();
     expect(opened.tools.map((tool) => tool.name)).toContain("task_read");
-    expect(opened.appendSystemPrompt[0]).toContain("This session's project is alpha, which has no items yet.");
     expect(await open?.({ request: { ...request, purpose: "history" } }, { paseo })).toBeUndefined();
+
+    // Without a project for the folder, the block points at the tool that knows the state later on.
+    const none = "This session's folder has no task project now; task_projects reports the current state.";
+    expect(await guidance()).toContain(none);
+    const { id } = await call<Project>(createProjectRpc, { name: "Web shop", key: "WS" });
+    expect(await guidance()).toContain(none);
+    await call(linkProjectRpc, { id, paseoProjectId: "prj_a" });
+    expect(await guidance()).toContain("This session's project is Web shop, key WS.");
+    for (const gone of ["Global items", "global", "prj_a", id]) expect(await guidance()).not.toContain(gone);
   });
 
   it("approve the plugin's own tools", async () => {

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { open, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -5,12 +6,18 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { z } from "zod";
 import { DOWNLOAD_CHUNK_BYTES, UPLOAD_CHUNK_BYTES } from "../shared/attachments.js";
 import {
+  nameProblem,
+  type PaseoProject,
+  type PaseoProjectId,
+  type Project,
+  paseoProjectIdSchema,
+  type TaskProjectId,
+  taskProjectIdSchema,
+} from "../shared/projects.js";
+import {
   type Actor,
   type Assignee,
   type Attachment,
-  type Board,
-  type Boards,
-  boardIdOf,
   byRecent,
   type Changes,
   type CreateInput,
@@ -18,7 +25,6 @@ import {
   childrenOf,
   cleanKey,
   createInput,
-  DEFAULT_GLOBAL_KEY,
   type Draft,
   type DraftScope,
   defaultStatus,
@@ -26,7 +32,6 @@ import {
   type EventType,
   type FormFields,
   formatKey,
-  GLOBAL_BOARD,
   type ItemRef,
   isFinal,
   itemStatusSchema,
@@ -48,12 +53,9 @@ import {
 } from "../shared/tasks.js";
 import { archiveDue } from "./archive.js";
 import { attachmentPath, itemDir, type StagedFile, stageCopy } from "./attachments.js";
-import { backupDaily } from "./backups.js";
+import { backupBeforeUpgrade, backupDaily } from "./backups.js";
 import { deleteDraft, readDraft, writeDraft } from "./drafts.js";
-import { migrate } from "./schema.js";
-
-/** Resolves a project id to its current name; null when unknown. */
-export type NameOf = (projectId: string) => Promise<string | null>;
+import { MIGRATIONS, migrate, schemaVersion } from "./schema.js";
 
 /** An item with an assignee that is not `agentId`. */
 export class HeldError extends Error {
@@ -79,18 +81,18 @@ export class UnknownKeyError extends Error {
   }
 }
 
-/** What the apps get: the items on the board, without archived ones, and every board. */
+/** What the apps get: the items on the board, without archived ones, and every project with its links. */
 export interface Snapshot {
   tasks: Task[];
-  boards: Boards;
+  projects: Project[];
   /** The archived epics of tasks on the board. */
   archivedEpics: ItemRef[];
 }
 
 export interface ArchivedQuery {
   query: string;
-  /** A project id or `global`; null for every board. */
-  boardId: string | null;
+  /** One project; null for every project. */
+  projectId: TaskProjectId | null;
   offset: number;
   limit: number;
 }
@@ -98,8 +100,8 @@ export interface ArchivedQuery {
 export interface ArchivedPage {
   items: Task[];
   total: number;
-  /** Every project with archived items, by id, with the name its newest archived item remembered. */
-  projects: { id: string; name: string | null }[];
+  /** Every project with archived items, whatever the query and project. */
+  projectIds: TaskProjectId[];
 }
 
 export interface StoreFiles {
@@ -126,9 +128,10 @@ const BACKUP_CHECK_MS = 60 * 60 * 1000;
 const BUSY_TIMEOUT_MS = 1000;
 
 /**
- * The tasks, in a SQLite database that this plugin process alone writes. Every read goes to the
- * database. Each change runs in one synchronous transaction, so changes never interleave; project
- * names are resolved before it starts. Every change to a task writes a history event.
+ * The projects and their items, in a SQLite database that this plugin process alone writes. Every
+ * read goes to the database. Each change runs in one synchronous transaction, so changes never
+ * interleave, and none waits on Paseo. Every change to an item writes a history event. Projects
+ * exist only once `createProject` made them: no other call creates one.
  */
 export class TaskStore {
   private db: DatabaseSync | null = null;
@@ -176,32 +179,27 @@ export class TaskStore {
   }
 
   async snapshot(): Promise<Snapshot> {
-    return onBoard(this.read());
+    return onBoard(this.read(readState));
   }
 
   /** Every item, archived ones too, newest change first. */
   async list(): Promise<Task[]> {
-    return [...this.read().tasks].sort(byRecent);
+    return [...this.read(readState).tasks].sort(byRecent);
   }
 
   /**
    * A page of archived items matching the query, newest archived first, and how many match; plus
-   * every project with archived items, whatever the query and board, by id.
+   * every project with archived items, whatever the query and project.
    */
-  async archived({ query, boardId, offset, limit }: ArchivedQuery): Promise<ArchivedPage> {
-    const archived = this.read()
+  async archived({ query, projectId, offset, limit }: ArchivedQuery): Promise<ArchivedPage> {
+    const archived = this.read(readState)
       .tasks.filter((item) => item.archivedAt !== null)
       .sort((a, b) => (b.archivedAt ?? "").localeCompare(a.archivedAt ?? "") || b.id - a.id);
-    const matching = archived.filter((item) => (boardId === null || boardIdOf(item.projectId) === boardId) && matchesText(item, query));
-    // The first item of a project is its newest archived one, whose name is the latest known.
-    const projects = new Map<string, string | null>();
-    for (const item of archived) {
-      if (item.projectId !== null && !projects.has(item.projectId)) projects.set(item.projectId, item.projectName);
-    }
+    const matching = archived.filter((item) => (projectId === null || item.projectId === projectId) && matchesText(item, query));
     return {
       items: matching.slice(offset, offset + limit),
       total: matching.length,
-      projects: [...projects].map(([id, name]) => ({ id, name })).sort((a, b) => a.id.localeCompare(b.id)),
+      projectIds: [...new Set(archived.map((item) => item.projectId))],
     };
   }
 
@@ -210,7 +208,7 @@ export class TaskStore {
    * notes it came from, and the epics and links its history names.
    */
   async related(id: number): Promise<Task[]> {
-    const { tasks } = this.read();
+    const { tasks } = this.read(readState);
     const item = tasks.find((candidate) => candidate.id === id);
     if (!item) throw new Error(`Item ${id} does not exist`);
     const ids = new Set<number | null>([item.parentId, ...item.produced]);
@@ -248,18 +246,19 @@ export class TaskStore {
     });
   }
 
-  async boards(): Promise<Boards> {
-    return this.read().boards;
+  /** Every project with its links, by name. */
+  async projects(): Promise<Project[]> {
+    return this.read(readProjects);
   }
 
   async get(id: number): Promise<Task | null> {
-    return this.read().tasks.find((task) => task.id === id) ?? null;
+    return this.read(readState).tasks.find((task) => task.id === id) ?? null;
   }
 
   /** The item a key such as `HL-12` or `HL-n3` names now or named before a move or key rename. */
   async resolve(ref: string): Promise<Task | null> {
-    const { tasks, boards } = this.read();
-    return resolveKey(tasks, boards, ref);
+    const { tasks, projects } = this.read(readState);
+    return resolveKey(tasks, projects, ref);
   }
 
   /** The item's history, newest first. */
@@ -269,14 +268,13 @@ export class TaskStore {
     return readEvents(db, id);
   }
 
-  /** A new task, epic or note; the status defaults by kind. */
-  async create(input: CreateInput, nameOf: NameOf, actor: Actor): Promise<Task> {
+  /** A new task, epic or note in an existing project; the status defaults by kind. */
+  async create(input: CreateInput, actor: Actor): Promise<Task> {
     const parsed = createInput.parse(input);
-    const names = await resolveNames(nameOf, [parsed.projectId]);
     return this.transaction((db) => {
       const state = readState(db);
+      const project = projectById(state.projects, parsed.projectId);
       const at = now();
-      const projectName = parsed.projectId ? (names.get(parsed.projectId) ?? null) : null;
       const series = seriesOf(parsed.kind);
       const candidate: Task = {
         id: 0,
@@ -288,8 +286,8 @@ export class TaskStore {
         title: parsed.title.trim(),
         description: parsed.description,
         status: parsed.status ?? defaultStatus(parsed.kind),
-        projectId: parsed.projectId,
-        projectName,
+        projectId: project.id,
+        projectName: project.name,
         parentId: parsed.parentId,
         produced: [],
         assignee: null,
@@ -301,22 +299,21 @@ export class TaskStore {
         progress: null,
       };
       validate(state, null, candidate);
-      const number = allocate(db, state.boards, parsed.projectId, projectName, series);
+      const number = allocate(db, project.id, series);
       const row = db
         .prepare(
-          `INSERT INTO items (kind, board_id, series, number, parent_id, title, description, status, project_name, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+          `INSERT INTO items (kind, board_id, series, number, parent_id, title, description, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
         )
         .get(
           candidate.kind,
-          boardIdOf(candidate.projectId),
+          project.id,
           series,
           number,
           candidate.parentId,
           candidate.title,
           candidate.description,
           candidate.status,
-          projectName,
           at,
           at,
         );
@@ -327,24 +324,20 @@ export class TaskStore {
   }
 
   /**
-   * Changes the fields `patch` names. A move to another board gives a new number there and removes
-   * the epic unless the patch names one on the target board; an epic that moves leaves its tasks
-   * behind without an epic.
+   * Changes the fields `patch` names. A move to another project, which must exist, gives a new
+   * number there and removes the epic unless the patch names one in the target project; an epic
+   * that moves leaves its tasks behind without an epic.
    */
-  async update(id: number, patchInput: UpdatePatch, nameOf: NameOf, actor: Actor): Promise<Task> {
+  async update(id: number, patchInput: UpdatePatch, actor: Actor): Promise<Task> {
     const patch = updatePatch.parse(patchInput);
-    const current = await this.get(id);
-    const names = await resolveNames(nameOf, [patch.projectId === undefined ? current?.projectId : patch.projectId]);
     return this.transaction((db) => {
       const state = readState(db);
       const before = find(state, id);
       const at = now();
-      const projectId = patch.projectId === undefined ? before.projectId : patch.projectId;
-      const moved = projectId !== before.projectId;
+      const project = projectById(state.projects, patch.projectId ?? before.projectId);
+      const moved = project.id !== before.projectId;
       const kind = patch.kind ?? before.kind;
-      // Refresh the remembered name whenever the item is saved, so renames carry over.
-      const projectName = projectId ? (names.get(projectId) ?? (projectId === before.projectId ? before.projectName : null)) : null;
-      // Only a task has an epic, and only on its own board: a move or a kind change drops it.
+      // Only a task has an epic, and only in its own project: a move or a kind change drops it.
       const keepsParent = kind === "task" && !moved;
       const after: Task = {
         ...before,
@@ -354,13 +347,13 @@ export class TaskStore {
         status: patch.status ?? before.status,
         parentId: patch.parentId !== undefined ? patch.parentId : keepsParent ? before.parentId : null,
         produced: patch.produced === undefined ? before.produced : [...new Set(patch.produced)],
-        projectId,
-        projectName,
+        projectId: project.id,
+        projectName: project.name,
       };
       validate(state, before, after);
       if (moved) {
-        // A move: a new number on the target board; the old place keeps finding the item.
-        after.number = allocate(db, state.boards, projectId, projectName, seriesOf(kind));
+        // A move: a new number in the target project; the old place keeps finding the item.
+        after.number = allocate(db, project.id, seriesOf(kind));
         if (before.kind === "epic") unparentChildren(db, state, before, actor, at);
       }
       commit(db, before, after, { type: "updated", actor, at });
@@ -499,7 +492,7 @@ export class TaskStore {
   async claim(ref: string, assignee: Assignee, takeover: boolean, actor: Actor): Promise<Task> {
     return this.transaction((db) => {
       const state = readState(db);
-      const before = resolveKey(state.tasks, state.boards, ref);
+      const before = resolveKey(state.tasks, state.projects, ref);
       if (!before) throw new UnknownKeyError(ref);
       if (!takeover && before.assignee && before.assignee.agentId !== assignee.agentId) throw new HeldError(before);
       const status = before.kind === "note" ? before.status : "in_progress";
@@ -552,41 +545,109 @@ export class TaskStore {
     });
   }
 
-  /** Renames a board's key; the old key stays reserved and keeps finding its items. */
-  async setBoardKey(projectId: string | null, text: string): Promise<Board> {
+  /**
+   * A new project without items or links. The key is `key` when given, else one suggested from the
+   * name that no project uses or used. Throws for a name that is empty, reserved or taken, and for
+   * a key that is invalid or taken.
+   */
+  async createProject(input: { name: string; key?: string | undefined }): Promise<Project> {
     return this.transaction((db) => {
-      const key = cleanKey(text);
-      if (!key) throw new Error(`"${text}" is not a valid key: use 1 to 10 letters and digits, starting with a letter.`);
-      const { boards } = readState(db);
-      const boardId = boardIdOf(projectId);
-      if (takenKeys(boards, boardId).has(key)) throw new Error(`The key ${key} is already used by another board.`);
-      const board = boards[boardId];
-      if (!board) {
-        db.prepare("INSERT INTO boards (id, key) VALUES (?, ?)").run(boardId, key);
-        return { key, formerKeys: [], next: 1, nextNote: 1 };
-      }
-      if (board.key === key) return board;
-      db.prepare("DELETE FROM board_former_keys WHERE board_id = ? AND key = ?").run(boardId, key);
+      const projects = readProjects(db);
+      const name = validName(projects, input.name, null);
+      const taken = takenKeys(projects, null);
+      const key = input.key === undefined ? suggestKey(name, taken) : freeKey(input.key, taken);
+      const id = newProjectId();
+      db.prepare("INSERT INTO boards (id, name, key) VALUES (?, ?, ?)").run(id, name, key);
+      return projectById(readProjects(db), id);
+    });
+  }
+
+  /** Renames a project; its items show the new name at the next read. */
+  async renameProject(id: TaskProjectId, text: string): Promise<Project> {
+    return this.transaction((db) => {
+      const projects = readProjects(db);
+      const project = projectById(projects, id);
+      const name = validName(projects, text, id);
+      if (name !== project.name) db.prepare("UPDATE boards SET name = ? WHERE id = ?").run(name, id);
+      return projectById(readProjects(db), id);
+    });
+  }
+
+  /** Changes a project's key; the old key stays reserved and keeps finding its items. */
+  async setProjectKey(id: TaskProjectId, text: string): Promise<Project> {
+    return this.transaction((db) => {
+      const projects = readProjects(db);
+      const project = projectById(projects, id);
+      const key = freeKey(text, takenKeys(projects, id));
+      if (project.key === key) return project;
+      db.prepare("DELETE FROM board_former_keys WHERE board_id = ? AND key = ?").run(id, key);
       db.prepare(
         `INSERT INTO board_former_keys (key, board_id, position)
          VALUES (?, ?, (SELECT coalesce(max(position) + 1, 0) FROM board_former_keys WHERE board_id = ?))`,
-      ).run(board.key, boardId, boardId);
-      db.prepare("UPDATE boards SET key = ? WHERE id = ?").run(key, boardId);
-      const renamed = readState(db).boards[boardId];
-      if (!renamed) throw new Error(`The board ${boardId} disappeared while its key was renamed.`);
-      return renamed;
+      ).run(project.key, id, id);
+      db.prepare("UPDATE boards SET key = ? WHERE id = ?").run(key, id);
+      return projectById(readProjects(db), id);
     });
   }
 
   /**
-   * The editor's unsaved draft for a task or a board's new task. Drafts are not task changes: they
-   * write no history and are not pushed, so typing does not resend the board to every app.
+   * Links a Paseo project to the project. A Paseo project has one link at most, so a link it has
+   * to another project moves here, keeping its last-known name and root path.
+   */
+  async linkProject(id: TaskProjectId, paseoProjectId: PaseoProjectId): Promise<Project> {
+    return this.transaction((db) => {
+      projectById(readProjects(db), id);
+      db.prepare(
+        `INSERT INTO board_links (paseo_project_id, board_id) VALUES (?, ?)
+         ON CONFLICT (paseo_project_id) DO UPDATE SET board_id = excluded.board_id WHERE board_id <> excluded.board_id`,
+      ).run(paseoProjectId, id);
+      return projectById(readProjects(db), id);
+    });
+  }
+
+  /** Removes a Paseo project's link and returns the project it was linked to; throws when it has none. */
+  async unlinkProject(paseoProjectId: PaseoProjectId): Promise<Project> {
+    return this.transaction((db) => {
+      const linked = readProjects(db).find((project) => project.links.some((link) => link.paseoProjectId === paseoProjectId));
+      if (!linked) throw new Error("This folder is not linked to a project.");
+      db.prepare("DELETE FROM board_links WHERE paseo_project_id = ?").run(paseoProjectId);
+      return projectById(readProjects(db), linked.id);
+    });
+  }
+
+  /**
+   * Brings the links' last-known names and root paths up to date with Paseo's project list. Links
+   * to Paseo projects the list lacks keep what they have. Writes, and so pushes, only when a link
+   * differs.
+   */
+  async refreshLinks(paseoProjects: readonly PaseoProject[]): Promise<void> {
+    const listed = new Map(paseoProjects.map((project) => [project.id, project]));
+    const outdated = (projects: readonly Project[]) =>
+      projects
+        .flatMap((project) => project.links)
+        .flatMap((link) => {
+          const now = listed.get(link.paseoProjectId);
+          return now && (now.name !== link.name || now.rootPath !== link.rootPath) ? [now] : [];
+        });
+    // Read first: nearly every call finds nothing to do, and a write would take the write lock.
+    if (outdated(this.read(readProjects)).length === 0) return;
+    this.transaction((db) => {
+      const update = db.prepare("UPDATE board_links SET name = ?, root_path = ? WHERE paseo_project_id = ?");
+      for (const now of outdated(readProjects(db))) update.run(now.name, now.rootPath, now.id);
+    });
+  }
+
+  /**
+   * The editor's unsaved draft for an item or a project's new item. Drafts are not item changes:
+   * they write no history and are not pushed, so typing does not resend the board to every app.
    */
   async draft(scope: DraftScope): Promise<Draft | null> {
     return readDraft(this.connection(), scope);
   }
 
+  /** Throws for a new-item draft of a project that does not exist: a draft cannot stand in for one. */
   async saveDraft(scope: DraftScope, fields: FormFields, baseUpdatedAt: string | null): Promise<void> {
+    if ("projectId" in scope) projectById(this.read(readProjects), scope.projectId);
     writeDraft(this.connection(), scope, fields, baseUpdatedAt, now());
   }
 
@@ -608,12 +669,12 @@ export class TaskStore {
     return this.db;
   }
 
-  /** The whole board, read in one transaction so a concurrent `sqlite3` edit is seen whole. */
-  private read(): State {
+  /** Runs a read in one transaction, so a concurrent `sqlite3` edit is seen whole. */
+  private read<T>(query: (db: DatabaseSync) => T): T {
     const db = this.connection();
     db.exec("BEGIN");
     try {
-      return readState(db);
+      return query(db);
     } finally {
       db.exec("COMMIT");
     }
@@ -633,7 +694,7 @@ export class TaskStore {
       throw err;
     }
     if (totalChanges(db) !== before) {
-      const snapshot = onBoard(this.read());
+      const snapshot = onBoard(this.read(readState));
       for (const listener of this.listeners) listener(snapshot);
     }
     return result;
@@ -644,13 +705,8 @@ export const message = (err: unknown) => (err instanceof Error ? err.message : S
 
 const now = () => new Date().toISOString();
 
-/** Project names resolved before a write, so its transaction never waits on Paseo. */
-type Names = ReadonlyMap<string, string | null>;
-
-async function resolveNames(nameOf: NameOf, ids: readonly (string | null | undefined)[]): Promise<Names> {
-  const wanted = [...new Set(ids.filter((id): id is string => !!id))];
-  return new Map(await Promise.all(wanted.map(async (id) => [id, await nameOf(id)] as const)));
-}
+/** A new project's id: the taskbook's own, never a Paseo project id. */
+const newProjectId = (): TaskProjectId => taskProjectIdSchema.parse(`tp_${randomBytes(6).toString("hex")}`);
 
 // --- Opening -------------------------------------------------------------------------------
 
@@ -660,6 +716,9 @@ function openDatabase(files: StoreFiles): DatabaseSync {
   const db = new DatabaseSync(files.database, { timeout: BUSY_TIMEOUT_MS });
   try {
     configure(db);
+    // A schema upgrade rewrites stored data, so the database as it was is copied first, once.
+    const version = schemaVersion(db);
+    if (version > 0 && version < MIGRATIONS.length) backupBeforeUpgrade(db, files.backups, version);
     migrate(db);
   } catch (err) {
     db.close();
@@ -673,8 +732,8 @@ function configure(db: DatabaseSync): void {
 }
 
 /**
- * Builds a new database under a temporary name with the global board, then moves it into place.
- * A failure leaves nothing behind, and the next open tries again.
+ * Builds a new database, without projects, under a temporary name, then moves it into place. A
+ * failure leaves nothing behind, and the next open tries again.
  */
 function createDatabase(files: StoreFiles): void {
   const temp = `${files.database}.new`;
@@ -683,7 +742,6 @@ function createDatabase(files: StoreFiles): void {
   try {
     configure(db);
     migrate(db);
-    db.prepare("INSERT INTO boards (id, key) VALUES (?, ?)").run(GLOBAL_BOARD, DEFAULT_GLOBAL_KEY);
   } catch (err) {
     db.close();
     removeDatabase(temp);
@@ -701,25 +759,32 @@ function removeDatabase(path: string): void {
 // --- Reading -------------------------------------------------------------------------------
 
 interface State {
-  boards: Boards;
+  /** By name. */
+  projects: Project[];
   /** By id. */
   tasks: Task[];
 }
 
-const boardRow = z.object({ id: z.string(), key: z.string(), next_task: z.number(), next_note: z.number() });
+// `boards` is the projects table and `board_id` a project's id: the names are from before task projects.
+const boardRow = z.object({ id: taskProjectIdSchema, name: z.string(), key: z.string(), next_task: z.number(), next_note: z.number() });
 const formerKeyRow = z.object({ board_id: z.string(), key: z.string() });
-const placeRow = z.object({ item_id: z.number(), board_id: z.string(), number: z.number() });
+const boardLinkRow = z.object({
+  paseo_project_id: paseoProjectIdSchema,
+  board_id: z.string(),
+  name: z.string().nullable(),
+  root_path: z.string().nullable(),
+});
+const placeRow = z.object({ item_id: z.number(), board_id: taskProjectIdSchema, number: z.number() });
 const linkRow = z.object({ note_id: z.number(), item_id: z.number() });
 const itemRow = z.object({
   id: z.number(),
   kind: kindSchema,
-  board_id: z.string(),
+  board_id: taskProjectIdSchema,
   number: z.number(),
   parent_id: z.number().nullable(),
   title: z.string(),
   description: z.string(),
   status: itemStatusSchema,
-  project_name: z.string().nullable(),
   assignee_agent_id: z.string().nullable(),
   assignee_title: z.string().nullable(),
   released_from: z.string().nullable(),
@@ -763,19 +828,30 @@ function rows<T>(db: DatabaseSync, schema: z.ZodType<T>, sql: string, ...params:
     .map((row) => schema.parse(row));
 }
 
-function readState(db: DatabaseSync): State {
-  const boards: Boards = {};
-  for (const row of rows(db, boardRow, "SELECT id, key, next_task, next_note FROM boards")) {
-    boards[row.id] = { key: row.key, formerKeys: [], next: row.next_task, nextNote: row.next_note };
+/** Every project with its former keys and links, by name. */
+function readProjects(db: DatabaseSync): Project[] {
+  const byId = new Map<string, Project>();
+  for (const row of rows(db, boardRow, "SELECT id, name, key, next_task, next_note FROM boards")) {
+    byId.set(row.id, { id: row.id, name: row.name, key: row.key, formerKeys: [], next: row.next_task, nextNote: row.next_note, links: [] });
   }
   for (const row of rows(db, formerKeyRow, "SELECT board_id, key FROM board_former_keys ORDER BY board_id, position")) {
-    boards[row.board_id]?.formerKeys.push(row.key);
+    byId.get(row.board_id)?.formerKeys.push(row.key);
   }
-  const places = new Map<number, { boardId: string; number: number }[]>();
+  const linkSql = "SELECT paseo_project_id, board_id, name, root_path FROM board_links ORDER BY rowid";
+  for (const row of rows(db, boardLinkRow, linkSql)) {
+    byId.get(row.board_id)?.links.push({ paseoProjectId: row.paseo_project_id, name: row.name, rootPath: row.root_path });
+  }
+  return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+}
+
+function readState(db: DatabaseSync): State {
+  const projects = readProjects(db);
+  const byId = new Map(projects.map((project) => [project.id, project]));
+  const places = new Map<number, Task["formerPlaces"]>();
   const placeSql = "SELECT item_id, board_id, number FROM item_former_places ORDER BY item_id, position";
   for (const row of rows(db, placeRow, placeSql)) {
     const list = places.get(row.item_id) ?? [];
-    list.push({ boardId: row.board_id, number: row.number });
+    list.push({ projectId: row.board_id, number: row.number });
     places.set(row.item_id, list);
   }
   const produced = new Map<number, number[]>();
@@ -785,8 +861,8 @@ function readState(db: DatabaseSync): State {
     produced.set(row.note_id, list);
   }
   const attachments = readAttachments(db);
-  const keyOf = (boardId: string, series: Series, number: number) => formatKey(boards[boardId]?.key ?? "?", series, number);
-  const itemSql = `SELECT id, kind, board_id, number, parent_id, title, description, status, project_name, assignee_agent_id,
+  const keyOf = (projectId: TaskProjectId, series: Series, number: number) => formatKey(byId.get(projectId)?.key ?? "?", series, number);
+  const itemSql = `SELECT id, kind, board_id, number, parent_id, title, description, status, assignee_agent_id,
       assignee_title, released_from, created_at, updated_at, archived_at FROM items ORDER BY id`;
   const tasks = rows(db, itemRow, itemSql).map((row): Task => {
     const formerPlaces = places.get(row.id) ?? [];
@@ -797,12 +873,12 @@ function readState(db: DatabaseSync): State {
       key: keyOf(row.board_id, series, row.number),
       number: row.number,
       formerPlaces,
-      formerKeys: formerPlaces.map((place) => keyOf(place.boardId, series, place.number)),
+      formerKeys: formerPlaces.map((place) => keyOf(place.projectId, series, place.number)),
       title: row.title,
       description: row.description,
       status: row.status,
-      projectId: row.board_id === GLOBAL_BOARD ? null : row.board_id,
-      projectName: row.project_name,
+      projectId: row.board_id,
+      projectName: byId.get(row.board_id)?.name ?? "?",
       parentId: row.parent_id,
       produced: produced.get(row.id) ?? [],
       assignee: row.assignee_agent_id ? { agentId: row.assignee_agent_id, title: row.assignee_title } : null,
@@ -815,7 +891,7 @@ function readState(db: DatabaseSync): State {
     };
   });
   // Over all items, so an epic's archived tasks still count.
-  return { boards, tasks: tasks.map((item) => (item.kind === "epic" ? { ...item, progress: progressOf(item, tasks) } : item)) };
+  return { projects, tasks: tasks.map((item) => (item.kind === "epic" ? { ...item, progress: progressOf(item, tasks) } : item)) };
 }
 
 /** Attachments by item, oldest first; only the one with `attachmentId` when given. Previews are left out. */
@@ -869,7 +945,7 @@ function onBoard(state: State): Snapshot {
   const tasks = state.tasks.filter((item) => item.archivedAt === null).sort(byRecent);
   const parents = new Set(tasks.map((item) => item.parentId));
   const archivedEpics = state.tasks.filter((item) => item.archivedAt !== null && parents.has(item.id)).map(refOf);
-  return { tasks, boards: state.boards, archivedEpics };
+  return { tasks, projects: state.projects, archivedEpics };
 }
 
 function find(state: State, id: number): Task {
@@ -882,15 +958,38 @@ function taskById(db: DatabaseSync, id: number): Task {
   return find(readState(db), id);
 }
 
-/** Every key in use or reserved, upper-case. */
-function takenKeys(boards: Boards, except?: string): Set<string> {
+/** The project with this id. Throws when there is none: no call creates a project by naming one. */
+function projectById(projects: readonly Project[], id: TaskProjectId): Project {
+  const project = projects.find((candidate) => candidate.id === id);
+  if (!project) throw new Error(`Project ${id} does not exist.`);
+  return project;
+}
+
+/** Every key in use or reserved by a project other than `except`, upper-case. */
+function takenKeys(projects: readonly Project[], except: TaskProjectId | null): Set<string> {
   const taken = new Set<string>();
-  for (const [id, board] of Object.entries(boards)) {
-    if (id === except) continue;
-    taken.add(board.key);
-    for (const key of board.formerKeys) taken.add(key);
+  for (const project of projects) {
+    if (project.id === except) continue;
+    taken.add(project.key);
+    for (const key of project.formerKeys) taken.add(key);
   }
   return taken;
+}
+
+/** `text` as a key no other project uses or used; throws otherwise. */
+function freeKey(text: string, taken: ReadonlySet<string>): string {
+  const key = cleanKey(text);
+  if (!key) throw new Error(`"${text}" is not a valid key: use 1 to 10 letters and digits, starting with a letter.`);
+  if (taken.has(key)) throw new Error(`The key ${key} is already used by another board.`);
+  return key;
+}
+
+/** `text` trimmed, as a name the project `self` (null for a new one) may have; throws otherwise. */
+function validName(projects: readonly Project[], text: string, self: TaskProjectId | null): string {
+  const others = projects.filter((project) => project.id !== self).map((project) => project.name);
+  const problem = nameProblem(text, others);
+  if (problem) throw new Error(problem);
+  return text.trim();
 }
 
 function totalChanges(db: DatabaseSync): number {
@@ -899,24 +998,12 @@ function totalChanges(db: DatabaseSync): number {
 
 // --- Writing -------------------------------------------------------------------------------
 
-/**
- * The next number in a series of a project's board, creating the board with a suggested key on
- * first use. Updates `boards` to match.
- */
-function allocate(db: DatabaseSync, boards: Boards, projectId: string | null, projectName: string | null, series: Series): number {
-  const boardId = boardIdOf(projectId);
-  let board = boards[boardId];
-  if (!board) {
-    const key = projectId ? suggestKey(projectName ?? "project", takenKeys(boards)) : DEFAULT_GLOBAL_KEY;
-    db.prepare("INSERT INTO boards (id, key) VALUES (?, ?)").run(boardId, key);
-    board = boards[boardId] = { key, formerKeys: [], next: 1, nextNote: 1 };
-  }
-  if (series === "note") {
-    db.prepare("UPDATE boards SET next_note = next_note + 1 WHERE id = ?").run(boardId);
-    return board.nextNote++;
-  }
-  db.prepare("UPDATE boards SET next_task = next_task + 1 WHERE id = ?").run(boardId);
-  return board.next++;
+/** Takes the next number in a series of an existing project. */
+function allocate(db: DatabaseSync, projectId: TaskProjectId, series: Series): number {
+  const counter = series === "note" ? "next_note" : "next_task";
+  const row = db.prepare(`UPDATE boards SET ${counter} = ${counter} + 1 WHERE id = ? RETURNING ${counter} - 1 AS number`).get(projectId);
+  if (!row) throw new Error(`Project ${projectId} disappeared while an item was numbered.`);
+  return Number(row.number);
 }
 
 const article = (kind: Task["kind"]) => (kind === "epic" ? "an epic" : `a ${kind}`);
@@ -930,7 +1017,7 @@ function parentProblem(state: State, item: Task): string | null {
   if (parent.kind !== "epic") return `${parent.key} is ${article(parent.kind)}, not an epic; only epics hold tasks.`;
   // An epic turning into a task still reads as an epic in `state`.
   if (item.parentId === item.id) return `${item.key} cannot be its own epic.`;
-  if (boardIdOf(parent.projectId) !== boardIdOf(item.projectId)) {
+  if (parent.projectId !== item.projectId) {
     return `${parent.key} is on another board; a task's epic must be on the task's own board.`;
   }
   return null;
@@ -938,7 +1025,7 @@ function parentProblem(state: State, item: Task): string | null {
 
 /**
  * Throws when `after` breaks a rule SQLite does not check: statuses per kind, a note stays a note,
- * an epic only for tasks and on their board, an epic with tasks stays an epic, links only from a
+ * an epic only for tasks and in their project, an epic with tasks stays an epic, links only from a
  * note to tasks and epics. `before` is null for a new item.
  */
 function validate(state: State, before: Task | null, after: Task): void {
@@ -984,7 +1071,7 @@ interface Change {
   keepUpdatedAt?: boolean;
 }
 
-/** The item fields history records; a move changes projectId and number, and records projectName. */
+/** The item fields history records; a move changes projectId and number, and records both projects' names as projectName. */
 const RECORDED = [
   "kind",
   "title",
@@ -1022,10 +1109,10 @@ function commit(db: DatabaseSync, before: Task, proposed: Task, change: Change):
   const after = isFinal(proposed) ? proposed : { ...proposed, archivedAt: null };
   const changes = diff(before, after);
   if (Object.keys(changes).length === 0) return;
-  if (changes.projectId || changes.number) place(db, before, boardIdOf(after.projectId), after.number);
+  if (changes.projectId || changes.number) place(db, before, after.projectId, after.number);
   if (changes.produced) link(db, before.id, after.produced, change.at);
   db.prepare(
-    `UPDATE items SET kind = ?, parent_id = ?, title = ?, description = ?, status = ?, project_name = ?, assignee_agent_id = ?,
+    `UPDATE items SET kind = ?, parent_id = ?, title = ?, description = ?, status = ?, assignee_agent_id = ?,
        assignee_title = ?, released_from = ?, archived_at = ?, updated_at = ? WHERE id = ?`,
   ).run(
     after.kind,
@@ -1033,7 +1120,6 @@ function commit(db: DatabaseSync, before: Task, proposed: Task, change: Change):
     after.title,
     after.description,
     after.status,
-    after.projectName,
     after.assignee?.agentId ?? null,
     after.assignee?.title ?? null,
     after.releasedFrom,
@@ -1045,16 +1131,16 @@ function commit(db: DatabaseSync, before: Task, proposed: Task, change: Change):
 }
 
 /**
- * Puts the item at a board and number in its series. The place it leaves becomes a former place, so
+ * Puts the item at a project and number in its series. The place it leaves becomes a former place, so
  * its key keeps finding the item. The number is newly given out, so it is never one of its former places.
  */
-function place(db: DatabaseSync, task: Task, boardId: string, number: number): void {
+function place(db: DatabaseSync, task: Task, projectId: TaskProjectId, number: number): void {
   const series = seriesOf(task.kind);
   db.prepare(
     `INSERT INTO item_former_places (item_id, position, board_id, series, number)
      VALUES (?, (SELECT coalesce(max(position) + 1, 0) FROM item_former_places WHERE item_id = ?), ?, ?, ?)`,
-  ).run(task.id, task.id, boardIdOf(task.projectId), series, task.number);
-  db.prepare("UPDATE items SET board_id = ?, number = ? WHERE id = ?").run(boardId, number, task.id);
+  ).run(task.id, task.id, task.projectId, series, task.number);
+  db.prepare("UPDATE items SET board_id = ?, number = ? WHERE id = ?").run(projectId, number, task.id);
 }
 
 /** Makes a note's links exactly `produced`; links it keeps keep their time. */

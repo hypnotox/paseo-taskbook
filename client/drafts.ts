@@ -1,18 +1,19 @@
-import { boardIdOf, type Draft, type DraftScope, defaultStatus, type FormFields, type ItemStatus, type Task } from "../shared/tasks";
+import type { TaskProjectId } from "../shared/projects";
+import { type Draft, type DraftScope, defaultStatus, type FormFields, type ItemStatus, type Task } from "../shared/tasks";
 
-/** What a new item starts with: a task (or an epic, chosen in the form), or a note. */
+/** What a new item starts with: its project, and a task (or an epic, chosen in the form) or a note. */
 export interface NewTask {
-  projectId: string | null;
+  projectId: TaskProjectId;
   note?: boolean;
   status?: ItemStatus;
 }
 
 export const isTask = (target: Task | NewTask): target is Task => "id" in target;
 
-/** An item's own draft, or the new-item draft of the board the editor was opened for: one for a task or epic, one for a note. */
+/** An item's own draft, or the new-item draft of the project the editor was opened for: one for a task or epic, one for a note. */
 export function draftScopeOf(target: Task | NewTask): DraftScope {
   if (isTask(target)) return { taskId: target.id };
-  return { boardId: boardIdOf(target.projectId), series: target.note ? "note" : "task" };
+  return { projectId: target.projectId, series: target.note ? "note" : "task" };
 }
 
 /** The editor's fields for the stored item, or for an empty new one. */
