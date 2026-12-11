@@ -26,7 +26,8 @@ paths:
 
 - Every read goes to the database, inside one transaction, so a concurrent `sqlite3` edit is seen whole and agents' tools see hand edits at once.
 - Every change runs in one synchronous `BEGIN IMMEDIATE` transaction, so changes never interleave, also across connections. No write asks Paseo for anything, so none waits on it. The busy timeout is 1 second: `node:sqlite` waits synchronously and blocks the plugin's thread meanwhile.
-- After a change that wrote anything, listeners get the snapshot the apps receive (`watchTasks`): every project with its links, archived projects too, every item on the board, and the agent ids of the sessions that have the grant (`grantedSessions`). Archived items stay out, so the push does not grow with them; only the archived epics of tasks on the board go along as `archivedEpics` (id, key, title). The items of archived projects stay out as well, and `archivedProjects` counts them per project. Each epic's `progress` is counted by the daemon over its tasks, archived ones too, because clients lack them (`progressOf`: done tasks out of all but the cancelled ones and those archived in a status that is not final).
+- After a change that wrote anything, listeners get the snapshot the apps receive (`watchTasks`): every project with its links, archived projects too, every item on the board, and, by agent id, the access of every session whose access is `all` or has added projects (`sessionAccess`). Archived items stay out, so the push does not grow with them; only the archived epics of tasks on the board go along as `archivedEpics` (id, key, title). The items of archived projects stay out as well, and `archivedProjects` counts them per project. Each epic's `progress` is counted by the daemon over its tasks, archived ones too, because clients lack them (`progressOf`: done tasks out of all but the cancelled ones and those archived in a status that is not final).
+- A change that can release items for lost access can also run as a dry run: the same transaction rolled back, which returns what it would release and pushes nothing ([Session access](#session-access)).
 - A new database is built under a temporary name, then renamed into place, so a failed creation leaves nothing behind. It has no projects.
 
 ## Projects and links
@@ -57,7 +58,8 @@ A project is the taskbook's own: a name, a key, an id the store mints (`tp_…`)
 | `events` | Every change: time, actor (`user`, `system` or an agent id), type, and the changed fields' old and new values as JSON. The `undoes` column is neither read nor written |
 | `attachments` | Files on items: name, type, size, sha256, an optional preview data URL, who added it and when |
 | `drafts` | The editor's unsaved fields per item, or per project and series for a new item |
-| `session_grants` | One row per session (agent id) whose grant from `/pboard` was ever set: `granted` (1 or 0), `inherited_from` (the predecessor a handoff successor got its row from, null for a row the user set), `set_at` |
+| `session_grants` | One row per session (agent id) whose access from `/pboard` was ever set, by the user or a handoff: `granted` (1 for `all`, else 0), `inherited_from` (the predecessor a handoff successor got its row from, null for a row the user set), `set_at` |
+| `session_added_projects` | The projects a session's access adds to its own project: agent id and project (`board_id`). A session can have them without a `session_grants` row |
 
 The tables and columns named `board` hold projects: `boards` is the projects table, and every `board_id` is a project's id.
 
@@ -88,6 +90,7 @@ The code (`validate` and friends in `server/store.ts`) keeps these, and a hand e
 - The event types are `EVENT_TYPES` in `shared/tasks.ts`. The plugin writes no `undone` event, but a database can hold them, so the type stays readable and is shown in the history.
 - Archiving, Restore, a release and a handoff leave `updatedAt` alone, so they do not reorder "newest change first". Attaching leaves it alone too, so a restored draft does not read as overtaken.
 - A `released` event that sets `releasedFrom` is a session's archive; one that does not is a project's archive, written as the user's change. `describeEvent` words them apart by that field.
+- A `revoked` event is an item released because it fell outside its holder's access ([Session access](#session-access)). It leaves `releasedFrom` null, so no successor takes the item back. Its actor is whoever made the change: the user, or the system for the backstop.
 - An `archived` event by `system` is the automatic archive; one by the user is Archive in the apps, which also holds the release when the item was held (`archived, unassigned`).
 - `archivedAt` goes back to null only in a `restored` event. Databases from versions where a status change or `/ptask` took an item out of the archive hold that in `updated` and `claimed` events, which `archiveDue` and the history still read.
 
@@ -104,7 +107,7 @@ An item is archived in two ways, and both leave its status and `updatedAt` alone
 
 - `writable` throws `ArchivedItemError`, which holds the one wording of the refusal, for every change a user or an agent asks for and for every take: `update` whatever the patch, `assign` and unassigning, `claim` (`/ptask`), `attach`, `detach`, and `delete` by an agent. A new change to items must pass it, through `changeable` when it names the item by id.
 - **The user's Archive, Restore and delete** pass only the archived-project guard (`reachable`).
-- **What the plugin does itself applies to archived items and leaves them archived:** `release` when a session is archived, `inherit` for the session that continues it, the release in `archiveProject`, and an epic's deletion or move taking it from its tasks (`unparentChildren`). These call `commit` directly.
+- **What the plugin does itself applies to archived items and leaves them archived:** `release` when a session is archived, `inherit` for the session that continues it, the release in `archiveProject`, the release for lost access, and an epic's deletion or move taking it from its tasks (`unparentChildren`). These call `commit` directly.
 - Reads are unchanged: `get`, `resolve`, `list`, `archived` and `related` hand out archived items, and a change to another item can name one, as a note's produced item or a task's epic.
 
 The setting is the SDK's plugin settings (`shared/settings.ts`, id `taskbook`, scope `host`): the daemon reads it with `server.registerSettings` and re-checks when `subscribe` reports a change; the apps edit it in a screen added with `addSettingsScreen` and `useSettings`. Invalid settings fall back to 14 days with an error line in the plugin's log. The timer and the RPCs live in `index.server.ts`.
@@ -119,14 +122,20 @@ Archiving is a state of the project (`boards.archived_at`), not of its items: ea
 - **Its links, name and keys stay.** A folder linked to it can be linked to another project, which moves the link as any link moves; restoring returns the project with the links it still has.
 - **The automatic archive skips its items.** Their days keep counting from their own events, so an item that came due meanwhile is archived at the first check after the restore.
 
-## Session grants
+## Session access
 
-The grant from `/pboard all` lets a session's agent tools work on every project; what it changes is in [the agents topic](agents.md#confinement). The store only keeps it, and no store call checks it: the apps' requests are unconfined.
+A session's access from `/pboard` names the projects its agent may reach and hold items from: `all` (every project that is not archived), or its own project plus a set of added projects (`SessionAccess` in `shared/projects.ts`). The own project is not stored: it is the project of the session's folder, resolved when it is needed. What the access does to the agents' tools is in [the agents topic](agents.md#confinement). The store keeps it and releases what falls outside it, and no store call checks it: the apps' requests are unconfined.
 
-- `setGrant` writes the user's setting for a session, on or off, and `grant` reads it: true, false, or null for a session that has no row. Taking the grant back keeps the row with `granted` 0.
-- `inheritGrant` gives a handoff successor a row with its predecessor's grant as it is then, off when the predecessor has none, unless the successor has a row already. It is settled once, so it can be called again, and from the session hook and a tool call in either order.
-- Rows are never deleted. A grant stays when its session is archived, which is how a successor created later still gets it; nothing reads the row of a session that makes no more calls. Archiving a project does not touch grants either.
-- A change to a grant pushes the snapshot like any other change, and writes no event: events belong to items.
+- **Storage.** A `session_grants` row means the access was set, and its `granted` is the `all` flag. The added projects are rows of `session_added_projects`, by id, so a rename or a new key keeps them. A session can have added projects without a `session_grants` row (the migration to schema 8 gave every session without `all` that held items, or was released from them, those items' projects); they count as its access but not as set. A session with `all` has no added projects that count. Rows are never deleted: the access stays when its session or a project is archived.
+- **Reading and setting.** `access` returns the access and whether it was set. `setAccess` sets it exactly, as the user's setting: it replaces an inherited access and the added projects, and `all` or own only leave none. It refuses a project that does not exist, and an archived one the access does not have already; an added project stays while it is archived. Setting what is there already writes nothing.
+- **Handoff.** `inheritAccess` gives a successor without a `session_grants` row its predecessor's `all` flag and the predecessor's added projects joined with its own, and records `inherited_from`. It is settled once, so it can be called again, and from the session hook and a tool call in either order. `inherit`, which hands over the items, adds their projects to the successor's access in the same transaction unless it is `all`, so neither order of the two calls leaves an item outside. A handoff never releases.
+- **Release for lost access.** A held item, archived ones too, is outside its holder's access when Paseo no longer knows the holder, or when the access does not cover the item's project: `all` covers every project that is not archived, else the holder's own project and the added ones (`accessCovers`). The releasing writes take a `Release`: each concerned holder's place (`HolderPlace`, the Paseo project its folder is in, or `gone`), the actor, and an optional dry run. They release what falls outside in the same transaction as their cause, as `revoked` events through `commit`, and return the released items as they were held:
+  - `setAccess` with a release, for the session itself;
+  - `linkProjectReleasing`, `unlinkProjectReleasing` and `createProjectReleasing`, for every holder (`holders` lists them), since any of them can be in the folder;
+  - `updateReleasing`, the user's change of an item, for its holder;
+  - `releaseOutsideAccess`, the backstop for a change on Paseo's side, for one session.
+- **Places come from Paseo, before the transaction.** `holderPlace` and `holderPlaces` in `server/projects.ts` resolve them: `refresh()` null is `gone`; else the workspace's Paseo project, or for a session without a workspace, or one whose workspace Paseo names no project for, the Paseo project whose root holds its cwd. A Paseo call that fails throws, naming the session. The store maps a place to the own project through the links as the same transaction leaves them, so a link the change makes or removes counts. A concerned holder that holds items but has no place fails the write without changes.
+- A change to an access pushes the snapshot like any other change, and writes no event: events belong to items.
 
 ## Attachments
 

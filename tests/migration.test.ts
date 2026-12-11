@@ -438,3 +438,75 @@ describe("the migration to task projects", () => {
     expect(db.prepare("SELECT id FROM boards WHERE key = 'ALP'").get()?.id).toBe("prj_a");
   });
 });
+
+describe.each(Array.from({ length: MIGRATIONS.length - 1 }, (_, index) => index + 1))(
+  "a database from schema version %i with held items",
+  (version) => {
+    /** Before version 5 a board's id is its Paseo project's; from version 7 sessions can have a grant row. */
+    function writeHeld(): void {
+      const db = new DatabaseSync(temp.files.database);
+      try {
+        db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+        for (const step of MIGRATIONS.slice(0, version)) step(db);
+        db.exec(`PRAGMA user_version = ${version}`);
+        const boards = version < 5 ? ["prj_a", "prj_b", "prj_c"] : ["tp_alp", "tp_bet", "tp_gam"];
+        const keys = ["ALP", "BET", "GAM"];
+        for (const [index, id] of boards.entries()) {
+          if (version < 5) db.prepare("INSERT INTO boards (id, key, next_task) VALUES (?, ?, 3)").run(id, keys[index] ?? "");
+          else
+            db.prepare("INSERT INTO boards (id, name, key, next_task) VALUES (?, ?, ?, 3)").run(id, keys[index] ?? "", keys[index] ?? "");
+        }
+        const item = db.prepare(
+          `INSERT INTO items (board_id, number, title, status, assignee_agent_id, released_from, created_at, updated_at, archived_at)
+           VALUES (?, ?, 'x', ?, ?, ?, 't', 't', ?)`,
+        );
+        const [alp = "", bet = "", gam = ""] = boards;
+        item.run(alp, 1, "todo", "s1", null, null);
+        item.run(bet, 1, "done", "s1", null, "2026-01-01T00:00:00.000Z");
+        item.run(gam, 1, "todo", null, "s2", null);
+        item.run(gam, 2, "todo", "s2", null, null);
+        item.run(bet, 2, "todo", "s3", null, null);
+        item.run(alp, 2, "todo", null, "s4", null);
+        if (version >= 7) {
+          db.exec(`INSERT INTO session_grants (agent_id, granted, inherited_from, set_at)
+                   VALUES ('s3', 1, NULL, 't'), ('s4', 0, NULL, 't')`);
+        }
+      } finally {
+        db.close();
+      }
+    }
+
+    it("keeps every held item reachable: each holder, and each session released from items, gets their projects as added", async () => {
+      writeHeld();
+      const store = temp.open();
+      const id = Object.fromEntries((await store.projects()).map((project) => [project.key, project.id]));
+      const access = async (agentId: string) => {
+        const { set, access: current } = await store.access(agentId);
+        return { set, access: current.all ? "all" : [...current.added].sort() };
+      };
+      expect(await access("s1")).toEqual({ set: false, access: [id.ALP, id.BET].sort() });
+      expect(await access("s2")).toEqual({ set: false, access: [id.GAM] });
+      // A grant carries over: all stays all, without added projects; own only gains what it held.
+      expect(await access("s3")).toEqual(version >= 7 ? { set: true, access: "all" } : { set: false, access: [id.BET] });
+      expect(await access("s4")).toEqual({ set: version >= 7, access: [id.ALP] });
+      if (version >= 7) {
+        expect(temp.sqlite().prepare("SELECT count(*) AS n FROM session_added_projects WHERE agent_id = 's3'").get()?.n).toBe(0);
+      }
+      // Nothing is released by the upgrade.
+      const holders = (await store.list()).map((item) => [item.key, item.assignee?.agentId ?? null, item.releasedFrom]);
+      expect(holders.sort()).toEqual(
+        [
+          ["ALP-1", "s1", null],
+          ["ALP-2", null, "s4"],
+          ["BET-1", "s1", null],
+          ["BET-2", "s3", null],
+          ["GAM-1", null, "s2"],
+          ["GAM-2", "s2", null],
+        ].sort(),
+      );
+      // A successor that was not settled yet still inherits the predecessor's items and their projects.
+      expect(await store.inheritAccess("s2", "n2")).toEqual({ all: false, added: [id.GAM] });
+      expect(await store.inherit("s2", { agentId: "n2", title: null })).toBe(2);
+    });
+  },
+);

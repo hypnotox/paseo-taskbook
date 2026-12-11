@@ -5,6 +5,7 @@ import {
   paseoProjectIdSchema,
   paseoProjectSchema,
   projectSchema,
+  sessionAccessSchema,
   type TaskProjectId,
   taskProjectIdSchema,
 } from "./projects.js";
@@ -173,7 +174,10 @@ export const refOf = ({ id, key, title }: Pick<Task, "id" | "key" | "title">): I
  * item or the user archiving any item, which also releases it, and `restored` the user bringing
  * an archived item back with its status unchanged.
  * `released` is an item let go when its session was archived, which the session continuing it can
- * take back (`releasedFrom`), or when its project was archived, which nobody can.
+ * take back (`releasedFrom`), or when its project was archived, which nobody can. `revoked` is an
+ * item released because it fell outside its holder's access: the access was narrowed, the item
+ * moved, the holder's folder got another project or none, or Paseo no longer knows the holder.
+ * Nobody inherits it either.
  */
 export const EVENT_TYPES = [
   "created",
@@ -188,6 +192,7 @@ export const EVENT_TYPES = [
   "detached",
   "archived",
   "restored",
+  "revoked",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
@@ -480,8 +485,8 @@ export type ArchivedProjectCounts = z.infer<typeof archivedProjectCountsSchema>;
  * Every project with its links, archived ones too, and every item except archived ones and those
  * of archived projects, sent on subscribe and again after each change. `archivedEpics` names the
  * archived epics that tasks on the board still belong to, so their rows and tickets can show them.
- * `archivedProjects` counts the items of each archived project. `grantedSessions` holds the agent
- * ids of the sessions whose tools reach every project, so their pills can show it.
+ * `archivedProjects` counts the items of each archived project. `sessionAccess` holds, by agent id,
+ * the access of every session whose access reaches beyond its own project, so its pill can show it.
  */
 export const watchTasks = defineSubscription({
   name: "taskbook.watch",
@@ -491,7 +496,7 @@ export const watchTasks = defineSubscription({
     projects: z.array(projectSchema),
     archivedEpics: z.array(itemRefSchema),
     archivedProjects: z.array(archivedProjectCountsSchema),
-    grantedSessions: z.array(z.string()),
+    sessionAccess: z.record(z.string(), sessionAccessSchema),
   }),
 });
 
@@ -779,6 +784,7 @@ export function describeEvent(event: TaskEvent, keyOf: KeyOf): string {
   const { changes } = event;
   // A session's archive names the session, for the one continuing it; a project's archive names nobody.
   if (event.type === "released") return `released: its ${changes.releasedFrom?.new ? "session" : "project"} was archived`;
+  if (event.type === "revoked") return "released: outside its session's access";
   if (event.type === "attached") return `attached ${changes.attachment?.new?.name ?? "a file"}`;
   if (event.type === "detached") return `removed attachment ${changes.attachment?.old?.name ?? "a file"}`;
   // The user's Archive also releases the item; the plugin's archive of a finished item does not.

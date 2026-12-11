@@ -101,3 +101,39 @@ export function projectOfPaseo(projects: readonly Project[], paseoProjectId: Pas
   if (!project) return { kind: "unlinked", paseoProjectId };
   return project.archivedAt === null ? { kind: "linked", project } : { kind: "archived", project, paseoProjectId };
 }
+
+/**
+ * A session's access from `/pboard`: every project that is not archived (`all`), or its own project
+ * plus the projects in `added`, by id. The own project is not stored here: it is the session's
+ * folder's project, resolved when it is needed. An added project stays while it is archived and
+ * covers nothing until it is restored.
+ */
+export const sessionAccessSchema = z.discriminatedUnion("all", [
+  z.object({ all: z.literal(true) }),
+  z.object({ all: z.literal(false), added: z.array(taskProjectIdSchema) }),
+]);
+export type SessionAccess = z.infer<typeof sessionAccessSchema>;
+
+/** The access of a session that nobody widened: its own project only. */
+export const OWN_ONLY: SessionAccess = { all: false, added: [] };
+
+/** Whether an access reaches beyond the session's own project. */
+export const isWidened = (access: SessionAccess): boolean => access.all || access.added.length > 0;
+
+/**
+ * Whether a session with this access and this own project covers `project`: never an archived
+ * project; with `all` every other; else its own project and the added ones.
+ */
+export function accessCovers(access: SessionAccess, own: ProjectResolution, project: Project): boolean {
+  if (project.archivedAt !== null) return false;
+  if (access.all) return true;
+  return (own.kind === "linked" && own.project.id === project.id) || access.added.includes(project.id);
+}
+
+/**
+ * Where a session that holds items is, as Paseo told it before a change: `gone` when Paseo no longer
+ * knows the session, else the Paseo project its folder is in (null for a folder in none). The store
+ * maps the Paseo project through the links as they are in its own transaction, so a link the same
+ * change makes or removes counts.
+ */
+export type HolderPlace = { kind: "gone" } | { kind: "folder"; paseoProjectId: PaseoProjectId | null };

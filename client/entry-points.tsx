@@ -102,7 +102,8 @@ export function TasksPill({ workspaceId, agentId, theme, openScreen }: PluginCom
   useEffect(() => onNotice((target, text) => target === agentId && toast.error(text)), [agentId, toast]);
   const session = useMemo(() => ({ agentId, title: title ?? null }), [agentId, title]);
   const assigned = board.tasks.filter((t) => t.assignee?.agentId === agentId && isUnfinished(t));
-  const granted = board.grantedSessions.includes(agentId);
+  // Until the pill shows added projects, it marks the sessions with `all`, as it marked the grant.
+  const granted = board.sessionAccess[agentId]?.all === true;
   const resolution = projectOfPaseo(board.projects, paseoProjectIdOf(paseoProjectId));
   const entry = folderEntry(resolution, assigned.length, board.status === "ready", granted);
   if (entry.kind === "hidden") return null;

@@ -1,6 +1,13 @@
 import type { PluginHandlerContext, PluginHookAgent } from "@getpaseo/plugin/server";
-import { type PaseoProject, type ProjectResolution, paseoProjectIdOf, paseoProjectIdSchema, projectOfPaseo } from "../shared/projects.js";
-import type { TaskStore } from "./store.js";
+import {
+  type HolderPlace,
+  type PaseoProject,
+  type ProjectResolution,
+  paseoProjectIdOf,
+  paseoProjectIdSchema,
+  projectOfPaseo,
+} from "../shared/projects.js";
+import type { HolderPlaces, TaskStore } from "./store.js";
 
 type Paseo = PluginHandlerContext["paseo"];
 
@@ -65,6 +72,35 @@ export async function sessionProject(
     }
   }
   return projectOfPaseo(projects, paseoProjectAt(listed, agent.cwd)?.id ?? null);
+}
+
+/**
+ * Where a session that holds items is, asked of Paseo before a change and outside any store
+ * transaction: `gone` when Paseo no longer knows the session, else the Paseo project of its
+ * workspace, or for a session without one (or a workspace Paseo names no project for) the one
+ * whose root holds its cwd. Unlike `sessionProject`, a failed Paseo call is no fallback: it throws,
+ * naming the session, so the change fails instead of acting on a guess.
+ */
+export async function holderPlace(paseo: Paseo, agentId: string): Promise<HolderPlace> {
+  try {
+    const found = await paseo.agents.ref(agentId).refresh();
+    if (!found) return { kind: "gone" };
+    const { workspaceId, cwd } = found.agent;
+    if (workspaceId) {
+      const workspace = await paseo.workspaces.ref(workspaceId).refresh();
+      const ofWorkspace = paseoProjectIdOf(workspace?.projectId);
+      if (ofWorkspace) return { kind: "folder", paseoProjectId: ofWorkspace };
+    }
+    return { kind: "folder", paseoProjectId: paseoProjectAt(await listPaseoProjects(paseo), cwd)?.id ?? null };
+  } catch (err) {
+    throw new Error(`Could not find where the session ${agentId} is: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+  }
+}
+
+/** `holderPlace` for each of the sessions, for one change; throws for the first that fails. */
+export async function holderPlaces(paseo: Paseo, agentIds: readonly string[]): Promise<HolderPlaces> {
+  const unique = [...new Set(agentIds)];
+  return new Map(await Promise.all(unique.map(async (agentId) => [agentId, await holderPlace(paseo, agentId)] as const)));
 }
 
 /** Why a session has no task project, as its tools tell it. */

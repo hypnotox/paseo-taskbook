@@ -71,7 +71,7 @@ type Settings =
   | { status: "invalid"; error: string; revision: string };
 type Contract = { name: string; input: { parse(input: unknown): unknown } };
 /** The board as pushed to an app. */
-type Pushed = { projects: Project[]; tasks: Task[]; archivedProjects: ArchivedProjectCounts[]; grantedSessions: string[] };
+type Pushed = { projects: Project[]; tasks: Task[]; archivedProjects: ArchivedProjectCounts[]; sessionAccess: Record<string, unknown> };
 type Handler = (input: unknown, context: unknown) => unknown;
 
 /** Starts the plugin with these settings; returns its handlers and hooks and the settings it registered. */
@@ -501,15 +501,15 @@ describe("the grant from /pboard", () => {
     const pushed = first.watch();
     await first.call(setGrantRpc, { agentId: "a1", granted: true });
     await first.call(setGrantRpc, { agentId: "a2", granted: true });
-    expect(pushed.at(-1)?.grantedSessions).toEqual(["a1", "a2"]);
+    expect(pushed.at(-1)?.sessionAccess).toEqual({ a1: { all: true }, a2: { all: true } });
     await first.call(setGrantRpc, { agentId: "a2", granted: false });
-    expect(pushed.at(-1)?.grantedSessions).toEqual(["a1"]);
+    expect(pushed.at(-1)?.sessionAccess).toEqual({ a1: { all: true } });
     first.stop();
 
     const second = start(ready(0));
     const again = second.watch();
     await settle();
-    expect(again.at(-1)?.grantedSessions).toEqual(["a1"]);
+    expect(again.at(-1)?.sessionAccess).toEqual({ a1: { all: true } });
   });
 
   it("widens a running session's tools at once, and /ptask hands over another project's item without it", async () => {
@@ -556,7 +556,8 @@ describe("session hooks", () => {
     // A session a granted one created through Paseo is its child, not its successor.
     await created?.({ agent: { ...hookAgent("child"), parentAgentId: "old1" } }, {});
     await created?.({ agent: hookAgent("plain", { "paseo-continuity.predecessor": "never-granted" }) }, {});
-    expect(pushed.at(-1)?.grantedSessions).toEqual(["new1", "new2", "old1", "old2"]);
+    const all = { all: true };
+    expect(pushed.at(-1)?.sessionAccess).toEqual({ new1: all, new2: all, old1: all, old2: all });
   });
 
   it("release an archived session's items and hand a successor its predecessor's items", async () => {

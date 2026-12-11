@@ -300,6 +300,33 @@ CREATE TABLE session_grants (
 `;
 
 /**
+ * Version 8: `session_added_projects`, the projects a session's access adds to its own project
+ * (`/pboard HL PE`), by id. `session_grants.granted` becomes the access's `all` flag, and a
+ * `session_grants` row still means the access was set; a session can have added projects without
+ * one. Rows are never deleted with their session.
+ *
+ * Until now holding an item made it reachable in any project. So that every session keeps reaching
+ * what it holds, and a successor not settled yet still inherits it, each session that holds items
+ * or was released from them gets those items' projects as added, without a `session_grants` row.
+ * A session with `all` gets none: it covers every project already.
+ */
+const SCHEMA_V8 = `
+CREATE TABLE session_added_projects (
+  agent_id TEXT NOT NULL,
+  board_id TEXT NOT NULL REFERENCES boards(id),
+  PRIMARY KEY (agent_id, board_id)
+) STRICT;
+
+INSERT INTO session_added_projects (agent_id, board_id)
+  SELECT agent_id, board_id FROM (
+    SELECT assignee_agent_id AS agent_id, board_id FROM items WHERE assignee_agent_id IS NOT NULL
+    UNION
+    SELECT released_from AS agent_id, board_id FROM items WHERE released_from IS NOT NULL
+  )
+  WHERE agent_id NOT IN (SELECT agent_id FROM session_grants WHERE granted = 1);
+`;
+
+/**
  * Schema migrations in order; the database's `PRAGMA user_version` counts how many have run.
  * Append new ones, never edit or reorder applied ones.
  */
@@ -311,6 +338,7 @@ export const MIGRATIONS: readonly ((db: DatabaseSync) => void)[] = [
   migrateToTaskProjects,
   (db) => db.exec(SCHEMA_V6),
   (db) => db.exec(SCHEMA_V7),
+  (db) => db.exec(SCHEMA_V8),
 ];
 
 /** How many migrations the database has had: its `PRAGMA user_version`. */

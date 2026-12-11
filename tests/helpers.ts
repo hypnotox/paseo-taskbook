@@ -158,7 +158,7 @@ export interface ToolSession {
 
 /**
  * Calls the store's tools as one session, parsing each input with the tool's own schema as Paseo
- * does. The session has no grant unless the test sets one with `store.setGrant`.
+ * does. The session has its own project only unless the test sets its access with `store.setAccess`.
  */
 export function sessionTools(store: TaskStore, { agentId = "a1", cwd = "/work/alpha", metadata = {} }: ToolSession = {}) {
   const byName = new Map(taskTools(store).map((tool) => [tool.name, tool]));

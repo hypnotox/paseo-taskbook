@@ -1,5 +1,5 @@
 import type { AgentToolContext, PluginHookAgent } from "@getpaseo/plugin/server";
-import { activeProjects, type Project, type ProjectResolution, sameName } from "../shared/projects.js";
+import { activeProjects, type Project, type ProjectResolution, type SessionAccess, sameName } from "../shared/projects.js";
 import { projectKeyOf, projectOfKey, type Task } from "../shared/tasks.js";
 import { noProjectReason, sessionProject } from "./projects.js";
 import { ArchivedProjectError, type TaskStore, UnknownKeyError } from "./store.js";
@@ -44,19 +44,18 @@ export async function accessOf(context: AgentToolContext, store: TaskStore): Pro
   const own = await sessionProject(paseo, agent, store).catch((err: unknown) => {
     throw new Error(`Could not find this session's project: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
   });
-  return { agentId: agent.id, cwd: agent.cwd, own, granted: await hasGrant(agent, store) };
+  return { agentId: agent.id, cwd: agent.cwd, own, granted: (await settledAccess(agent, store)).all };
 }
 
 /**
- * Whether the session has the grant. `agent.create.after` settles a handoff successor's grant from
- * its predecessor's, but hooks are unordered and a first tool call can come before that one has
- * run, so a session whose grant is not set yet is settled here the same way.
+ * The session's access from `/pboard`. `agent.create.after` settles a handoff successor's access
+ * from its predecessor's, but hooks are unordered and a first tool call can come before that one
+ * has run, so a session whose access is not set yet is settled here the same way.
  */
-export async function hasGrant(agent: Pick<PluginHookAgent, "id" | "metadata">, store: TaskStore): Promise<boolean> {
-  const set = await store.grant(agent.id);
-  if (set !== null) return set;
+export async function settledAccess(agent: Pick<PluginHookAgent, "id" | "metadata">, store: TaskStore): Promise<SessionAccess> {
+  const { access, set } = await store.access(agent.id);
   const predecessor = predecessorOf(agent);
-  return predecessor === null ? false : store.inheritGrant(predecessor, agent.id);
+  return set || predecessor === null ? access : store.inheritAccess(predecessor, agent.id);
 }
 
 /** `webshop (WEB)`: a project by the two things a `project` argument can name it with. */

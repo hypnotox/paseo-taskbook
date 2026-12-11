@@ -2,6 +2,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { TaskStore } from "../server/store.ts";
+import { OWN_ONLY } from "../shared/projects.ts";
 import { USER } from "../shared/tasks.ts";
 import { paseoId, session, sessionTools, tempStores } from "./helpers.ts";
 
@@ -318,7 +319,7 @@ describe.each(CAUSES)("a session without a project because $cause, without the g
 
   it("works on every project once it has the grant, and must name the project of a new item", async () => {
     const { store, call } = await stranded();
-    await store.setGrant("a1", true);
+    await store.setAccess("a1", { all: true });
     // `current` is every project for a session that has none.
     const listed = await call("task_list");
     expect(listed.text).toMatch(/^5 items: task\/epic, all projects, /);
@@ -343,7 +344,7 @@ describe.each(CAUSES)("a session without a project because $cause, without the g
 describe("a session with the grant", () => {
   async function granted() {
     const projects = await board();
-    await projects.store.setGrant("a1", true);
+    await projects.store.setAccess("a1", { all: true });
     return { ...projects, call: sessionTools(projects.store) };
   }
 
@@ -426,9 +427,9 @@ describe("the grant", () => {
     const { store } = await board();
     const call = sessionTools(store);
     expect((await call("task_read", { key: "BET-2" })).isError).toBe(true);
-    await store.setGrant("a1", true);
+    await store.setAccess("a1", { all: true });
     expect((await call("task_read", { key: "BET-2" })).isError).toBe(false);
-    await store.setGrant("a1", false);
+    await store.setAccess("a1", OWN_ONLY);
     expect(await call("task_read", { key: "BET-2" })).toEqual({ isError: true, text: outside("BET-2") });
     // The item it holds stays in reach.
     expect((await call("task_read", { key: "BET-3" })).isError).toBe(false);
@@ -436,7 +437,7 @@ describe("the grant", () => {
 
   it("is one session's: another session in the same folder does not have it", async () => {
     const { store } = await board();
-    await store.setGrant("a1", true);
+    await store.setAccess("a1", { all: true });
     const other = sessionTools(store, { agentId: "a3" });
     expect((await other("task_read", { key: "BET-2" })).isError).toBe(true);
     expect((await other("task_list", { project: "all" })).isError).toBe(true);
@@ -444,18 +445,18 @@ describe("the grant", () => {
 
   it("reaches a handoff successor on its first call, before the session hook has run", async () => {
     const { store } = await board();
-    await store.setGrant("old", true);
+    await store.setAccess("old", { all: true });
     const successor = sessionTools(store, { agentId: "new", metadata: { "paseo-continuity.predecessor": "old" } });
     expect((await successor("task_read", { key: "BET-2" })).isError).toBe(false);
     // Settled for the successor, which keeps it when the predecessor loses it.
-    await store.setGrant("old", false);
-    expect(await store.grant("new")).toBe(true);
+    await store.setAccess("old", OWN_ONLY);
+    expect((await store.access("new")).access).toEqual({ all: true });
     expect((await successor("task_read", { key: "BET-2" })).isError).toBe(false);
   });
 
   it("reaches a successor created after its predecessor was archived", async () => {
     const { store } = await board();
-    await store.setGrant("old", true);
+    await store.setAccess("old", { all: true });
     await store.release("old");
     const successor = sessionTools(store, { agentId: "new", metadata: { "paseo-continuity.predecessor": "old" } });
     expect((await successor("task_list", { project: "all" })).isError).toBe(false);
@@ -463,16 +464,16 @@ describe("the grant", () => {
 
   it("stays off for a successor that took it back, whatever its predecessor has", async () => {
     const { store } = await board();
-    await store.setGrant("old", true);
+    await store.setAccess("old", { all: true });
     const successor = sessionTools(store, { agentId: "new", metadata: { "paseo-continuity.predecessor": "old" } });
     expect((await successor("task_read", { key: "BET-2" })).isError).toBe(false);
-    await store.setGrant("new", false);
+    await store.setAccess("new", OWN_ONLY);
     expect((await successor("task_read", { key: "BET-2" })).isError).toBe(true);
   });
 
   it("does not reach a session without that predecessor, such as one the granted session created", async () => {
     const { store } = await board();
-    await store.setGrant("old", true);
+    await store.setAccess("old", { all: true });
     const sessions: [string, Record<string, string>][] = [
       ["created", {}],
       ["continues-another", { "paseo-continuity.predecessor": "someone-else" }],

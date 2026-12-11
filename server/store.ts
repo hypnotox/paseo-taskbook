@@ -6,11 +6,16 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { z } from "zod";
 import { DOWNLOAD_CHUNK_BYTES, UPLOAD_CHUNK_BYTES } from "../shared/attachments.js";
 import {
+  accessCovers,
+  type HolderPlace,
+  isWidened,
   nameProblem,
   type PaseoProject,
   type PaseoProjectId,
   type Project,
   paseoProjectIdSchema,
+  projectOfPaseo,
+  type SessionAccess,
   type TaskProjectId,
   taskProjectIdSchema,
 } from "../shared/projects.js";
@@ -119,7 +124,8 @@ export class ArchivedItemError extends Error {
 
 /**
  * What the apps get: every project with its links, archived ones too, the items on the board,
- * without archived items and without the items of archived projects, and the sessions with the grant.
+ * without archived items and without the items of archived projects, and the access of the sessions
+ * that reach beyond their own project.
  */
 export interface Snapshot {
   tasks: Task[];
@@ -128,8 +134,36 @@ export interface Snapshot {
   archivedEpics: ItemRef[];
   /** How many items each archived project holds, since the items themselves are left out. */
   archivedProjects: ArchivedProjectCounts[];
-  /** The agent ids of the sessions whose tools reach every project (`/pboard all`), by id. */
-  grantedSessions: string[];
+  /** By agent id, the access of every session whose access is `all` or has added projects. */
+  sessionAccess: Record<string, SessionAccess>;
+}
+
+/** A session's access, and whether it was set, by the user or a handoff. */
+export interface StoredAccess {
+  access: SessionAccess;
+  /** False for a session never set: its own project plus the projects the upgrade added, if any. */
+  set: boolean;
+}
+
+/** Where each session that holds items is, by agent id, resolved through Paseo before a change. */
+export type HolderPlaces = ReadonlyMap<string, HolderPlace>;
+
+/**
+ * How a change releases the items that fall outside their holders' access. Each holder the change
+ * concerns needs a place; a change whose holder has none fails without writing anything.
+ */
+export interface Release {
+  places: HolderPlaces;
+  /** Whom the `revoked` events name: the user for a change the user made, the system for the backstop. */
+  actor: Actor;
+  /** Work out what the change would release and write nothing: the preview its confirmation shows. */
+  dryRun?: boolean;
+}
+
+/** A change's result, and the items it released for lost access as they were held, holder included. */
+export interface Releasing<T> {
+  result: T;
+  released: Task[];
 }
 
 export interface ArchivedQuery {
@@ -382,35 +416,21 @@ export class TaskStore {
    */
   async update(id: number, patchInput: UpdatePatch, actor: Actor): Promise<Task> {
     const patch = updatePatch.parse(patchInput);
+    return this.transaction((db) => updateItem(db, id, patch, actor));
+  }
+
+  /**
+   * `update` by the user, which in the same change releases the item when it moves outside its
+   * holder's access, as `revoked` events by `release.actor`. `release.places` needs the holder's
+   * place; returns the item as it is afterwards and the released items as they were held.
+   */
+  async updateReleasing(id: number, patchInput: UpdatePatch, actor: Actor, release: Release): Promise<Releasing<Task>> {
+    const patch = updatePatch.parse(patchInput);
     return this.transaction((db) => {
-      const state = readState(db);
-      const before = changeable(state, id);
-      const at = now();
-      const project = activeProject(state.projects, patch.projectId ?? before.projectId);
-      const moved = project.id !== before.projectId;
-      const kind = patch.kind ?? before.kind;
-      // Only a task has an epic, and only in its own project: a move or a kind change drops it.
-      const keepsParent = kind === "task" && !moved;
-      const after: Task = {
-        ...before,
-        kind,
-        title: patch.title === undefined ? before.title : patch.title.trim(),
-        description: patch.description ?? before.description,
-        status: patch.status ?? before.status,
-        parentId: patch.parentId !== undefined ? patch.parentId : keepsParent ? before.parentId : null,
-        produced: patch.produced === undefined ? before.produced : [...new Set(patch.produced)],
-        projectId: project.id,
-        projectName: project.name,
-      };
-      validate(state, before, after);
-      if (moved) {
-        // A move: a new number in the target project; the old place keeps finding the item.
-        after.number = allocate(db, project.id, seriesOf(kind));
-        if (before.kind === "epic") unparentChildren(db, state, before, actor, at);
-      }
-      commit(db, before, after, { type: "updated", actor, at });
-      return taskById(db, id);
-    });
+      const holder = updateItem(db, id, patch, actor).assignee?.agentId;
+      const released = releaseOutside(db, holder === undefined ? [] : [holder], release);
+      return { result: taskById(db, id), released };
+    }, release.dryRun);
   }
 
   /**
@@ -606,59 +626,90 @@ export class TaskStore {
     });
   }
 
-  /** Moves the items a session holds, or held when it was archived, to the session continuing it; archived ones too, which stay archived. */
+  /**
+   * Moves the items a session holds, or held when it was archived, to the session continuing it;
+   * archived ones too, which stay archived. Unless the successor's access is `all`, the projects of
+   * those items are added to it in the same change, so nothing it takes over falls outside.
+   */
   async inherit(fromAgentId: string, to: Assignee): Promise<number> {
     return this.transaction((db) => {
       const at = now();
       let count = 0;
+      const projects = new Set<TaskProjectId>();
       for (const task of readState(db).tasks) {
         const held = task.assignee?.agentId === fromAgentId || (task.assignee === null && task.releasedFrom === fromAgentId);
         if (!held) continue;
         commit(db, task, { ...task, assignee: to, releasedFrom: null }, { type: "inherited", actor: SYSTEM, at, keepUpdatedAt: true });
+        projects.add(task.projectId);
         count += 1;
       }
+      // A handoff never releases: the successor's access gains what it takes over.
+      if (!readAccess(db, to.agentId).access.all) addProjects(db, to.agentId, [...projects]);
       return count;
     });
   }
 
   /**
-   * `/pboard`: gives the session's tools every project (`all`), or takes that back (`own`). The
-   * user's setting, so it replaces one the session inherited. It stays when the session is
-   * archived, for a session that continues it.
+   * The session's access and whether it was set, by the user or a handoff. A session never set has
+   * its own project plus the projects the upgrade added for the items it held.
    */
-  async setGrant(agentId: string, granted: boolean): Promise<void> {
-    this.transaction((db) => {
-      db.prepare(
-        `INSERT INTO session_grants (agent_id, granted, inherited_from, set_at) VALUES (?, ?, NULL, ?)
-         ON CONFLICT (agent_id) DO UPDATE SET granted = excluded.granted, inherited_from = NULL, set_at = excluded.set_at
-         WHERE granted <> excluded.granted OR inherited_from IS NOT NULL`,
-      ).run(agentId, granted ? 1 : 0, now());
-    });
-  }
-
-  /** Whether the session has the grant; null when it was never set for it, by the user or a handoff. */
-  async grant(agentId: string): Promise<boolean | null> {
-    return this.read((db) => readGrant(db, agentId));
+  async access(agentId: string): Promise<StoredAccess> {
+    return this.read((db) => readAccess(db, agentId));
   }
 
   /**
-   * Gives a session that continues another its predecessor's grant as it is now, on or off, and
-   * returns it. Settled once: a session whose grant was set already keeps it, so what the
-   * predecessor gets or loses later does not reach it, and neither call order nor a repeat matters.
+   * `/pboard`: sets the session's access to exactly `access`, the user's setting, so it replaces one
+   * the session inherited and the added projects it had. Throws for a project that does not exist,
+   * and for an archived one the access does not have already. With `release`, the items the session
+   * holds outside the new access are released in the same change, as `revoked` events by
+   * `release.actor`; `release.places` needs the session's place when it holds items. Returns the
+   * released items as they were held. The access stays when the session is archived, for a session
+   * that continues it. Writes nothing when nothing changes.
    */
-  async inheritGrant(fromAgentId: string, toAgentId: string): Promise<boolean> {
+  async setAccess(agentId: string, access: SessionAccess, release?: Release): Promise<Task[]> {
     return this.transaction((db) => {
-      const settled = readGrant(db, toAgentId);
-      if (settled !== null) return settled;
-      const granted = readGrant(db, fromAgentId) ?? false;
+      writeAccess(db, agentId, access);
+      return release ? releaseOutside(db, [agentId], release) : [];
+    }, release?.dryRun);
+  }
+
+  /**
+   * Gives a session that continues another its predecessor's access as it is now and returns the
+   * successor's: the `all` flag, and the predecessor's added projects together with those the
+   * successor has already, such as the projects of items `inherit` handed it. Settled once: a
+   * session whose access was set already keeps it, so what the predecessor gets or loses later does
+   * not reach it, and neither call order nor a repeat matters. Releases nothing.
+   */
+  async inheritAccess(fromAgentId: string, toAgentId: string): Promise<SessionAccess> {
+    return this.transaction((db) => {
+      const settled = readAccess(db, toAgentId);
+      if (settled.set) return settled.access;
+      const { access } = readAccess(db, fromAgentId);
       db.prepare("INSERT INTO session_grants (agent_id, granted, inherited_from, set_at) VALUES (?, ?, ?, ?)").run(
         toAgentId,
-        granted ? 1 : 0,
+        access.all ? 1 : 0,
         fromAgentId,
         now(),
       );
-      return granted;
+      // With `all`, added projects mean nothing, and `/pboard` replaces them anyway.
+      if (access.all) db.prepare("DELETE FROM session_added_projects WHERE agent_id = ?").run(toAgentId);
+      else addProjects(db, toAgentId, access.added);
+      return readAccess(db, toAgentId).access;
     });
+  }
+
+  /** The agent ids of the sessions that hold items: the holders a change to links needs places for. */
+  async holders(): Promise<string[]> {
+    return this.read(readHolders);
+  }
+
+  /**
+   * The backstop for a change on Paseo's side: releases the items the session holds outside its
+   * access, as `revoked` events by `release.actor`, and returns them as they were held.
+   * `release.places` needs the session's place when it holds items.
+   */
+  async releaseOutsideAccess(agentId: string, release: Release): Promise<Task[]> {
+    return this.transaction((db) => releaseOutside(db, [agentId], release), release.dryRun);
   }
 
   /**
@@ -668,16 +719,16 @@ export class TaskStore {
    * name that is empty, reserved or taken, and for a key that is invalid or taken.
    */
   async createProject(input: NewProject): Promise<Project> {
-    return this.transaction((db) => {
-      const projects = readProjects(db);
-      const name = validName(projects, input.name, null);
-      const taken = takenKeys(projects, null);
-      const key = input.key === undefined ? suggestKey(name, taken) : freeKey(input.key, taken);
-      const id = newProjectId();
-      db.prepare("INSERT INTO boards (id, name, key) VALUES (?, ?, ?)").run(id, name, key);
-      if (input.paseoProjectId !== undefined) linkFolder(db, id, input.paseoProjectId);
-      return projectById(readProjects(db), id);
-    });
+    return this.transaction((db) => newProject(db, input));
+  }
+
+  /**
+   * `createProject` for a folder, which in the same change releases the items that fall outside
+   * their holders' access because the folder's sessions get this project as their own.
+   * `release.places` needs every holder's place (`holders`).
+   */
+  async createProjectReleasing(input: NewProject, release: Release): Promise<Releasing<Project>> {
+    return this.transaction((db) => releasingForAll(db, newProject(db, input), release), release.dryRun);
   }
 
   /** Renames a project; its items show the new name at the next read. */
@@ -749,22 +800,30 @@ export class TaskStore {
    * to another project moves here, keeping its last-known name and root path.
    */
   async linkProject(id: TaskProjectId, paseoProjectId: PaseoProjectId): Promise<Project> {
-    return this.transaction((db) => {
-      // A folder linked to an archived project would leave its sessions without one.
-      activeProject(readProjects(db), id);
-      linkFolder(db, id, paseoProjectId);
-      return projectById(readProjects(db), id);
-    });
+    return this.transaction((db) => linkActive(db, id, paseoProjectId));
+  }
+
+  /**
+   * `linkProject`, which in the same change releases the items that fall outside their holders'
+   * access because the folder's sessions get another own project. `release.places` needs every
+   * holder's place (`holders`).
+   */
+  async linkProjectReleasing(id: TaskProjectId, paseoProjectId: PaseoProjectId, release: Release): Promise<Releasing<Project>> {
+    return this.transaction((db) => releasingForAll(db, linkActive(db, id, paseoProjectId), release), release.dryRun);
   }
 
   /** Removes a Paseo project's link and returns the project it was linked to; throws when it has none. */
   async unlinkProject(paseoProjectId: PaseoProjectId): Promise<Project> {
-    return this.transaction((db) => {
-      const linked = readProjects(db).find((project) => project.links.some((link) => link.paseoProjectId === paseoProjectId));
-      if (!linked) throw new Error("This folder is not linked to a project.");
-      db.prepare("DELETE FROM board_links WHERE paseo_project_id = ?").run(paseoProjectId);
-      return projectById(readProjects(db), linked.id);
-    });
+    return this.transaction((db) => unlink(db, paseoProjectId));
+  }
+
+  /**
+   * `unlinkProject`, which in the same change releases the items that fall outside their holders'
+   * access because the folder's sessions lose their own project. `release.places` needs every
+   * holder's place (`holders`).
+   */
+  async unlinkProjectReleasing(paseoProjectId: PaseoProjectId, release: Release): Promise<Releasing<Project>> {
+    return this.transaction((db) => releasingForAll(db, unlink(db, paseoProjectId), release), release.dryRun);
   }
 
   /**
@@ -832,20 +891,23 @@ export class TaskStore {
     }
   }
 
-  /** Runs `apply` as one write transaction; tells the listeners when it changed anything. */
-  private transaction<T>(apply: (db: DatabaseSync) => T): T {
+  /**
+   * Runs `apply` as one write transaction; tells the listeners when it changed anything. A dry run
+   * rolls back what `apply` wrote and returns its result, so a preview is what the change would do.
+   */
+  private transaction<T>(apply: (db: DatabaseSync) => T, dryRun = false): T {
     const db = this.connection();
     const before = totalChanges(db);
     db.exec("BEGIN IMMEDIATE");
     let result: T;
     try {
       result = apply(db);
-      db.exec("COMMIT");
+      db.exec(dryRun ? "ROLLBACK" : "COMMIT");
     } catch (err) {
       if (db.isTransaction) db.exec("ROLLBACK");
       throw err;
     }
-    if (totalChanges(db) !== before) {
+    if (!dryRun && totalChanges(db) !== before) {
       const snapshot = this.read(readSnapshot);
       for (const listener of this.listeners) listener(snapshot);
     }
@@ -972,7 +1034,9 @@ const attachmentRow = z.object({
   added_by_title: z.string().nullable(),
   added_at: z.string(),
 });
-const grantRow = z.object({ agent_id: z.string(), granted: z.number() });
+const grantRow = z.object({ agent_id: z.string(), granted: z.number(), inherited_from: z.string().nullable() });
+const addedRow = z.object({ agent_id: z.string(), board_id: taskProjectIdSchema });
+const holderRow = z.object({ assignee_agent_id: z.string() });
 const thumbnailRow = z.object({
   item_id: z.number(),
   name: z.string(),
@@ -1063,16 +1127,43 @@ function readState(db: DatabaseSync): State {
   return { projects, tasks: tasks.map((item) => (item.kind === "epic" ? { ...item, progress: progressOf(item, tasks) } : item)) };
 }
 
-/** Whether the session has the grant; null when it has no row. */
-function readGrant(db: DatabaseSync, agentId: string): boolean | null {
-  const [row] = rows(db, grantRow, "SELECT agent_id, granted FROM session_grants WHERE agent_id = ?", agentId);
-  return row ? row.granted === 1 : null;
+/**
+ * Sessions' access from their `session_grants` rows (`granted` is the `all` flag) and their added
+ * projects, in the order they were added. A session with `all` has no added projects that count.
+ */
+function accessesOf(grants: readonly z.infer<typeof grantRow>[], added: readonly z.infer<typeof addedRow>[]): Map<string, StoredAccess> {
+  const accesses = new Map<string, StoredAccess>();
+  for (const row of grants)
+    accesses.set(row.agent_id, { set: true, access: row.granted === 1 ? { all: true } : { all: false, added: [] } });
+  for (const row of added) {
+    const entry = accesses.get(row.agent_id) ?? { set: false, access: { all: false, added: [] } };
+    if (!entry.access.all) entry.access.added.push(row.board_id);
+    accesses.set(row.agent_id, entry);
+  }
+  return accesses;
 }
 
-/** What the apps are pushed: the board, and the sessions that have the grant. */
+const GRANTS_SQL = "SELECT agent_id, granted, inherited_from FROM session_grants";
+const ADDED_SQL = "SELECT agent_id, board_id FROM session_added_projects";
+
+/** The session's access and whether it was set. */
+function readAccess(db: DatabaseSync, agentId: string): StoredAccess {
+  const grants = rows(db, grantRow, `${GRANTS_SQL} WHERE agent_id = ?`, agentId);
+  const added = rows(db, addedRow, `${ADDED_SQL} WHERE agent_id = ? ORDER BY rowid`, agentId);
+  return accessesOf(grants, added).get(agentId) ?? { set: false, access: { all: false, added: [] } };
+}
+
+/** The agent ids of the sessions that hold items, by id. */
+function readHolders(db: DatabaseSync): string[] {
+  const sql = "SELECT DISTINCT assignee_agent_id FROM items WHERE assignee_agent_id IS NOT NULL ORDER BY assignee_agent_id";
+  return rows(db, holderRow, sql).map((row) => row.assignee_agent_id);
+}
+
+/** What the apps are pushed: the board, and the access of the sessions that reach beyond their own project. */
 function readSnapshot(db: DatabaseSync): Snapshot {
-  const granted = rows(db, grantRow, "SELECT agent_id, granted FROM session_grants WHERE granted = 1 ORDER BY agent_id");
-  return { ...onBoard(readState(db)), grantedSessions: granted.map((row) => row.agent_id) };
+  const accesses = accessesOf(rows(db, grantRow, GRANTS_SQL), rows(db, addedRow, `${ADDED_SQL} ORDER BY rowid`));
+  const widened = [...accesses].filter(([, { access }]) => isWidened(access)).sort(([a], [b]) => a.localeCompare(b));
+  return { ...onBoard(readState(db)), sessionAccess: Object.fromEntries(widened.map(([agentId, { access }]) => [agentId, access])) };
 }
 
 /** Attachments by item, oldest first; only the one with `attachmentId` when given. Previews are left out. */
@@ -1132,7 +1223,7 @@ function inReach(state: State): State {
  * archived epics of tasks on the board go along, by key and title. An archived project's items
  * stay out too, counted instead.
  */
-function onBoard(state: State): Omit<Snapshot, "grantedSessions"> {
+function onBoard(state: State): Omit<Snapshot, "sessionAccess"> {
   const shown = inReach(state).tasks;
   const tasks = shown.filter((item) => item.archivedAt === null).sort(byRecent);
   const parents = new Set(tasks.map((item) => item.parentId));
@@ -1233,6 +1324,114 @@ function totalChanges(db: DatabaseSync): number {
 
 // --- Writing -------------------------------------------------------------------------------
 
+/** A new project, linked to `input.paseoProjectId` when given (see `TaskStore.createProject`). */
+function newProject(db: DatabaseSync, input: NewProject): Project {
+  const projects = readProjects(db);
+  const name = validName(projects, input.name, null);
+  const taken = takenKeys(projects, null);
+  const key = input.key === undefined ? suggestKey(name, taken) : freeKey(input.key, taken);
+  const id = newProjectId();
+  db.prepare("INSERT INTO boards (id, name, key) VALUES (?, ?, ?)").run(id, name, key);
+  if (input.paseoProjectId !== undefined) linkFolder(db, id, input.paseoProjectId);
+  return projectById(readProjects(db), id);
+}
+
+/** Links a Paseo project to a project that is not archived (see `TaskStore.linkProject`). */
+function linkActive(db: DatabaseSync, id: TaskProjectId, paseoProjectId: PaseoProjectId): Project {
+  // A folder linked to an archived project would leave its sessions without one.
+  activeProject(readProjects(db), id);
+  linkFolder(db, id, paseoProjectId);
+  return projectById(readProjects(db), id);
+}
+
+/** Removes a Paseo project's link (see `TaskStore.unlinkProject`). */
+function unlink(db: DatabaseSync, paseoProjectId: PaseoProjectId): Project {
+  const linked = readProjects(db).find((project) => project.links.some((link) => link.paseoProjectId === paseoProjectId));
+  if (!linked) throw new Error("This folder is not linked to a project.");
+  db.prepare("DELETE FROM board_links WHERE paseo_project_id = ?").run(paseoProjectId);
+  return projectById(readProjects(db), linked.id);
+}
+
+/**
+ * Writes the user's setting of a session's access (see `TaskStore.setAccess`): the `session_grants`
+ * row, no longer inherited, and exactly the added projects asked for.
+ */
+function writeAccess(db: DatabaseSync, agentId: string, access: SessionAccess): void {
+  const projects = readProjects(db);
+  const current = readAccess(db, agentId);
+  const had = current.access.all ? [] : current.access.added;
+  const added = access.all ? [] : [...new Set(access.added)];
+  for (const id of added) {
+    const project = projectById(projects, id);
+    if (project.archivedAt !== null && !had.includes(id)) throw new ArchivedProjectError(project, null);
+  }
+  const [row] = rows(db, grantRow, `${GRANTS_SQL} WHERE agent_id = ?`, agentId);
+  const unchanged =
+    row?.inherited_from === null &&
+    current.access.all === access.all &&
+    had.length === added.length &&
+    had.every((id) => added.includes(id));
+  if (unchanged) return;
+  db.prepare(
+    `INSERT INTO session_grants (agent_id, granted, inherited_from, set_at) VALUES (?, ?, NULL, ?)
+     ON CONFLICT (agent_id) DO UPDATE SET granted = excluded.granted, inherited_from = NULL, set_at = excluded.set_at`,
+  ).run(agentId, access.all ? 1 : 0, now());
+  db.prepare("DELETE FROM session_added_projects WHERE agent_id = ? AND board_id NOT IN (SELECT value FROM json_each(?))").run(
+    agentId,
+    JSON.stringify(added),
+  );
+  addProjects(db, agentId, added);
+}
+
+/** Adds projects to a session's access; those it has stay as they are. */
+function addProjects(db: DatabaseSync, agentId: string, projectIds: readonly TaskProjectId[]): void {
+  const insert = db.prepare("INSERT OR IGNORE INTO session_added_projects (agent_id, board_id) VALUES (?, ?)");
+  for (const id of projectIds) insert.run(agentId, id);
+}
+
+/**
+ * The items `holders` hold, archived ones too, that fall outside their holder's access when each
+ * holder is where `places` says: every item of a holder Paseo no longer knows, else those in a
+ * project the access does not cover, with the holder's own project mapped through the links in
+ * `state`. Throws, naming the session, when a holder that holds one of them has no place.
+ */
+function outsideAccess(
+  state: State,
+  holders: ReadonlySet<string>,
+  places: HolderPlaces,
+  accessOf: (agentId: string) => SessionAccess,
+): Task[] {
+  return state.tasks.filter((task) => {
+    const holder = task.assignee?.agentId;
+    if (holder === undefined || !holders.has(holder)) return false;
+    const place = places.get(holder);
+    if (place === undefined)
+      throw new Error(`The session ${holder} holds ${task.key}, but where it is was not resolved; nothing was changed.`);
+    if (place.kind === "gone") return true;
+    const own = projectOfPaseo(state.projects, place.paseoProjectId);
+    return !accessCovers(accessOf(holder), own, projectById(state.projects, task.projectId));
+  });
+}
+
+/**
+ * Releases what `outsideAccess` finds for `holders` as the database is now, inside the change that
+ * caused it, as `revoked` events that leave `releasedFrom` null, so no successor inherits the item.
+ * Through `commit`, so archived items are released and stay archived. Returns them as they were held.
+ */
+function releaseOutside(db: DatabaseSync, holders: Iterable<string>, { places, actor }: Release): Task[] {
+  const lost = outsideAccess(readState(db), new Set(holders), places, (agentId) => readAccess(db, agentId).access);
+  const at = now();
+  for (const task of lost) {
+    commit(db, task, { ...task, assignee: null, releasedFrom: null }, { type: "revoked", actor, at, keepUpdatedAt: true });
+  }
+  return lost;
+}
+
+/** A change to links: any holder can be in the folder, so every holder's items are checked. */
+function releasingForAll<T>(db: DatabaseSync, result: T, release: Release): Releasing<T> {
+  return { result, released: releaseOutside(db, readHolders(db), release) };
+}
+
 /** Takes the next number in a series of an existing project. */
 function allocate(db: DatabaseSync, projectId: TaskProjectId, series: Series): number {
   const counter = series === "note" ? "next_note" : "next_task";
@@ -1286,6 +1485,39 @@ function validate(state: State, before: Task | null, after: Task): void {
     if (!target) throw new Error(`Item ${id} does not exist.`);
     if (target.kind === "note") throw new Error(`${target.key} is a note; a note links to the tasks and epics it produced.`);
   }
+}
+
+/**
+ * Changes the fields `patch` names (see `TaskStore.update`) and returns the item as it is afterwards.
+ */
+function updateItem(db: DatabaseSync, id: number, patch: z.infer<typeof updatePatch>, actor: Actor): Task {
+  const state = readState(db);
+  const before = changeable(state, id);
+  const at = now();
+  const project = activeProject(state.projects, patch.projectId ?? before.projectId);
+  const moved = project.id !== before.projectId;
+  const kind = patch.kind ?? before.kind;
+  // Only a task has an epic, and only in its own project: a move or a kind change drops it.
+  const keepsParent = kind === "task" && !moved;
+  const after: Task = {
+    ...before,
+    kind,
+    title: patch.title === undefined ? before.title : patch.title.trim(),
+    description: patch.description ?? before.description,
+    status: patch.status ?? before.status,
+    parentId: patch.parentId !== undefined ? patch.parentId : keepsParent ? before.parentId : null,
+    produced: patch.produced === undefined ? before.produced : [...new Set(patch.produced)],
+    projectId: project.id,
+    projectName: project.name,
+  };
+  validate(state, before, after);
+  if (moved) {
+    // A move: a new number in the target project; the old place keeps finding the item.
+    after.number = allocate(db, project.id, seriesOf(kind));
+    if (before.kind === "epic") unparentChildren(db, state, before, actor, at);
+  }
+  commit(db, before, after, { type: "updated", actor, at });
+  return taskById(db, id);
 }
 
 /** Removes the epic from each of its tasks, archived ones too, with an event on each task. */

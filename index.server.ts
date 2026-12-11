@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
-import { hasGrant, predecessorOf } from "./server/access.js";
+import { predecessorOf, settledAccess } from "./server/access.js";
 import { taskTools } from "./server/agent-tools.js";
 import { ARCHIVE_CHECK_MS } from "./server/archive.js";
 import { Uploads } from "./server/attachments.js";
@@ -18,7 +18,7 @@ import {
   uploadChunkRpc,
   uploadFinishRpc,
 } from "./shared/attachments.js";
-import type { Project, ProjectResolution } from "./shared/projects.js";
+import { OWN_ONLY, type Project, type ProjectResolution } from "./shared/projects.js";
 import { DEFAULT_SETTINGS, taskbookSettings } from "./shared/settings.js";
 import {
   archivedTasksRpc,
@@ -113,9 +113,9 @@ export default function contribute(server: PluginServerContext) {
   server.handle(unlinkProjectRpc, ({ paseoProjectId }) => store.unlinkProject(paseoProjectId));
   server.handle(archiveProjectRpc, ({ id }) => store.archiveProject(id, USER));
   server.handle(restoreProjectRpc, ({ id }) => store.restoreProject(id));
-  // `/pboard`: only the user sets or takes back a session's grant; agents have no tool for it.
+  // `/pboard`: only the user sets a session's access; agents have no tool for it.
   server.handle(setGrantRpc, async ({ agentId, granted }) => {
-    await store.setGrant(agentId, granted);
+    await store.setAccess(agentId, granted ? { all: true } : OWN_ONLY);
     return {};
   });
   server.handle(taskHistoryRpc, async ({ id }) => ({ events: await store.history(id) }));
@@ -247,7 +247,7 @@ export default function contribute(server: PluginServerContext) {
     let note: string[] = [];
     try {
       const agent = { id: request.agentId, metadata: request.metadata };
-      note = [guidance(await sessionProject(paseo, request, store), await hasGrant(agent, store))];
+      note = [guidance(await sessionProject(paseo, request, store), (await settledAccess(agent, store)).all)];
     } catch (err) {
       report(err);
     }
@@ -266,17 +266,17 @@ export default function contribute(server: PluginServerContext) {
     await paseo.agents.ref(agent.id).respondToPermission({ requestId: request.id, response });
   });
 
-  // An archived session lets go of its tasks. Its grant stays, for a session that continues it.
+  // An archived session lets go of its tasks. Its access stays, for a session that continues it.
   const removeArchive = server.addHook("agent.archive.after", async ({ agent }) => {
     await store.release(agent.id).catch(report);
   });
 
-  // A session continuing another after a handoff takes over its tasks and its grant, archived or not yet.
+  // A session continuing another after a handoff takes over its tasks and its access, archived or not yet.
   const removeCreate = server.addHook("agent.create.after", async ({ agent }) => {
     const predecessor = predecessorOf(agent);
     if (predecessor === null) return;
     await store.inherit(predecessor, { agentId: agent.id, title: agent.title }).catch(report);
-    await store.inheritGrant(predecessor, agent.id).catch(report);
+    await store.inheritAccess(predecessor, agent.id).catch(report);
   });
 
   return () => {

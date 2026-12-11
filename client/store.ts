@@ -1,6 +1,6 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { useSyncExternalStore } from "react";
-import type { PaseoProject, PaseoProjectId, Project, TaskProjectId } from "../shared/projects";
+import type { PaseoProject, PaseoProjectId, Project, SessionAccess, TaskProjectId } from "../shared/projects";
 import {
   type ArchivedProjectCounts,
   type Assignee,
@@ -56,8 +56,8 @@ export interface BoardState {
   archivedEpics: readonly ItemRef[];
   /** How many items each archived project holds. */
   archivedProjects: readonly ArchivedProjectCounts[];
-  /** The agent ids of the sessions whose agent tools reach every project (`/pboard all`). */
-  grantedSessions: readonly string[];
+  /** By agent id, the access of every session whose access is `all` or has added projects. */
+  sessionAccess: Readonly<Record<string, SessionAccess>>;
 }
 
 const EMPTY: BoardState = {
@@ -67,7 +67,7 @@ const EMPTY: BoardState = {
   projects: [],
   archivedEpics: [],
   archivedProjects: [],
-  grantedSessions: [],
+  sessionAccess: {},
 };
 let state: BoardState = EMPTY;
 let client: PluginClientContext | null = null;
@@ -240,8 +240,8 @@ export function startStore(context: PluginClientContext): () => void {
   const handle = context.subscribe(
     watchTasks,
     {},
-    ({ tasks, projects, archivedEpics, archivedProjects, grantedSessions }) =>
-      set({ status: "ready", error: null, tasks, projects, archivedEpics, archivedProjects, grantedSessions }),
+    ({ tasks, projects, archivedEpics, archivedProjects, sessionAccess }) =>
+      set({ status: "ready", error: null, tasks, projects, archivedEpics, archivedProjects, sessionAccess }),
     { onClosed: ({ error }) => set({ status: "error", error: error ? error.message : "The task board closed" }) },
   );
   handle.ready.catch((err: unknown) => set({ status: "error", error: message(err) }));

@@ -16,7 +16,7 @@ const tools = (store: TaskStore, cwd = "/work/alpha", agentId = "a1") => session
  * about listing, naming and archiving, not about confinement, which `confinement.test.ts` covers.
  */
 async function widened(store: TaskStore, cwd = "/work/alpha") {
-  await store.setGrant("a1", true);
+  await store.setAccess("a1", { all: true });
   return tools(store, cwd);
 }
 
@@ -273,7 +273,7 @@ describe("the project argument", () => {
     // `mine` looks in every project, so it needs no project of the session's own.
     expect((await outside("task_list", { mine: true })).isError).toBe(false);
 
-    await store.setGrant("a1", true);
+    await store.setAccess("a1", { all: true });
     const unnamed = await outside("task_create", { title: "t" });
     expect(unnamed.isError).toBe(true);
     expect(unnamed.text).toMatch(/^Your cwd \/tmp\/scratch is in no Paseo project, so this session has no task project\./);
@@ -315,7 +315,7 @@ describe("task_projects", () => {
   it("says why a session has no project", async () => {
     const { store } = await temp.board();
     await store.unlinkProject(paseoId("prj_c"));
-    await store.setGrant("a1", true);
+    await store.setAccess("a1", { all: true });
     const unlinked = (await tools(store, "/work/gamma")("task_projects")).text.split("\n");
     expect(unlinked).toHaveLength(5);
     expect(unlinked.join("\n")).not.toContain("your project");
@@ -445,7 +445,7 @@ describe("an archived item", () => {
     expect(written()).toEqual(before);
 
     // Moving one needs the grant to name another project, and is refused all the same.
-    await store.setGrant("a1", true);
+    await store.setAccess("a1", { all: true });
     expect(await call("task_update", { key: "ALP-1", project: "beta" })).toEqual({ isError: true, text: readOnly("ALP-1") });
     expect((await store.resolve("ALP-1"))?.key).toBe("ALP-1");
   });
