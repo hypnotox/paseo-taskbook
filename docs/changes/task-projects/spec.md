@@ -1,12 +1,12 @@
 ---
 type: Specification
 title: Task projects
-description: Behavior for taskbook-owned projects linked to Paseo projects, the end of the global board and of undo, agents confined to their own project with /pboard, and manual archive; agreed with the user except for the points marked "to confirm". Read before implementing or reviewing a task of the task-projects epic.
+description: Behavior for taskbook-owned projects linked to Paseo projects, the end of the global board and of undo, agents confined to their own project with /pboard, and manual archive. Read before implementing or reviewing a task of the task-projects epic.
 ---
 
 # Task projects
 
-**Status:** agreed direction, not implemented. Rules marked *(to confirm N)* were settled while writing this document and still need the user's confirmation; [To confirm](#to-confirm) lists them.
+**Status:** agreed with the user, not implemented.
 
 ## Basis
 
@@ -33,7 +33,7 @@ All of this is done in the apps. Agents have no tool for it.
 
 - The board screen has a projects list that shows every project, also one without items, with its key and its linked folders by root path. Archived projects are listed apart.
 - The list offers: create (name, and a key suggested from it), rename, change the key, link and unlink folders, archive and restore.
-- The folder picker shows Paseo's projects with their root paths, because two checkouts can share a name, and marks those linked to another project. Linking such a folder moves its link *(to confirm 5)*.
+- The folder picker shows Paseo's projects with their root paths, because two checkouts can share a name, and marks those linked to another project. Linking such a folder moves its link without asking.
 - Where an item is created without a project to take from (the command for a new note, the board's New button without a project filter), the user picks a project first. With no project at all, these places offer creating one.
 
 ## A session's project
@@ -79,9 +79,9 @@ An item is **accessible** to a session when its project is not archived and the 
 
 ### Held items
 
-*(to confirm 1)* A session can always read, change, move into its own project, attach to, release and delete an item it holds, in any project that is not archived. This keeps a session from being stranded with an item it holds but may not touch, which would otherwise happen after `/pboard own`, when the user moves a held item, when another session hands one over, and when a handoff successor sits in another folder.
+A session can always read, change, move into its own project, attach to, release and delete an item it holds, in any project that is not archived. This keeps a session from being stranded with an item it holds but may not touch, which would otherwise happen after `/pboard own`, when the user moves a held item, when another session hands one over, and when a handoff successor sits in another folder.
 
-- `/ptask KEY` for an item of another project works without the grant: the user typed it, and the claim makes the session its holder.
+- `/ptask KEY` for an item of another project works without the grant: the user typed it, and the claim makes the session its holder. Assigning such an item to a session in the app does the same.
 - An attached ticket for an item of another project still reaches the agent as text, because Paseo gives the picker no session. The agent's attempt to take it is refused like any item outside its reach.
 
 ### `/pboard`
@@ -99,20 +99,20 @@ An item is **accessible** to a session when its project is not archived and the 
 - Archiving a project takes it and all its items off the board and out of the pickers. It is a state of the project; its items keep their own archive state, so restoring brings back what was on the board before.
 - Until it is restored, its items are shown nowhere in the apps; the projects list shows the archived project with its item counts.
 - Agents cannot reach an archived project, with or without the grant: it is left out of lists, searches and `task_projects`, it cannot be named as a `project`, and a key of one of its items, also through `/ptask`, is answered with the project's name and that the user can restore it in the app.
-- *(to confirm 3)* Archiving releases every item a session holds in the project, and no successor inherits them.
-- *(to confirm 3)* Links stay. A folder linked to an archived project can be linked elsewhere, which moves the link; restoring returns the project with the links it still has.
+- Archiving releases every item a session holds in the project, and no successor inherits them.
+- Links stay. A folder linked to an archived project can be linked elsewhere, which moves the link; restoring returns the project with the links it still has.
 - The automatic archive skips an archived project's items and resumes after a restore.
 - Projects cannot be deleted.
 
 ### Items
 
 - The apps have an Archive action for an item in any status. The item keeps its status and is released, and no successor inherits it.
-- *(to confirm 2)* An archived item comes back to the board through the Restore action, a change to a status that is not final, or a session taking it (`/ptask`, or an assignment by the user or an agent). Any other change leaves it archived, so an archived item is held by nobody.
+- Only the Restore action brings an archived item back to the board, whether it was archived by hand or automatically. Until then the item is read-only: the apps and the agents' tools refuse to change it, and no session can take it, so an archived item is held by nobody. The user can still delete it in the apps. `/ptask` and `task_update` on one answer that the user can restore it in the app.
 - Restore keeps the status. A restored item in a final status is archived again by the automatic archive after the set days, counted from the restore.
 - The automatic archive of finished items is unchanged.
-- *(to confirm 4)* An epic's progress leaves out its tasks that are archived in a status that is not final.
+- An epic's progress leaves out its tasks that are archived in a status that is not final.
 - Archiving an epic leaves its tasks on the board, shown with the archived epic as today.
-- Keys of archived items keep resolving. Agents get no archive or restore tool; `task_list` with `archived` lists the archived items they can access.
+- Keys of archived items keep resolving for reading. Agents get no archive or restore tool; `task_list` with `archived` lists the archived items they can access.
 
 ## History without undo
 
@@ -136,19 +136,9 @@ An item is **accessible** to a session when its project is not archived and the 
 - No request, tool call or stale draft creates a project.
 - For each row of the confinement table, a test covers a session in its own project, without a project (each of the three causes), and with the grant; plus a held item in another project, an item that moved to another project and is named by its former key, and an item of an archived project.
 - The grant is visible in the pill, survives a reopen and a daemon restart, reaches a handoff successor, and does not reach a session the granted one creates.
-- A manually archived item in a status that is not final stays archived through an edit of its text and a change to a final status, and comes back through Restore, a change to a status that is not final, and `/ptask`.
+- An archived item, archived by hand or automatically, refuses every change and every claim from the apps and from agents, and comes back only through Restore, with its status unchanged.
 - Archiving and restoring a project leaves every item's own archive state as it was.
 - The guidance and refusal wording is checked with real sessions, as [the agents topic](../../topics/agents.md) requires, under the rules for test agents in `AGENTS.md`.
-
-## To confirm
-
-Settled while writing, from the design challenge and the review of this document; each changes or adds to what was discussed:
-
-1. **Held items** override confinement, and `/ptask` on another project's key works without the grant. In discussion it was to be refused.
-2. **What brings an archived item back:** Restore, a change to a status that is not final, or a session taking it. Today every write to an item in a status that is not final brings it back, which would undo a manual archive on the next edit.
-3. **Archiving a project** releases its held items and keeps its links, which can then be moved. Agents cannot reach an archived project at all, also with the grant.
-4. **Epic progress** leaves out tasks archived in a status that is not final.
-5. **Linking a folder that is linked elsewhere** moves the link without asking.
 
 ## Unknown
 
