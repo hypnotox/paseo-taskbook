@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { existingProject, folderEntry, folderRows, linkRows, matchesProject, newItemStart, suggestedKey } from "../client/projects.ts";
-import { paseoProjectAt, sessionProject } from "../server/projects.ts";
+import {
+  entryFace,
+  existingProject,
+  folderEntry,
+  folderRows,
+  linkRows,
+  matchesProject,
+  moveNote,
+  newItemStart,
+  projectsList,
+  suggestedKey,
+} from "../client/projects.ts";
+import { noProjectReason, paseoProjectAt, sessionProject } from "../server/projects.ts";
 import {
   nameProblem,
   type PaseoProject,
@@ -23,7 +34,11 @@ const project = (name: string, links: string[] = []): Project => ({
   next: 1,
   nextNote: 1,
   links: links.map((id) => ({ paseoProjectId: paseoId(id), name: null, rootPath: null })),
+  archivedAt: null,
 });
+
+/** The project as archived. */
+const archived = (active: Project): Project => ({ ...active, archivedAt: "2026-12-01T00:00:00.000Z" });
 
 /** A folder as Paseo lists it, rooted at `/work/<name>`. */
 const folder = (id: string, name: string): PaseoProject => ({ id: paseoId(id), name, rootPath: `/work/${name}` });
@@ -58,6 +73,13 @@ describe("the task project of a Paseo project", () => {
     expect(projectOfPaseo(projects, null)).toEqual({ kind: "none" });
     // A task project's own id is no Paseo project id.
     expect(projectOfPaseo(projects, paseoId("tp_webshop")).kind).toBe("unlinked");
+  });
+
+  it("is none while the linked project is archived, and names that project", () => {
+    const docs = archived(project("docs", ["prj_docs"]));
+    const resolution = projectOfPaseo([project("webshop", ["prj_main"]), docs], paseoId("prj_docs"));
+    expect(resolution).toEqual({ kind: "archived", project: docs, paseoProjectId: "prj_docs" });
+    expect(projectOfPaseo([docs], paseoId("prj_main"))).toEqual({ kind: "unlinked", paseoProjectId: "prj_main" });
   });
 });
 
@@ -119,6 +141,32 @@ describe("a session's project", () => {
     expect(await sessionProject(outside.paseo, outside.agent, store)).toEqual({ kind: "none" });
   });
 
+  it("is none while the linked project is archived, and its own again once that is restored or the folder linked elsewhere", async () => {
+    const { store, alpha, beta } = await temp.board();
+    const { paseo, agent } = of("/work/alpha/src");
+    await store.archiveProject(alpha, USER);
+    const resolution = await sessionProject(paseo, agent, store);
+    expect(resolution).toMatchObject({ kind: "archived", project: { id: alpha, name: "alpha" }, paseoProjectId: "prj_a" });
+    await store.restoreProject(alpha);
+    expect(await sessionProject(paseo, agent, store)).toMatchObject({ kind: "linked", project: { id: alpha } });
+    await store.archiveProject(alpha, USER);
+    await store.linkProject(beta, paseoId("prj_a"));
+    expect(await sessionProject(paseo, agent, store)).toMatchObject({ kind: "linked", project: { id: beta } });
+  });
+
+  it("is told to its tools by cause when it has none", () => {
+    expect(noProjectReason({ kind: "none" }, "/tmp/scratch")).toBe(
+      "Your cwd /tmp/scratch is in no Paseo project, so this session has no task project.",
+    );
+    expect(noProjectReason({ kind: "unlinked", paseoProjectId: paseoId("prj_a") }, "/work/alpha")).toBe(
+      "This session's folder is linked to no task project; the user can link it or create a project in the Paseo app.",
+    );
+    const resolution = { kind: "archived", project: archived(project("Web shop")), paseoProjectId: paseoId("prj_a") } as const;
+    expect(noProjectReason(resolution, "/work/alpha")).toBe(
+      "This session's folder is linked to the archived project Web shop; the user can restore it or link the folder to another project in the Paseo app.",
+    );
+  });
+
   it("follows a link made while the session runs", async () => {
     const store = temp.open();
     const { paseo, agent } = of("/work/alpha");
@@ -170,6 +218,14 @@ describe("a new item's project in the apps", () => {
     expect(newItemStart([], null)).toEqual({ kind: "none" });
     expect(newItemStart([], taskProjectIdSchema.parse("tp_gone"))).toEqual({ kind: "none" });
   });
+
+  it("is never an archived project: those are not offered, not taken from the place, and do not count", () => {
+    const old = archived(project("old"));
+    expect(newItemStart([...projects, old], null)).toEqual({ kind: "pick", projects });
+    expect(newItemStart([...projects, old], old.id)).toEqual({ kind: "pick", projects });
+    expect(newItemStart([project("docs"), old], old.id)).toEqual({ kind: "ready", projectId: "tp_docs" });
+    expect(newItemStart([old], old.id)).toEqual({ kind: "none" });
+  });
 });
 
 describe("the board's project filter", () => {
@@ -184,6 +240,11 @@ describe("the board's project filter", () => {
     expect(existingProject(projects, taskProjectIdSchema.parse("prj_a"))).toBeNull();
     expect(existingProject(projects, null)).toBeNull();
     expect(existingProject([], taskProjectIdSchema.parse("tp_docs"))).toBeNull();
+  });
+
+  it("is none for a param that names an archived project, whose items are shown nowhere", () => {
+    const old = archived(project("old"));
+    expect(existingProject([...projects, old], old.id)).toBeNull();
   });
 });
 
@@ -212,6 +273,43 @@ describe("the folder picker", () => {
 
   it("is empty while Paseo lists nothing", () => {
     expect(folderRows([], projects, webshop.id)).toEqual([]);
+  });
+
+  it("marks a folder linked to an archived project as such, and says that picking any linked folder moves its link", () => {
+    const old = archived(project("old", ["prj_second"]));
+    const rows = folderRows(listed, [...projects, old], taskProjectIdSchema.parse("tp_empty"));
+    expect(rows.map((row) => row.linkedTo?.name ?? null)).toEqual(["webshop", "docs", "old"]);
+    expect(rows.map(moveNote)).toEqual([
+      "Linked to webshop; picking it moves the link",
+      "Linked to docs; picking it moves the link",
+      "Linked to the archived project old; picking it moves the link",
+    ]);
+    expect(moveNote({ folder: folder("prj_free", "free"), linkedTo: null })).toBeNull();
+  });
+});
+
+describe("the projects list", () => {
+  const webshop = project("webshop", ["prj_main"]);
+  const docs = project("docs");
+  const old = archived(project("old", ["prj_old"]));
+  const empty = archived(project("emptied"));
+  const projects = [docs, empty, old, webshop];
+  const counts = [{ projectId: old.id, onBoard: 3, archived: 12 }];
+
+  it("shows archived projects apart from the others, each with its item counts", () => {
+    expect(projectsList(projects, counts, "")).toEqual({
+      active: [docs, webshop],
+      archived: [
+        { project: empty, onBoard: 0, archived: 0 },
+        { project: old, onBoard: 3, archived: 12 },
+      ],
+    });
+  });
+
+  it("narrows both parts by the search", () => {
+    expect(projectsList(projects, counts, "old")).toEqual({ active: [], archived: [{ project: old, onBoard: 3, archived: 12 }] });
+    expect(projectsList(projects, counts, "docs")).toEqual({ active: [docs], archived: [] });
+    expect(projectsList(projects, counts, "nothing")).toEqual({ active: [], archived: [] });
   });
 });
 
@@ -261,6 +359,27 @@ describe("what a folder's pill and New workspace field offer", () => {
     const none = projectOfPaseo([webshop], null);
     expect(folderEntry(none, 0, true)).toEqual({ kind: "hidden" });
     expect(folderEntry(none, 1, true)).toEqual({ kind: "held" });
+  });
+
+  it("is the archived project by name, with Restore and linking elsewhere, in a folder linked to one", () => {
+    const old = archived(webshop);
+    const resolution = projectOfPaseo([old], paseoId("prj_main"));
+    const entry = { kind: "archived", project: old, paseoProjectId: "prj_main" };
+    expect(folderEntry(resolution, 0, true)).toEqual(entry);
+    // Items the session holds are in other projects, and the dialog lists them anyway.
+    expect(folderEntry(resolution, 2, true)).toEqual(entry);
+  });
+
+  it("reads as what it leads to", () => {
+    const linked = folderEntry(projectOfPaseo([webshop], paseoId("prj_main")), 0, true);
+    const unlinked = folderEntry(projectOfPaseo([webshop], paseoId("prj_other")), 0, true);
+    const old = folderEntry(projectOfPaseo([archived(webshop)], paseoId("prj_main")), 0, true);
+    if (linked.kind === "hidden" || unlinked.kind === "hidden" || old.kind === "hidden") throw new Error("an entry is hidden");
+    expect(entryFace(linked, 0)).toMatchObject({ icon: "ListTodo", label: "Tasks" });
+    expect(entryFace(linked, 4)).toMatchObject({ icon: "ListTodo", label: "Tasks 4" });
+    expect(entryFace(unlinked, 0)).toMatchObject({ icon: "Link", label: "Link project" });
+    expect(entryFace(old, 0)).toMatchObject({ icon: "Archive", label: "webshop archived" });
+    expect(entryFace(old, 0).title).toMatch(/webshop is archived: restore it, or link the folder to another project/);
   });
 
   it("offers no link before the board has arrived, when every folder looks like one without", () => {

@@ -170,6 +170,8 @@ export const refOf = ({ id, key, title }: Pick<Task, "id" | "key" | "title">): I
  * reverted an earlier event in versions that had Undo: it is read and shown, never written.
  * `attached` and `detached` add or remove a file; `archived` is the plugin archiving a finished
  * item, and `restored` the user bringing an archived item back with its status unchanged.
+ * `released` is an item let go when its session was archived, which the session continuing it can
+ * take back (`releasedFrom`), or when its project was archived, which nobody can.
  */
 export const EVENT_TYPES = [
   "created",
@@ -333,16 +335,34 @@ export const unlinkProjectRpc = defineRpc({
 });
 
 /**
+ * Archives a project: it and its items are out of reach until it is restored, and every item a
+ * session holds in it is released. Its items keep their own archive state, and it keeps its links.
+ * Fails for a project that is archived.
+ */
+export const archiveProjectRpc = defineRpc({
+  name: "taskbook.project.archive",
+  input: z.object({ id: taskProjectIdSchema }),
+  output: projectSchema,
+});
+
+/** Brings an archived project back with its items as they were and the links it still has; fails for one that is not archived. */
+export const restoreProjectRpc = defineRpc({
+  name: "taskbook.project.restore",
+  input: z.object({ id: taskProjectIdSchema }),
+  output: projectSchema,
+});
+
+/**
  * `/ptask <key>`: assigns the item to the session and sets a task or epic in progress, in one
- * write. Fails without changing anything when the key is unknown, or when another session holds
- * the item and `takeover` is false.
+ * write. Fails without changing anything when the key is unknown, when another session holds the
+ * item and `takeover` is false, or when the item's project is archived.
  */
 export const claimTaskRpc = defineRpc({
   name: "taskbook.claim",
   input: z.object({ ref: z.string(), assignee: assigneeSchema, takeover: z.boolean().default(false) }),
   output: z.discriminatedUnion("ok", [
     z.object({ ok: z.literal(true), task: taskSchema }),
-    z.object({ ok: z.literal(false), reason: z.enum(["unknown", "held"]), message: z.string() }),
+    z.object({ ok: z.literal(false), reason: z.enum(["unknown", "held", "archived"]), message: z.string() }),
   ]),
 });
 
@@ -403,24 +423,38 @@ export const relatedTasksRpc = defineRpc({
   output: z.object({ items: z.array(taskSchema) }),
 });
 
-/** One item by id, archived ones too; null when it was deleted. */
+/** One item by id, archived ones too; null when it was deleted, or its project is archived. */
 export const getTaskRpc = defineRpc({
   name: "taskbook.get",
   input: z.object({ id: z.number().int() }),
   output: z.object({ task: taskSchema.nullable() }),
 });
 
-/** The item a key names now or named before (`resolveKey`), archived ones too; null when none. */
+/**
+ * The item a key names now or named before (`resolveKey`), archived ones too; null when none. Fails
+ * for an item of an archived project, naming the project.
+ */
 export const resolveTaskRpc = defineRpc({
   name: "taskbook.resolve",
   input: z.object({ ref: z.string() }),
   output: z.object({ task: taskSchema.nullable() }),
 });
 
+/** How many items an archived project holds: the push leaves the items themselves out. */
+const archivedProjectCountsSchema = z.object({
+  projectId: taskProjectIdSchema,
+  /** Its items that are not archived themselves, which Restore puts back on the board. */
+  onBoard: z.number().int().nonnegative(),
+  /** Its items that are archived themselves, and stay so after Restore. */
+  archived: z.number().int().nonnegative(),
+});
+export type ArchivedProjectCounts = z.infer<typeof archivedProjectCountsSchema>;
+
 /**
- * Every project with its links, and every item except archived ones, sent on subscribe and again
- * after each change. `archivedEpics` names the archived epics that tasks on the board still belong to, so their rows
- * and tickets can show them.
+ * Every project with its links, archived ones too, and every item except archived ones and those
+ * of archived projects, sent on subscribe and again after each change. `archivedEpics` names the
+ * archived epics that tasks on the board still belong to, so their rows and tickets can show them.
+ * `archivedProjects` counts the items of each archived project.
  */
 export const watchTasks = defineSubscription({
   name: "taskbook.watch",
@@ -429,6 +463,7 @@ export const watchTasks = defineSubscription({
     tasks: z.array(taskSchema),
     projects: z.array(projectSchema),
     archivedEpics: z.array(itemRefSchema),
+    archivedProjects: z.array(archivedProjectCountsSchema),
   }),
 });
 
@@ -703,8 +738,9 @@ const keyText = (keyOf: KeyOf, id: number) => keyOf(id) ?? "a deleted item";
 export function describeEvent(event: TaskEvent, keyOf: KeyOf): string {
   if (event.type === "created") return "created";
   if (event.type === "migrated") return "imported from tasks.json";
-  if (event.type === "released") return "released: its session was archived";
   const { changes } = event;
+  // A session's archive names the session, for the one continuing it; a project's archive names nobody.
+  if (event.type === "released") return `released: its ${changes.releasedFrom?.new ? "session" : "project"} was archived`;
   if (event.type === "attached") return `attached ${changes.attachment?.new?.name ?? "a file"}`;
   if (event.type === "detached") return `removed attachment ${changes.attachment?.old?.name ?? "a file"}`;
   if (event.type === "archived") return "archived";

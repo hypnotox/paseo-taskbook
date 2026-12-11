@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import type { Project } from "../shared/projects";
 import { type Assignee, type ItemStatus, isUnfinished, type Task } from "../shared/tasks";
-import { LinkFolder, type UnlinkedFolder } from "./project-forms";
+import { type LinkableFolder, LinkFolder } from "./project-forms";
 import { useBoard } from "./store";
 import { TaskEditor } from "./task-editor";
 import { TaskRow } from "./task-row";
@@ -19,8 +19,11 @@ interface DialogProps {
    * task project: the dialog then shows the items the session holds, and `folder` when given.
    */
   project: Project | null;
-  /** The session's or the chosen folder when it is a Paseo project without a link: the dialog offers linking it. */
-  folder?: UnlinkedFolder | undefined;
+  /**
+   * The session's or the chosen folder when it is a Paseo project without a link, or linked to an
+   * archived project: the dialog offers linking it, and restoring that project.
+   */
+  folder?: LinkableFolder | undefined;
   onInsert?: ((task: Task) => void) | undefined;
   onOpenBoard?(): void;
   /** The session the dialog belongs to: its items come first, and items can be assigned to it. */

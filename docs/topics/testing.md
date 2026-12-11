@@ -29,13 +29,13 @@ A new database has no projects and nothing creates one implicitly, so `open()` g
 
 ## What the suite covers
 
-Store behavior (projects and their links, numbering, keys, moves, renames, claims and handoffs, history, epics, notes and links, drafts, archive, Restore and the archive page, backups, attachments and uploads), the schema migrations from each older version, the permission rules, the composer's attachment search and ticket text, the client's draft logic (`client/drafts.ts`) and its decisions about projects (`client/projects.ts`: a new item's project, the board's project filter, the folder picker's rows, dangling links, what a folder's pill and New workspace field offer, a new project's suggested key), how a session's project is resolved, the agent tools, and the server's RPC handlers, settings and session hooks.
+Store behavior (projects and their links, archiving and restoring a project, numbering, keys, moves, renames, claims and handoffs, history, epics, notes and links, drafts, archive, Restore and the archive page, backups, attachments and uploads), the schema migrations from each older version, the permission rules, the composer's attachment search and ticket text, the client's draft logic (`client/drafts.ts`) and its decisions about projects (`client/projects.ts`: a new item's project, the board's project filter, the folder picker's rows, dangling links, the projects list with its archived part, what a folder's pill and New workspace field offer and how they read, a new project's suggested key), how a session's project is resolved, the agent tools, and the server's RPC handlers, settings and session hooks.
 
 ## Still checked by hand
 
 These need a running Paseo and its apps, so they are checked by hand before a release that touches them:
 
-- All UI: the board, the item view and editor, History, Restore on an archived item, the image viewer, the Archived view, the Projects view with its forms and folder picker, linking a folder from the session pill and from New workspace, the settings screen, the session pill's dialog, the Command Center's New note, and the phone layouts (web at 390×844 and the native Android app).
+- All UI: the board, the item view and editor, History, Restore on an archived item, the image viewer, the Archived view, the Projects view with its forms and folder picker, Archive and Restore on a project and the archived projects' cards, linking a folder from the session pill and from New workspace, the pill and the New workspace field in a folder linked to an archived project, the settings screen, the session pill's dialog, the Command Center's New note, and the phone layouts (web at 390×844 and the native Android app).
 - The upload page (`client/upload-page.ts`) inside the app's frame: picking, dropping and pasting files, image shrinking, previews, and the frame's height and colours.
 - `/ptask` from the composer, including as a session's first message and with `--take`; the client side of `/ptask` (`client/task-command.ts`) has no automated test.
 - Attaching items through the composer's `+` menu, and how Paseo filters and orders the results the search returns.

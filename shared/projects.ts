@@ -47,8 +47,16 @@ export const projectSchema = z.object({
   nextNote: z.number().int().positive(),
   /** In the order they were linked. */
   links: z.array(projectLinkSchema),
+  /**
+   * When the user archived the project; null for one on the board. An archived project's items are
+   * shown nowhere and cannot change until it is restored; each keeps its own archive state.
+   */
+  archivedAt: z.string().nullable(),
 });
 export type Project = z.infer<typeof projectSchema>;
+
+/** The projects that are not archived: the ones items can be listed from, created in and moved to. */
+export const activeProjects = (projects: readonly Project[]): Project[] => projects.filter((project) => project.archivedAt === null);
 
 /** Words the agents' tools read as a `project` argument, so no project may be named one. */
 const RESERVED_NAMES: readonly string[] = ["all", "own", "current"];
@@ -78,6 +86,8 @@ export type ProjectResolution =
   | { kind: "linked"; project: Project }
   /** The folder is in a Paseo project that no task project links to. */
   | { kind: "unlinked"; paseoProjectId: PaseoProjectId }
+  /** The folder's Paseo project is linked to a project the user archived, which is out of reach until restored. */
+  | { kind: "archived"; project: Project; paseoProjectId: PaseoProjectId }
   /** The folder is in no Paseo project. */
   | { kind: "none" };
 
@@ -88,5 +98,6 @@ export type ProjectResolution =
 export function projectOfPaseo(projects: readonly Project[], paseoProjectId: PaseoProjectId | null): ProjectResolution {
   if (paseoProjectId === null) return { kind: "none" };
   const project = projects.find((candidate) => candidate.links.some((link) => link.paseoProjectId === paseoProjectId));
-  return project ? { kind: "linked", project } : { kind: "unlinked", paseoProjectId };
+  if (!project) return { kind: "unlinked", paseoProjectId };
+  return project.archivedAt === null ? { kind: "linked", project } : { kind: "archived", project, paseoProjectId };
 }

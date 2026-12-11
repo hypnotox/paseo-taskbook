@@ -46,7 +46,7 @@ export function paseoProjectAt(listed: readonly PaseoProject[], cwd: string): Pa
 /**
  * The session's task project: the one linked to its workspace's Paseo project, else to the Paseo
  * project whose root holds its cwd. Resolved on each call, so a link made while the session runs
- * takes effect at once.
+ * takes effect at once. A folder linked to an archived project has none, and the result names it.
  */
 export async function sessionProject(
   paseo: Paseo,
@@ -74,6 +74,8 @@ export function noProjectReason(resolution: Exclude<ProjectResolution, { kind: "
       return `Your cwd ${cwd} is in no Paseo project, so this session has no task project.`;
     case "unlinked":
       return "This session's folder is linked to no task project; the user can link it or create a project in the Paseo app.";
+    case "archived":
+      return `This session's folder is linked to the archived project ${resolution.project.name}; the user can restore it or link the folder to another project in the Paseo app.`;
     default:
       // A new cause must get its own wording here.
       return resolution satisfies never;

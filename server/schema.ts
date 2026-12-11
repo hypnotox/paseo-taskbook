@@ -278,6 +278,12 @@ function migrateToTaskProjects(db: DatabaseSync): void {
 }
 
 /**
+ * Version 6: a project can be archived. `archived_at` is when; null for a project on the board.
+ * Its items keep their own `archived_at`, so restoring the project brings back what was there.
+ */
+const SCHEMA_V6 = "ALTER TABLE boards ADD COLUMN archived_at TEXT;";
+
+/**
  * Schema migrations in order; the database's `PRAGMA user_version` counts how many have run.
  * Append new ones, never edit or reorder applied ones.
  */
@@ -287,6 +293,7 @@ export const MIGRATIONS: readonly ((db: DatabaseSync) => void)[] = [
   (db) => db.exec(SCHEMA_V3),
   (db) => db.exec(SCHEMA_V4),
   migrateToTaskProjects,
+  (db) => db.exec(SCHEMA_V6),
 ];
 
 /** How many migrations the database has had: its `PRAGMA user_version`. */

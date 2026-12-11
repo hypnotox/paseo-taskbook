@@ -26,7 +26,7 @@ paths:
 
 - Every read goes to the database, inside one transaction, so a concurrent `sqlite3` edit is seen whole and agents' tools see hand edits at once.
 - Every change runs in one synchronous `BEGIN IMMEDIATE` transaction, so changes never interleave, also across connections. No write asks Paseo for anything, so none waits on it. The busy timeout is 1 second: `node:sqlite` waits synchronously and blocks the plugin's thread meanwhile.
-- After a change that wrote anything, listeners get the snapshot the apps receive (`watchTasks`): every project with its links and every item on the board. Archived items stay out, so the push does not grow with them; only the archived epics of tasks on the board go along as `archivedEpics` (id, key, title). Each epic's `progress` is counted over all its tasks, archived ones too, because clients lack them.
+- After a change that wrote anything, listeners get the snapshot the apps receive (`watchTasks`): every project with its links, archived projects too, and every item on the board. Archived items stay out, so the push does not grow with them; only the archived epics of tasks on the board go along as `archivedEpics` (id, key, title). The items of archived projects stay out as well, and `archivedProjects` counts them per project. Each epic's `progress` is counted over all its tasks, archived ones too, because clients lack them.
 - A new database is built under a temporary name, then renamed into place, so a failed creation leaves nothing behind. It has no projects.
 
 ## Projects and links
@@ -38,7 +38,8 @@ A project is the taskbook's own: a name, a key, an id the store mints (`tp_…`)
 - **Names** are trimmed, not empty, unique without regard to case, and never `all`, `own` or `current`, which the agents' tools read as `project` arguments (`nameProblem`).
 - **An item's `projectName` is its project's name when it is read.** It is not stored with the item, so a rename shows on every item at once and writes no event.
 - **A link keeps the Paseo project's last-known name and root path,** so a link to a Paseo project that Paseo no longer lists can still be recognized. `refreshLinks` updates them from Paseo's list and writes only when one differs; `paseoProjects` in `server/projects.ts` calls it on every read of the list.
-- **One rule maps a Paseo project to its project:** `projectOfPaseo` in `shared/projects.ts`, which the daemon and the apps both use. Its result names why there is none: the folder is in no Paseo project, or its Paseo project has no link.
+- **One rule maps a Paseo project to its project:** `projectOfPaseo` in `shared/projects.ts`, which the daemon and the apps both use. Its result names why there is none: the folder is in no Paseo project, its Paseo project has no link, or the linked project is archived.
+- **A project can be archived, never deleted.** [Archived projects](#archived-projects) covers what that does.
 - The apps manage projects through the `taskbook.project.*` RPCs. Projects have no history: events belong to items.
 
 ## Schema
@@ -47,7 +48,7 @@ A project is the taskbook's own: a name, a key, an id the store mints (`tp_…`)
 
 | Table | Holds |
 |---|---|
-| `boards` | One row per project: id, name, key, `next_task` (shared by tasks and epics), `next_note` |
+| `boards` | One row per project: id, name, key, `next_task` (shared by tasks and epics), `next_note`, `archived_at` (null for a project that is not archived) |
 | `board_former_keys` | Keys a project had before renames, in order |
 | `board_links` | The Paseo projects linked to a project, one row per Paseo project: its last-known name and root path, null until Paseo's list is read |
 | `items` | Tasks, epics and notes (`kind`): project (`board_id`), series (`task` or `note`), number, `parent_id`, title, description, status, assignee, `released_from`, timestamps, `archived_at` |
@@ -67,8 +68,9 @@ Events written before schema version 5, when a board was a Paseo project or the 
 
 The code (`validate` and friends in `server/store.ts`) keeps these, and a hand edit must too:
 
-- A project's key is used by no other project, as a current or a former key.
-- A project's name is used by no other project in any case, and is not reserved. The index on `boards.name` refuses only names that differ in ASCII case.
+- A project's key is used by no other project, as a current or a former key. Archived projects count.
+- A project's name is used by no other project in any case, archived ones too, and is not reserved. The index on `boards.name` refuses only names that differ in ASCII case.
+- No item of an archived project has an assignee or a `released_from`, and none changes while `boards.archived_at` is set. Setting that column by hand skips the release, so use Archive in the apps.
 - `status` belongs to the item's kind: `backlog`, `todo`, `in_progress`, `review`, `done`, `cancelled` for tasks and epics, `open`, `processed`, `discarded` for notes. Another value makes every read fail with the parse error.
 - A note's series is `note`, a task's or epic's `task`; `kind` changes only between `task` and `epic`, and an epic with tasks stays an epic.
 - `parent_id` is set only on a task and names an epic in the same project.
@@ -83,13 +85,24 @@ The code (`validate` and friends in `server/store.ts`) keeps these, and a hand e
 
 - History is a read-only record: nothing in the plugin reverts a change, and the old values stay in the events.
 - The event types are `EVENT_TYPES` in `shared/tasks.ts`. The plugin writes no `undone` event, but a database can hold them, so the type stays readable and is shown in the history.
-- Archiving, Restore, a session's release and a handoff leave `updatedAt` alone, so they do not reorder "newest change first". Attaching leaves it alone too, so a restored draft does not read as overtaken.
+- Archiving, Restore, a release and a handoff leave `updatedAt` alone, so they do not reorder "newest change first". Attaching leaves it alone too, so a restored draft does not read as overtaken.
+- A `released` event that sets `releasedFrom` is a session's archive; one that does not is a project's archive, written as the user's change. `describeEvent` words them apart by that field.
 
 ## Archive
 
 `server/archive.ts` decides which items are due: on the board, in a final status, for at least the set days since the latest event that set the current status or brought the item back from the archive, falling back to `updatedAt` for an item created in a final status. `archive(now, days)` takes the clock as an argument.
 
 An archived item comes back in three ways. `restore` clears `archived_at` and keeps the status, as a `restored` event by the user, and fails for an item that is not archived; a restored item in a final status is due again the set days after that event. Any change that leaves a final status clears `archived_at` in the same event. `/ptask`'s claim brings a note back explicitly, since it keeps the note's status.
+
+### Archived projects
+
+Archiving is a state of the project (`boards.archived_at`), not of its items: each item keeps its own `archived_at`, so `restoreProject` brings back what was on the board before. Projects have no history, so neither call writes an event of its own. While a project is archived:
+
+- **Its items are out of reach, and the store owns that** for the apps and for agents alike. Every change to one (`update`, `assign`, `claim`, `attach`, `detach`, `delete`, `restore`), a new item in the project and a move into it throw `ArchivedProjectError`, which holds the one wording of the refusal. `resolve` throws it for a key of one of its items, judged by the project the item is in now, not by the key it was named with.
+- **Every read that lists items leaves them out** (`inReach`): the snapshot, `list`, `archived` with its project ids, `related`, and `get`, which answers null. The project itself stays in `projects()` and in the snapshot.
+- **Its held items were released for good.** `archiveProject` clears `assignee` and `released_from` on each of its items in the same transaction, as one `released` event per item, so `inherit` finds nothing for a session that continues another.
+- **Its links, name and keys stay.** A folder linked to it can be linked to another project, which moves the link as any link moves; restoring returns the project with the links it still has.
+- **The automatic archive skips its items.** Their days keep counting from their own events, so an item that came due meanwhile is archived at the first check after the restore.
 
 The setting is the SDK's plugin settings (`shared/settings.ts`, id `taskbook`, scope `host`): the daemon reads it with `server.registerSettings` and re-checks when `subscribe` reports a change; the apps edit it in a screen added with `addSettingsScreen` and `useSettings`. Invalid settings fall back to 14 days with an error line in the plugin's log. The timer and the RPCs live in `index.server.ts`.
 

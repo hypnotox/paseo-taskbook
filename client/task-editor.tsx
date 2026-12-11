@@ -1,7 +1,7 @@
 import { Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import type { Project, TaskProjectId } from "../shared/projects";
+import { activeProjects, type Project, type TaskProjectId } from "../shared/projects";
 import {
   type Actor,
   type Assignee,
@@ -563,17 +563,18 @@ export function AssigneeLine({ theme, task, session }: { theme: Theme; task: Tas
   );
 }
 
-/** The task's project: the current one shown as a chip; pressing it lists every project to pick from. */
+/** The task's project: the current one shown as a chip; pressing it lists every project that is not archived to pick from. */
 function ProjectPicker(props: {
   theme: Theme;
   projects: readonly Project[];
   value: TaskProjectId;
   onChange(projectId: TaskProjectId): void;
 }) {
-  const { theme, projects, value, onChange } = props;
+  const { theme, value, onChange } = props;
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState("");
-  const current = projects.find((p) => p.id === value)?.name ?? "Unknown project";
+  const current = props.projects.find((p) => p.id === value)?.name ?? "Unknown project";
+  const projects = useMemo(() => activeProjects(props.projects), [props.projects]);
   const shown = useMemo(() => {
     const lower = filter.trim().toLowerCase();
     return lower ? projects.filter((p) => p.name.toLowerCase().includes(lower)) : projects;

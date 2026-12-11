@@ -1,18 +1,23 @@
 import { TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Text, View } from "react-native";
-import { nameProblem, type PaseoProjectId, type Project } from "../shared/projects";
+import { activeProjects, nameProblem, type PaseoProjectId, type Project } from "../shared/projects";
 import { cleanKey, formatKey } from "../shared/tasks";
 import { suggestedKey } from "./projects";
-import { createProject, linkProject } from "./store";
+import { createProject, linkProject, restoreProject } from "./store";
 import { Button, Chip, inputStyle, Label, type Theme } from "./ui";
 
-/** A Paseo project without a link, as the place that offers linking it knows it. */
-export interface UnlinkedFolder {
+/**
+ * A Paseo project whose sessions have no task project, as the place that offers linking it knows
+ * it: one without a link, or one linked to an archived project.
+ */
+export interface LinkableFolder {
   paseoProjectId: PaseoProjectId;
   /** Paseo's name for it; empty when the place does not know it. */
   name: string;
   rootPath: string | null;
+  /** The archived project the folder is linked to; null for a folder without a link. */
+  archived: Project | null;
 }
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -20,8 +25,8 @@ const errorText = (err: unknown) => (err instanceof Error ? err.message : String
 interface NewProjectProps {
   theme: Theme;
   projects: readonly Project[];
-  /** The folder the project is created for: its name is suggested, and it is linked in the same step. */
-  folder?: UnlinkedFolder | undefined;
+  /** The folder the project is created for: its name is suggested, and it is linked in the same step, moving a link it has. */
+  folder?: LinkableFolder | undefined;
   onCreated?(project: Project): void;
   onCancel?(): void;
 }
@@ -112,16 +117,33 @@ export function NewProjectForm({ theme, projects, folder, onCreated, onCancel }:
 }
 
 /**
- * What a folder without a link offers: linking it to an existing project, or a new project for it,
- * named after the folder and linked in the same step. Sessions in the folder work on the project
- * from then on, so the place that shows this shows the project's tasks next.
+ * What a folder without a task project offers: linking it to an existing project, or a new project
+ * for it, named after the folder and linked in the same step. A folder linked to an archived
+ * project names that project and offers Restore first; linking it elsewhere moves its link.
+ * Sessions in the folder work on the project from then on, so the place that shows this shows the
+ * project's tasks next.
  */
-export function LinkFolder({ theme, projects, folder }: { theme: Theme; projects: readonly Project[]; folder: UnlinkedFolder }) {
+export function LinkFolder({ theme, projects, folder }: { theme: Theme; projects: readonly Project[]; folder: LinkableFolder }) {
   const { colors } = theme;
   const toast = useToast();
-  const [creating, setCreating] = useState(projects.length === 0);
+  // An archived project takes no folder; every project still counts for a new one's name and key.
+  const choices = activeProjects(projects);
+  // Beside Restore, the new-project form opens only when asked for.
+  const [creating, setCreating] = useState(choices.length === 0 && folder.archived === null);
   const [linking, setLinking] = useState(false);
+  const [restoring, setRestoring] = useState(false);
   const muted = { fontSize: 12, color: colors.foregroundMuted };
+  const { archived } = folder;
+  const where = folder.rootPath ?? (folder.name || "This folder");
+
+  const restore = (project: Project) => {
+    if (restoring) return;
+    setRestoring(true);
+    restoreProject(project.id)
+      .then(() => toast.show(`Restored ${project.name}`, { variant: "success" }))
+      .catch((err: unknown) => toast.error(errorText(err)))
+      .finally(() => setRestoring(false));
+  };
 
   const link = (project: Project) => {
     if (linking) return;
@@ -135,21 +157,43 @@ export function LinkFolder({ theme, projects, folder }: { theme: Theme; projects
   return (
     <View style={{ gap: 12 }}>
       <Text style={muted}>
-        {`${folder.rootPath ?? (folder.name || "This folder")} is linked to no task project. Sessions in a linked folder work on that project's board.`}
+        {archived
+          ? `${where} is linked to the archived project ${archived.name}, so its sessions have no task project. Restore ${archived.name}, or link the folder to another project.`
+          : `${where} is linked to no task project. Sessions in a linked folder work on that project's board.`}
       </Text>
+      {archived ? (
+        <View style={{ flexDirection: "row" }}>
+          <Button
+            theme={theme}
+            kind="primary"
+            icon="ArchiveRestore"
+            label={`Restore ${archived.name}`}
+            disabled={restoring}
+            onPress={() => restore(archived)}
+          />
+        </View>
+      ) : null}
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-        <Chip theme={theme} icon="Link" label="Link to project" selected={!creating} onPress={() => setCreating(false)} />
+        <Chip
+          theme={theme}
+          icon="Link"
+          label={archived ? "Link to another project" : "Link to project"}
+          selected={!creating}
+          onPress={() => setCreating(false)}
+        />
         <Chip theme={theme} icon="FolderPlus" label="New project" selected={creating} onPress={() => setCreating(true)} />
       </View>
       {creating ? (
         <NewProjectForm theme={theme} projects={projects} folder={folder} />
-      ) : projects.length === 0 ? (
-        <Text style={muted}>There is no project yet. Create one with New project.</Text>
+      ) : choices.length === 0 ? (
+        <Text style={muted}>
+          {archived ? "There is no other project. Create one with New project." : "There is no project yet. Create one with New project."}
+        </Text>
       ) : (
         <View>
           <Label theme={theme}>Project for this folder</Label>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-            {projects.map((project) => (
+            {choices.map((project) => (
               <Chip key={project.id} theme={theme} icon="Folder" label={`${project.name} · ${project.key}`} onPress={() => link(project)} />
             ))}
           </View>

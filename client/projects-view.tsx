@@ -2,9 +2,18 @@ import { Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { nameProblem, type PaseoProject, type Project, type TaskProjectId } from "../shared/projects";
-import { formatKey, type Task } from "../shared/tasks";
-import { existingProject, type FolderRow, folderRows, type LinkRow, linkRows, matchesProject } from "./projects";
-import { linkProject, paseoProjects, renameProject, setProjectKey, unlinkProject } from "./store";
+import { type ArchivedProjectCounts, formatKey, type Task } from "../shared/tasks";
+import {
+  type ArchivedProjectRow,
+  existingProject,
+  type FolderRow,
+  folderRows,
+  type LinkRow,
+  linkRows,
+  moveNote,
+  projectsList,
+} from "./projects";
+import { archiveProject, linkProject, paseoProjects, renameProject, restoreProject, setProjectKey, unlinkProject } from "./store";
 import { Button, inputStyle, Label, type Theme } from "./ui";
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -53,6 +62,8 @@ interface ProjectsViewProps {
   projects: readonly Project[];
   /** The items on the board, for each project's count. */
   tasks: readonly Task[];
+  /** The item counts of the archived projects, whose items are not in `tasks`. */
+  archivedProjects: readonly ArchivedProjectCounts[];
   /** Narrows the list by name, key and linked folder. */
   query: string;
   /** Shows the project's tasks. */
@@ -61,13 +72,14 @@ interface ProjectsViewProps {
 
 /**
  * Every project, also one without items, with its key and its linked folders; the one place where
- * a project is renamed, re-keyed, linked and unlinked. Creating one is the board's New project.
+ * a project is renamed, re-keyed, linked, unlinked, archived and restored. Archived projects are
+ * listed apart, below the others. Creating one is the board's New project.
  */
-export function ProjectsView({ theme, projects, tasks, query, onOpenBoard }: ProjectsViewProps) {
+export function ProjectsView({ theme, projects, tasks, archivedProjects, query, onOpenBoard }: ProjectsViewProps) {
   const { colors } = theme;
   const paseo = usePaseoFolders();
   const [linking, setLinking] = useState<TaskProjectId | null>(null);
-  const shown = projects.filter((project) => matchesProject(project, query));
+  const list = projectsList(projects, archivedProjects, query);
   const target = existingProject(projects, linking);
   const muted = { fontSize: 12, color: colors.foregroundMuted };
   return (
@@ -76,12 +88,12 @@ export function ProjectsView({ theme, projects, tasks, query, onOpenBoard }: Pro
         A project is the taskbook's own. Link the folders whose sessions work on it: two checkouts of one repository can share a project.
       </Text>
       {paseo.error ? <Text style={{ fontSize: 12, color: colors.statusDanger }}>{paseo.error}</Text> : null}
-      {shown.length === 0 ? (
+      {list.active.length === 0 && list.archived.length === 0 ? (
         <Text style={muted}>
           {projects.length === 0 ? "No projects yet. Create one with New project." : "No project matches the search."}
         </Text>
       ) : null}
-      {shown.map((project) => (
+      {list.active.map((project) => (
         <ProjectCard
           key={project.id}
           theme={theme}
@@ -96,6 +108,14 @@ export function ProjectsView({ theme, projects, tasks, query, onOpenBoard }: Pro
           onOpenBoard={() => onOpenBoard(project)}
         />
       ))}
+      {list.archived.length > 0 ? (
+        <View style={{ gap: 10, marginTop: 6 }}>
+          <Label theme={theme}>{`Archived projects · ${list.archived.length}`}</Label>
+          {list.archived.map((row) => (
+            <ArchivedProjectCard key={row.project.id} theme={theme} row={row} />
+          ))}
+        </View>
+      ) : null}
       <Modal
         title={target ? `Link a folder to ${target.name}` : "Link a folder"}
         open={target !== null}
@@ -129,6 +149,7 @@ function ProjectCard({ theme, project, otherNames, links, items, onLink, onOpenB
   const { colors } = theme;
   const toast = useToast();
   const [editing, setEditing] = useState<"name" | "key" | null>(null);
+  const [confirmArchive, setConfirmArchive] = useState(false);
   const muted = { fontSize: 12, color: colors.foregroundMuted };
   const former = project.formerKeys.length > 0 ? ` · formerly ${project.formerKeys.join(", ")}` : "";
   const numbering = `Next ${formatKey(project.key, "task", project.next)}, note ${formatKey(project.key, "note", project.nextNote)}${former}`;
@@ -138,6 +159,17 @@ function ProjectCard({ theme, project, otherNames, links, items, onLink, onOpenB
     unlinkProject(link.paseoProjectId)
       .then(() => toast.show(`Unlinked ${link.rootPath ?? link.name ?? "the folder"} from ${project.name}`))
       .catch((err: unknown) => toast.error(errorText(err)));
+
+  // Archiving takes the items from the sessions that hold them, so it asks once more.
+  const archive = () => {
+    if (!confirmArchive) return setConfirmArchive(true);
+    archiveProject(project.id)
+      .then(() => toast.show(`Archived ${project.name}`))
+      .catch((err: unknown) => {
+        toast.error(errorText(err));
+        setConfirmArchive(false);
+      });
+  };
 
   return (
     <View style={{ gap: 10, padding: 12, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
@@ -193,6 +225,62 @@ function ProjectCard({ theme, project, otherNames, links, items, onLink, onOpenB
         <Button theme={theme} icon="Pencil" label="Rename" onPress={() => setEditing("name")} />
         <Button theme={theme} icon="Hash" label="Change key" onPress={() => setEditing("key")} />
         <Button theme={theme} icon="ListTodo" label="Show tasks" onPress={onOpenBoard} />
+        <Button
+          theme={theme}
+          kind={confirmArchive ? "danger" : "plain"}
+          icon="Archive"
+          label={confirmArchive ? "Really archive?" : "Archive"}
+          onPress={archive}
+        />
+      </View>
+      {confirmArchive ? (
+        <Text style={muted}>
+          Archiving takes the project and its items off the board and out of every session's reach, and releases the items sessions hold in
+          it. Restore brings it back as it was.
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
+
+/** An archived project: its name, key, item counts and the folders still linked to it, with Restore. */
+function ArchivedProjectCard({ theme, row }: { theme: Theme; row: ArchivedProjectRow }) {
+  const { colors } = theme;
+  const toast = useToast();
+  const [restoring, setRestoring] = useState(false);
+  const { project, onBoard, archived } = row;
+  const muted = { fontSize: 12, color: colors.foregroundMuted };
+  const counts = onBoard + archived === 0 ? "No items" : `${plural(onBoard, "item")} on its board · ${archived} archived`;
+  const folders = project.links.map((link) => link.rootPath ?? link.name ?? "a folder Paseo no longer lists");
+
+  const restore = () => {
+    if (restoring) return;
+    setRestoring(true);
+    restoreProject(project.id)
+      .then(() => toast.show(`Restored ${project.name}`, { variant: "success" }))
+      .catch((err: unknown) => {
+        toast.error(errorText(err));
+        setRestoring(false);
+      });
+  };
+
+  return (
+    <View style={{ gap: 8, padding: 12, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+      <View style={{ gap: 2 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <Icon name="Archive" size={14} color={colors.foregroundMuted} />
+          <Text style={{ fontSize: 15, fontWeight: "600", color: colors.foregroundMuted, flexShrink: 1 }}>{project.name}</Text>
+          <Text style={{ fontSize: 12, fontWeight: "700", color: colors.foregroundMuted }}>{project.key}</Text>
+        </View>
+        <Text style={muted}>{`Archived ${project.archivedAt?.slice(0, 10) ?? ""} · ${counts}`}</Text>
+        <Text style={muted}>
+          {folders.length === 0 ? "No folder linked." : `Linked folders, whose sessions have no project now: ${folders.join(", ")}`}
+        </Text>
+      </View>
+      <View style={{ flexDirection: "row" }}>
+        <Button theme={theme} icon="ArchiveRestore" label="Restore" disabled={restoring} onPress={restore} />
       </View>
     </View>
   );
@@ -263,7 +351,8 @@ interface PickerProps {
 
 /**
  * Paseo's projects with their root paths, because two checkouts can share a name. A folder linked
- * to another project says so, and picking it moves its link here without asking.
+ * to another project says so, also when that project is archived, and picking it moves its link
+ * here without asking.
  */
 function FolderPicker({ theme, project, projects, paseo, onDone }: PickerProps) {
   const { colors } = theme;
@@ -271,6 +360,8 @@ function FolderPicker({ theme, project, projects, paseo, onDone }: PickerProps) 
   const [linking, setLinking] = useState(false);
   const muted = { fontSize: 12, color: colors.foregroundMuted };
   const rows = paseo.folders ? folderRows(paseo.folders, projects, project.id) : [];
+
+  const notes = new Map(rows.map((row) => [row.folder.id, moveNote(row)]));
 
   const pick = ({ folder, linkedTo }: FolderRow) => {
     if (linking) return;
@@ -330,10 +421,8 @@ function FolderPicker({ theme, project, projects, paseo, onDone }: PickerProps) 
           <View style={{ flex: 1, gap: 1 }}>
             <Text style={{ fontSize: 14, color: colors.foreground }}>{row.folder.name}</Text>
             <Text style={muted}>{row.folder.rootPath}</Text>
-            {row.linkedTo ? (
-              <Text
-                style={{ fontSize: 12, color: colors.statusWarning }}
-              >{`Linked to ${row.linkedTo.name}; picking it moves the link`}</Text>
+            {notes.get(row.folder.id) ? (
+              <Text style={{ fontSize: 12, color: colors.statusWarning }}>{notes.get(row.folder.id)}</Text>
             ) : null}
           </View>
         </Pressable>

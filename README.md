@@ -39,11 +39,15 @@ Run `paseo plugin ls` to confirm `taskbook` is `running`. **Each app asks once w
 **Projects** on the board lists every project, also one without items, with its key, its next numbers and its linked folders by root path. Search narrows the list by name, key and folder.
 
 - **Create one** with **New project** there: give it a name; the key is suggested from the name and can be changed (see [Keys](#keys)). A name is unique without regard to case, and `all`, `own` and `current` are not allowed.
-- **Link a folder** lists Paseo's projects with their root paths, because two checkouts can share a name. A project takes any number of folders. A folder has one project: picking one that is linked to another project moves it, without asking.
+- **Link a folder** lists Paseo's projects with their root paths, because two checkouts can share a name. A project takes any number of folders. A folder has one project: picking one that is linked to another project moves it, without asking. The list says which project a folder is linked to, and whether that project is archived.
 - **Unlink** removes a folder's link. A link to a folder Paseo no longer lists shows what was last known of it and has **Remove**.
 - **Rename** and **Change key** change the project for all its items at once. **Show tasks** opens the board filtered to it.
+- **Archive** takes the project and all its items off the board until you restore it. Its items are then shown nowhere in the apps: not on the board, in the pickers, under **Archived**, or in the composer's attachment search. Agents cannot reach it either (see [Agent tools](#agent-tools)). Items that sessions hold in it are released, and no session that continues another gets them back. The automatic archive leaves its items alone meanwhile. A project cannot be deleted.
+- **Archived projects** are listed apart, below the others, each with its item counts and **Restore**. Restoring brings the project back as it was: every item on the board or in the archive as before, with the folders still linked to it. An archived project keeps its name and keys, so no other project can take them.
 
 In a folder that is a Paseo project without a link, the session's pill reads **Link project**, and so does the field on the New workspace page. Both open the same choice: **Link to project** links the folder to an existing project, and **New project** creates one, named after the folder unless you change it, and links the folder in the same step. Sessions already running in the folder work on the project from then on. A folder that is in no Paseo project has nothing to link, so there the pill shows only while the session holds an item. The New workspace field appears once a folder is chosen.
+
+A folder linked to an archived project keeps its link, but its sessions have no project. There the pill and the New workspace field name the archived project and offer **Restore**, or linking the folder to another project. That moves the link, and restoring the archived project later does not bring it back.
 
 ### Epics and notes
 
@@ -73,7 +77,7 @@ A task's or epic's key is its project's key and a number, `WEB-12`; a note's has
 `/ptask WEB-12 [instructions]` in a session's composer assigns the item to that session, sets a task or epic In progress (a note keeps its status), and sends the agent the whole ticket: key, title, kind, status, project, epic, description, the names of attached files, your instructions, and what to do. For a task or epic that is **run it**: orient, ask if anything is unclear, otherwise work, keep the item current, and set Review when done. For a note it is **ingest it**: discuss it with you, create the tasks or epics it calls for, and set it Processed with links to them, or Discarded once you agree.
 
 - **An item another session holds is refused** with that session's name; `/ptask WEB-12 --take` takes it over. Running it again in the holding session only resends the ticket. The message waits for a running turn instead of interrupting it.
-- An unknown or malformed key changes nothing: the error shows as a toast and the command goes back into the composer.
+- An unknown or malformed key changes nothing: the error shows as a toast and the command goes back into the composer. The same goes for an item of an archived project, which is refused with the project's name.
 - **As a new session's first message** the app cannot run `/ptask` (the session does not exist yet), so the agent receives the text; its system prompt tells it to take the item itself.
 - **Assignment follows the session.** Archiving a session releases its items. A session that continues another through [paseo-continuity](https://github.com/hypnotox/paseo-continuity)'s `handoff_session` takes over its predecessor's items.
 
@@ -97,6 +101,8 @@ Every interactive session gets these tools and a few lines in its system prompt 
 | `task_attach` | Copies a local file to an item. |
 | `task_delete` | Deletes an item for good, with its files. |
 | `task_projects` | Lists the projects with their keys, counts of open tasks and notes, and linked folders, and marks the session's own. |
+
+An archived project is out of the tools' reach until you restore it. They leave it and its items out of every list and search, and answer its name, or a key of one of its items, by saying that it is archived and that you can restore it. A session in a folder linked to it has no project of its own.
 
 ## Your data
 

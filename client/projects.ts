@@ -1,4 +1,5 @@
 import {
+  activeProjects,
   type PaseoProject,
   type PaseoProjectId,
   type Project,
@@ -6,7 +7,7 @@ import {
   projectOfPaseo,
   type TaskProjectId,
 } from "../shared/projects";
-import { suggestKey, takenKeys } from "../shared/tasks";
+import { type ArchivedProjectCounts, suggestKey, takenKeys } from "../shared/tasks";
 
 /** How a new item gets its project, which every item needs, where the place it is created from may name none. */
 export type NewItemStart =
@@ -18,18 +19,23 @@ export type NewItemStart =
 
 /**
  * Where a new item starts: in the project the place names (`wanted`), in the only project there
- * is, else in one the user picks. A `wanted` that is no project counts as none.
+ * is, else in one the user picks. Archived projects take no items, so they do not count: a
+ * `wanted` that is archived or no project counts as none.
  */
 export function newItemStart(projects: readonly Project[], wanted: TaskProjectId | null): NewItemStart {
-  const [first] = projects;
+  const open = activeProjects(projects);
+  const [first] = open;
   if (!first) return { kind: "none" };
-  if (wanted !== null && projects.some((project) => project.id === wanted)) return { kind: "ready", projectId: wanted };
-  return projects.length === 1 ? { kind: "ready", projectId: first.id } : { kind: "pick", projects };
+  if (wanted !== null && open.some((project) => project.id === wanted)) return { kind: "ready", projectId: wanted };
+  return open.length === 1 ? { kind: "ready", projectId: first.id } : { kind: "pick", projects: open };
 }
 
-/** The project a place names, such as the board's `project` param; null when it names none, or one that does not exist. */
+/**
+ * The project a place names, such as the board's `project` param; null when it names none, one
+ * that does not exist, or an archived one, whose items are shown nowhere.
+ */
 export function existingProject(projects: readonly Project[], wanted: TaskProjectId | null): Project | null {
-  return projects.find((project) => project.id === wanted) ?? null;
+  return activeProjects(projects).find((project) => project.id === wanted) ?? null;
 }
 
 /** Where a session's pill and the New workspace field lead for a folder. */
@@ -38,6 +44,8 @@ export type FolderEntry =
   | { kind: "project"; project: Project }
   /** A Paseo project without a link: link it to a project, or create one for it. */
   | { kind: "link"; paseoProjectId: PaseoProjectId }
+  /** A Paseo project linked to an archived project: restore that one, or link the folder to another. */
+  | { kind: "archived"; project: Project; paseoProjectId: PaseoProjectId }
   /** No Paseo project, so nothing to link, but the session holds items to show. */
   | { kind: "held" }
   | { kind: "hidden" };
@@ -54,6 +62,8 @@ export function folderEntry(resolution: ProjectResolution, held: number, loaded:
       return { kind: "project", project: resolution.project };
     case "unlinked":
       return loaded ? { kind: "link", paseoProjectId: resolution.paseoProjectId } : withoutProject;
+    case "archived":
+      return { kind: "archived", project: resolution.project, paseoProjectId: resolution.paseoProjectId };
     case "none":
       return withoutProject;
     default:
@@ -62,17 +72,56 @@ export function folderEntry(resolution: ProjectResolution, held: number, loaded:
   }
 }
 
+/** How an entry reads on the pill and on the New workspace field. */
+export interface EntryFace {
+  icon: string;
+  label: string;
+  /** The longer line shown on hover. */
+  title: string;
+}
+
+/**
+ * The face of a folder's entry while the session works on no item of its own. `openTasks` is the
+ * number of open tasks in the folder's project.
+ */
+export function entryFace(entry: Exclude<FolderEntry, { kind: "hidden" }>, openTasks: number): EntryFace {
+  switch (entry.kind) {
+    case "project":
+    case "held":
+      return { icon: "ListTodo", label: openTasks > 0 ? `Tasks ${openTasks}` : "Tasks", title: "Add or edit this project's tasks" };
+    case "link":
+      return { icon: "Link", label: "Link project", title: "Link this folder to a task project" };
+    case "archived":
+      return {
+        icon: "Archive",
+        label: `${entry.project.name} archived`,
+        title: `This folder's task project ${entry.project.name} is archived: restore it, or link the folder to another project`,
+      };
+    default:
+      // A new entry must say here how it reads.
+      return entry satisfies never;
+  }
+}
+
 /** A row of the folder picker: a Paseo project that can be linked to the project the picker is for. */
 export interface FolderRow {
   folder: PaseoProject;
-  /** The other project the folder is linked to, which picking it takes the link from; null when it has no link. */
+  /** The other project the folder is linked to, archived or not, which picking it takes the link from; null when it has no link. */
   linkedTo: Project | null;
+}
+
+/** What the picker says under a folder that picking would move; null for a folder without a link. */
+export function moveNote({ linkedTo }: FolderRow): string | null {
+  if (!linkedTo) return null;
+  const holder = linkedTo.archivedAt === null ? linkedTo.name : `the archived project ${linkedTo.name}`;
+  return `Linked to ${holder}; picking it moves the link`;
 }
 
 /** The project that holds a folder's link now; null when linking the folder takes it from none. */
 function holderOf(resolution: ProjectResolution): Project | null {
   switch (resolution.kind) {
     case "linked":
+    case "archived":
       return resolution.project;
     case "unlinked":
     case "none":
@@ -108,6 +157,36 @@ export interface LinkRow {
 export function linkRows(project: Project, listed: readonly PaseoProject[] | null): LinkRow[] {
   const known = listed === null ? null : new Set(listed.map((folder) => folder.id));
   return project.links.map((link) => ({ ...link, dangling: known !== null && !known.has(link.paseoProjectId) }));
+}
+
+/** An archived project as the projects list shows it: apart from the others, with its item counts and Restore. */
+export interface ArchivedProjectRow {
+  project: Project;
+  /** Its items that are not archived themselves, which Restore puts back on the board. */
+  onBoard: number;
+  /** Its items that are archived themselves, and stay so after Restore. */
+  archived: number;
+}
+
+/** The projects list in its two parts. */
+export interface ProjectsList {
+  active: Project[];
+  archived: ArchivedProjectRow[];
+}
+
+/**
+ * The projects list for a search: the projects on the board, and apart from them the archived
+ * ones, each with the counts the board was pushed for it (`counts`), since their items are not.
+ */
+export function projectsList(projects: readonly Project[], counts: readonly ArchivedProjectCounts[], query: string): ProjectsList {
+  const shown = projects.filter((project) => matchesProject(project, query));
+  const countsOf = (project: Project) => counts.find((entry) => entry.projectId === project.id);
+  return {
+    active: activeProjects(shown),
+    archived: shown
+      .filter((project) => project.archivedAt !== null)
+      .map((project) => ({ project, onBoard: countsOf(project)?.onBoard ?? 0, archived: countsOf(project)?.archived ?? 0 })),
+  };
 }
 
 /** The key the new-project form suggests for a typed name, which no project uses or used; empty while there is no name. */

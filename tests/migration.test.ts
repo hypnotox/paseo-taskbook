@@ -303,9 +303,44 @@ describe.each(VERSIONS)("a migrated database from schema version %i", (version) 
   });
 });
 
+describe("a database from before projects could be archived", () => {
+  it("opens with every project on the board, its items and links as they were", async () => {
+    const db = new DatabaseSync(temp.files.database);
+    try {
+      db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+      for (const step of MIGRATIONS.slice(0, 5)) step(db);
+      db.exec("PRAGMA user_version = 5");
+      db.exec(`
+        INSERT INTO boards (id, name, key, next_task) VALUES ('tp_shop', 'shop', 'SHOP', 2);
+        INSERT INTO board_links (paseo_project_id, board_id) VALUES ('prj_a', 'tp_shop');
+        INSERT INTO items (board_id, number, title, status, created_at, updated_at)
+          VALUES ('tp_shop', 1, 'kept', 'todo', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+      `);
+    } finally {
+      db.close();
+    }
+    const store = temp.open();
+    const [shop] = await store.projects();
+    expect(shop).toMatchObject({ name: "shop", key: "SHOP", archivedAt: null, links: [{ paseoProjectId: "prj_a" }] });
+    expect((await store.snapshot()).tasks.map((item) => item.key)).toEqual(["SHOP-1"]);
+    expect(schemaVersion(temp.sqlite())).toBe(MIGRATIONS.length);
+    // The copy made before the upgrade holds the schema it had.
+    expect(readdirSync(temp.files.backups).filter((name) => name.startsWith("taskbook-schema-"))).toEqual(["taskbook-schema-5.db"]);
+  });
+});
+
 describe("the migration to task projects", () => {
   it("is the one after the last schema with boards as Paseo projects", () => {
-    expect(MIGRATIONS.length).toBe(BEFORE + 1);
+    const db = new DatabaseSync(":memory:");
+    const hasLinks = () => db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'board_links'").get() !== undefined;
+    try {
+      for (const step of MIGRATIONS.slice(0, BEFORE)) step(db);
+      expect(hasLinks()).toBe(false);
+      MIGRATIONS[BEFORE]?.(db);
+      expect(hasLinks()).toBe(true);
+    } finally {
+      db.close();
+    }
   });
 
   it("appends the key again when a name with a key appended meets another board's name", async () => {

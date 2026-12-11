@@ -6,7 +6,7 @@ import { ARCHIVE_CHECK_MS } from "./server/archive.js";
 import { Uploads } from "./server/attachments.js";
 import { attachmentReadApproval, ownToolApproval } from "./server/permissions.js";
 import { paseoProjects, sessionProject } from "./server/projects.js";
-import { HeldError, message, TaskStore, UnknownKeyError } from "./server/store.js";
+import { ArchivedProjectError, HeldError, message, TaskStore, UnknownKeyError } from "./server/store.js";
 import { attachSearchRpc, searchAttachments } from "./shared/attach.js";
 import {
   readAttachmentRpc,
@@ -21,6 +21,7 @@ import type { Project, ProjectResolution } from "./shared/projects.js";
 import { DEFAULT_SETTINGS, taskbookSettings } from "./shared/settings.js";
 import {
   archivedTasksRpc,
+  archiveProjectRpc,
   assignTaskRpc,
   claimTaskRpc,
   createProjectRpc,
@@ -35,6 +36,7 @@ import {
   relatedTasksRpc,
   renameProjectRpc,
   resolveTaskRpc,
+  restoreProjectRpc,
   restoreTaskRpc,
   setProjectKeyRpc,
   taskHistoryRpc,
@@ -104,6 +106,8 @@ export default function contribute(server: PluginServerContext) {
     withFolderNames(await store.linkProject(id, paseoProjectId), paseo),
   );
   server.handle(unlinkProjectRpc, ({ paseoProjectId }) => store.unlinkProject(paseoProjectId));
+  server.handle(archiveProjectRpc, ({ id }) => store.archiveProject(id, USER));
+  server.handle(restoreProjectRpc, ({ id }) => store.restoreProject(id));
   server.handle(taskHistoryRpc, async ({ id }) => ({ events: await store.history(id) }));
   server.handle(restoreTaskRpc, ({ id }) => store.restore(id, USER));
   server.handle(draftGetRpc, async ({ scope }) => ({ draft: await store.draft(scope) }));
@@ -180,6 +184,13 @@ export default function contribute(server: PluginServerContext) {
           ok: false as const,
           reason: "held" as const,
           message: `${err.task.key} is assigned to “${holder}”. To take it over, run /ptask ${err.task.key} --take`,
+        };
+      }
+      if (err instanceof ArchivedProjectError) {
+        return {
+          ok: false as const,
+          reason: "archived" as const,
+          message: `${err.key ?? ref} is in the archived project “${err.project.name}”. Restore the project in the task board's Projects view to take it.`,
         };
       }
       throw err;

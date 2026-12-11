@@ -14,8 +14,8 @@ import { type Project, paseoProjectIdOf, projectOfPaseo } from "../shared/projec
 import { isUnfinished, OPEN_STATUSES, type Task } from "../shared/tasks";
 import { BOARD_SCREEN } from "./board-screen";
 import { onNotice } from "./notices";
-import type { UnlinkedFolder } from "./project-forms";
-import { type FolderEntry, folderEntry } from "./projects";
+import type { LinkableFolder } from "./project-forms";
+import { entryFace, type FolderEntry, folderEntry } from "./projects";
 import { useBoard } from "./store";
 import { TaskDialog } from "./task-dialog";
 import { statusColor } from "./ui";
@@ -59,23 +59,23 @@ const reference = (task: Task) => `${task.key} ("${task.title}")`;
 /** What the dialog of a pill or a New workspace field is opened with. */
 interface DialogTarget {
   project: Project | null;
-  folder: UnlinkedFolder | undefined;
+  folder: LinkableFolder | undefined;
 }
 
-/**
- * The dialog for a folder's entry; null where the place shows nothing. `name` and `rootPath` are
- * what the place knows of the folder's Paseo project.
- */
-function dialogTarget(entry: FolderEntry, name: string, rootPath: string | null): DialogTarget | null {
+/** An entry of a place that shows one. */
+type ShownEntry = Exclude<FolderEntry, { kind: "hidden" }>;
+
+/** The dialog for a folder's entry. `name` and `rootPath` are what the place knows of the folder's Paseo project. */
+function dialogTarget(entry: ShownEntry, name: string, rootPath: string | null): DialogTarget {
   switch (entry.kind) {
     case "project":
       return { project: entry.project, folder: undefined };
     case "link":
-      return { project: null, folder: { paseoProjectId: entry.paseoProjectId, name, rootPath } };
+      return { project: null, folder: { paseoProjectId: entry.paseoProjectId, name, rootPath, archived: null } };
+    case "archived":
+      return { project: null, folder: { paseoProjectId: entry.paseoProjectId, name, rootPath, archived: entry.project } };
     case "held":
       return { project: null, folder: undefined };
-    case "hidden":
-      return null;
     default:
       // A new entry must say here what its dialog shows.
       return entry satisfies never;
@@ -86,8 +86,8 @@ function dialogTarget(entry: FolderEntry, name: string, rootPath: string | null)
  * The pill above each agent's composer: the key of the item this session works on, else the
  * project's open-task count (tasks only, not epics or notes); pressing it opens the dialog. The
  * project is the one linked to the workspace's Paseo project. A Paseo project without a link gets
- * a pill that offers linking it; a folder in no Paseo project gets none, unless the session holds
- * an item.
+ * a pill that offers linking it, and one linked to an archived project a pill that names it and
+ * offers Restore; a folder in no Paseo project gets none, unless the session holds an item.
  */
 export function TasksPill({ workspaceId, agentId, theme, openScreen }: PluginComposerPillItemProps) {
   const paseoProjectId = useWorkspace(workspaceId, (w) => w.projectId);
@@ -102,26 +102,21 @@ export function TasksPill({ workspaceId, agentId, theme, openScreen }: PluginCom
   const session = useMemo(() => ({ agentId, title: title ?? null }), [agentId, title]);
   const assigned = board.tasks.filter((t) => t.assignee?.agentId === agentId && isUnfinished(t));
   const entry = folderEntry(projectOfPaseo(board.projects, paseoProjectIdOf(paseoProjectId)), assigned.length, board.status === "ready");
-  const target = dialogTarget(entry, folderName ?? "", rootPath);
-  if (!target) return null;
-  const { project, folder } = target;
+  if (entry.kind === "hidden") return null;
+  const { project, folder } = dialogTarget(entry, folderName ?? "", rootPath);
   const count = board.tasks.filter((t) => t.projectId === project?.id && t.kind === "task" && OPEN_STATUSES.includes(t.status)).length;
   const first = assigned[0];
-  const working = first ? `${first.key}${assigned.length > 1 ? ` +${assigned.length - 1}` : ""}` : null;
+  // The item the session works on comes before what its folder offers.
+  const face = first
+    ? {
+        icon: "SquareCheckBig",
+        label: `${first.key}${assigned.length > 1 ? ` +${assigned.length - 1}` : ""}`,
+        title: `Working on ${assigned.map((t) => t.key).join(", ")}`,
+      }
+    : entryFace(entry, count);
   return (
     <>
-      <ComposerPill
-        icon={working ? "SquareCheckBig" : folder ? "Link" : "ListTodo"}
-        label={working ?? (folder ? "Link project" : count > 0 ? `Tasks ${count}` : "Tasks")}
-        title={
-          working
-            ? `Working on ${assigned.map((t) => t.key).join(", ")}`
-            : folder
-              ? "Link this folder to a task project"
-              : "Add or edit this project's tasks"
-        }
-        onPress={() => setOpen(true)}
-      />
+      <ComposerPill icon={face.icon} label={face.label} title={face.title} onPress={() => setOpen(true)} />
       <TaskDialog
         theme={theme}
         open={open}
@@ -138,20 +133,21 @@ export function TasksPill({ workspaceId, agentId, theme, openScreen }: PluginCom
 
 /**
  * A field in the New workspace setup, for the chosen Paseo project: Tasks with the linked task
- * project's dialog, or Link project where it has no link. Hidden while no Paseo project is chosen.
+ * project's dialog, Link project where it has no link, or the archived project's name where it is
+ * linked to one. Hidden while no Paseo project is chosen.
  */
 export function NewWorkspaceTasks({ theme }: PluginNewWorkspaceItemProps) {
   const chosen = useNewWorkspace().project;
   const board = useBoard();
   const [open, setOpen] = useState(false);
   const entry = folderEntry(projectOfPaseo(board.projects, paseoProjectIdOf(chosen?.id)), 0, board.status === "ready");
-  const target = dialogTarget(entry, chosen?.name ?? "", null);
-  if (!target) return null;
-  const { project, folder } = target;
+  if (entry.kind === "hidden") return null;
+  const { project, folder } = dialogTarget(entry, chosen?.name ?? "", null);
+  const face = entryFace(entry, 0);
   // No text beside the field: as a sibling it would become a column of its own in the desktop's row of pickers.
   return (
     <>
-      <Action title={folder ? "Link project" : "Tasks"} icon={folder ? "Link" : "ListTodo"} onPress={() => setOpen(true)} />
+      <Action title={face.label} icon={face.icon} onPress={() => setOpen(true)} />
       <TaskDialog theme={theme} open={open} onOpenChange={setOpen} project={project} folder={folder} />
     </>
   );

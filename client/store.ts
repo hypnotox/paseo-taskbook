@@ -2,8 +2,10 @@ import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { useSyncExternalStore } from "react";
 import type { PaseoProject, PaseoProjectId, Project, TaskProjectId } from "../shared/projects";
 import {
+  type ArchivedProjectCounts,
   type Assignee,
   archivedTasksRpc,
+  archiveProjectRpc,
   assignTaskRpc,
   type CreateInput,
   claimTaskRpc,
@@ -24,6 +26,7 @@ import {
   relatedTasksRpc,
   renameProjectRpc,
   resolveTaskRpc,
+  restoreProjectRpc,
   restoreTaskRpc,
   setProjectKeyRpc,
   type Task,
@@ -39,19 +42,22 @@ import {
  * The client's copy of the board: the daemon pushes every project and item after each change, so
  * the board, the pills and the dialogs on every device show the same. `tasks` holds tasks, epics
  * and notes, but no archived ones; those load on demand (`archivedTasks`, `relatedTasks`, `getTask`,
- * `resolveTask`), apart from the archived epics' keys and titles.
+ * `resolveTask`), apart from the archived epics' keys and titles. The items of archived projects
+ * are in neither: only their counts are known here.
  */
 export interface BoardState {
   status: "loading" | "ready" | "error";
   error: string | null;
   tasks: readonly Task[];
-  /** Every task project with its links, by name. */
+  /** Every task project with its links, by name, archived ones too. */
   projects: readonly Project[];
   /** The archived epics of tasks in `tasks`, by key and title (`epicOf`). */
   archivedEpics: readonly ItemRef[];
+  /** How many items each archived project holds. */
+  archivedProjects: readonly ArchivedProjectCounts[];
 }
 
-const EMPTY: BoardState = { status: "loading", error: null, tasks: [], projects: [], archivedEpics: [] };
+const EMPTY: BoardState = { status: "loading", error: null, tasks: [], projects: [], archivedEpics: [], archivedProjects: [] };
 let state: BoardState = EMPTY;
 let client: PluginClientContext | null = null;
 const listeners = new Set<() => void>();
@@ -124,6 +130,16 @@ export function unlinkProject(paseoProjectId: PaseoProjectId): Promise<Project> 
   return connected().rpc(unlinkProjectRpc, { paseoProjectId });
 }
 
+/** Takes the project and its items off the board and out of every session's reach, and releases the items sessions hold in it. */
+export function archiveProject(id: TaskProjectId): Promise<Project> {
+  return connected().rpc(archiveProjectRpc, { id });
+}
+
+/** Brings an archived project back with its items as they were. */
+export function restoreProject(id: TaskProjectId): Promise<Project> {
+  return connected().rpc(restoreProjectRpc, { id });
+}
+
 /** Paseo's projects, the folders a project can be linked to, as the daemon lists them now. */
 export async function paseoProjects(): Promise<PaseoProject[]> {
   return (await connected().rpc(paseoProjectsRpc, {})).projects;
@@ -149,12 +165,12 @@ export async function relatedTasks(id: number): Promise<Task[]> {
   return (await connected().rpc(relatedTasksRpc, { id })).items;
 }
 
-/** One item, archived ones too; null when it was deleted. */
+/** One item, archived ones too; null when it was deleted, or its project was archived. */
 export async function getTask(id: number): Promise<Task | null> {
   return (await connected().rpc(getTaskRpc, { id })).task;
 }
 
-/** The item a key names, archived ones too; null when no item has it. */
+/** The item a key names, archived ones too; null when no item has it. Fails for an item of an archived project. */
 export async function resolveTask(ref: string): Promise<Task | null> {
   return (await connected().rpc(resolveTaskRpc, { ref })).task;
 }
@@ -208,7 +224,8 @@ export function startStore(context: PluginClientContext): () => void {
   const handle = context.subscribe(
     watchTasks,
     {},
-    ({ tasks, projects, archivedEpics }) => set({ status: "ready", error: null, tasks, projects, archivedEpics }),
+    ({ tasks, projects, archivedEpics, archivedProjects }) =>
+      set({ status: "ready", error: null, tasks, projects, archivedEpics, archivedProjects }),
     { onClosed: ({ error }) => set({ status: "error", error: error ? error.message : "The task board closed" }) },
   );
   handle.ready.catch((err: unknown) => set({ status: "error", error: message(err) }));

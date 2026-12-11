@@ -8,7 +8,9 @@ import { attachSearchRpc } from "../shared/attach.ts";
 import { uploadBeginRpc } from "../shared/attachments.ts";
 import type { PaseoProject, Project } from "../shared/projects.ts";
 import {
+  type ArchivedProjectCounts,
   archivedTasksRpc,
+  archiveProjectRpc,
   claimTaskRpc,
   createProjectRpc,
   createTaskRpc,
@@ -21,6 +23,7 @@ import {
   relatedTasksRpc,
   renameProjectRpc,
   resolveTaskRpc,
+  restoreProjectRpc,
   restoreTaskRpc,
   setProjectKeyRpc,
   type Task,
@@ -64,6 +67,8 @@ type Settings =
   | { status: "ready"; values: { archiveAfterDays: number }; revision: string }
   | { status: "invalid"; error: string; revision: string };
 type Contract = { name: string; input: { parse(input: unknown): unknown } };
+/** The board as pushed to an app. */
+type Pushed = { projects: Project[]; tasks: Task[]; archivedProjects: ArchivedProjectCounts[] };
 type Handler = (input: unknown, context: unknown) => unknown;
 
 /** Starts the plugin with these settings; returns its handlers and hooks and the settings it registered. */
@@ -111,11 +116,11 @@ function start(settings: Settings) {
   const inbox = async () => (await call<Project>(createProjectRpc, { name: "inbox", key: "T" })).id;
   /** Subscribes as an app does; returns the snapshots pushed so far. */
   const watch = () => {
-    const pushed: { projects: Project[]; tasks: Task[] }[] = [];
+    const pushed: Pushed[] = [];
     const abort = new AbortController();
     stops.unshift(() => abort.abort());
     const handler = handlers.get(watchTasks.name);
-    void handler?.({}, { push: (snapshot: { projects: Project[]; tasks: Task[] }) => pushed.push(snapshot), signal: abort.signal });
+    void handler?.({}, { push: (snapshot: Pushed) => pushed.push(snapshot), signal: abort.signal });
     return pushed;
   };
   return { call, hooks, registered, changeSettings, stop, paseo, inbox, watch };
@@ -340,6 +345,59 @@ describe("projects, managed from the apps", () => {
     await expect(call(createProjectRpc, { name: "half", paseoProjectId: "" })).rejects.toThrow();
     await settle();
     expect(pushed.at(-1)).toMatchObject({ projects: [] });
+  });
+
+  it("are archived and restored: pushed with counts instead of items, and out of reach of the apps' requests until restored", async () => {
+    const { call, watch, hooks, paseo } = start(ready(0));
+    const pushed = watch();
+    const shop = await call<Project>(createProjectRpc, { name: "alpha", paseoProjectId: "prj_a" });
+    const other = await call<Project>(createProjectRpc, { name: "other" });
+    const task = await call<Task>(createTaskRpc, { title: "inside", projectId: shop.id });
+    await call(createTaskRpc, { title: "outside", projectId: other.id });
+    const holder = { agentId: "a1", title: "first session" };
+    expect(await call(claimTaskRpc, { ref: task.key, assignee: holder, takeover: false })).toMatchObject({ ok: true });
+
+    const archived = await call<Project>(archiveProjectRpc, { id: shop.id });
+    expect(archived.archivedAt).not.toBeNull();
+    expect(archived.links.map((link) => link.paseoProjectId)).toEqual(["prj_a"]);
+    await settle();
+    expect(pushed.at(-1)?.tasks.map((item) => item.title)).toEqual(["outside"]);
+    expect(pushed.at(-1)?.projects.map((project) => [project.name, project.archivedAt !== null])).toEqual([
+      ["alpha", true],
+      ["other", false],
+    ]);
+    expect(pushed.at(-1)?.archivedProjects).toEqual([{ projectId: shop.id, onBoard: 1, archived: 0 }]);
+    // The held item was released as the user's change.
+    const { events } = await call<{ events: TaskEvent[] }>(taskHistoryRpc, { id: task.id });
+    expect(events[0]).toMatchObject({ type: "released", actor: { kind: "user" } });
+
+    expect(await call(claimTaskRpc, { ref: task.key, assignee: holder, takeover: true })).toEqual({
+      ok: false,
+      reason: "archived",
+      message: "ALP-1 is in the archived project “alpha”. Restore the project in the task board's Projects view to take it.",
+    });
+    expect((await call<{ items: { title: string }[] }>(attachSearchRpc, { query: "" })).items.map((item) => item.title)).toEqual([
+      "outside",
+    ]);
+    expect((await call<{ task: Task | null }>(getTaskRpc, { id: task.id })).task).toBeNull();
+    await expect(call(resolveTaskRpc, { ref: task.key })).rejects.toThrow(/ALP-1 is in the archived project alpha/);
+    await expect(call(createTaskRpc, { title: "x", projectId: shop.id })).rejects.toThrow(/The project alpha is archived/);
+    await expect(call(updateTaskRpc, { id: task.id, patch: { title: "y" } })).rejects.toThrow(/ALP-1 is in the archived project alpha/);
+    await expect(call(archiveProjectRpc, { id: shop.id })).rejects.toThrow(/archived already/);
+    // A session opening in its folder is told what one without a project is told.
+    const request = { purpose: "interactive", tools: [], cwd: "/work/alpha", workspaceId: null };
+    const opened = (await hooks.get("agent.open.before")?.({ request }, { paseo })) as { appendSystemPrompt: string[] };
+    expect(opened.appendSystemPrompt[0]).toContain(
+      "This session's folder has no task project now; task_projects reports the current state.",
+    );
+
+    const restored = await call<Project>(restoreProjectRpc, { id: shop.id });
+    expect(restored).toMatchObject({ archivedAt: null, links: [{ paseoProjectId: "prj_a" }] });
+    await settle();
+    expect(pushed.at(-1)?.archivedProjects).toEqual([]);
+    const back = pushed.at(-1)?.tasks.find((item) => item.id === task.id);
+    expect([back?.title, back?.status, back?.assignee, back?.releasedFrom]).toEqual(["inside", "in_progress", null, null]);
+    await expect(call(restoreProjectRpc, { id: shop.id })).rejects.toThrow(/is not archived/);
   });
 
   it("are listed apart from Paseo's projects, which are the folders to link", async () => {

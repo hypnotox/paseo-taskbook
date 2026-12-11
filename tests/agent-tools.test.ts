@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { taskTools } from "../server/agent-tools.ts";
 import type { TaskStore } from "../server/store.ts";
 import { MAX_ATTACHMENT_BYTES } from "../shared/attachments.ts";
+import { USER } from "../shared/tasks.ts";
 import { fakePaseo, paseoId, tempStores, toolContext } from "./helpers.ts";
 
 const temp = tempStores();
@@ -356,5 +357,131 @@ describe("task_attach", () => {
     ]) {
       expect((await call("task_attach", input)).isError).toBe(true);
     }
+  });
+});
+
+describe("an archived project", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const item = (key: string) => `${key} is in the archived project beta; the user can restore the project in the Paseo app.`;
+  const PROJECT = "The project beta is archived; the user can restore it in the Paseo app.";
+
+  /**
+   * A board whose project beta holds an epic `BET-1`, a task `BET-2`, a note `BET-n1` and an
+   * archived task `BET-3`, and is then archived. Alpha, the calling session's own project, holds a
+   * task `ALP-1` and a note `ALP-n1` that produced `BET-2`.
+   */
+  async function archivedBeta() {
+    const board = await temp.board();
+    const call = tools(board.store);
+    await call("task_create", { title: "beta epic", kind: "epic", project: "beta" });
+    await call("task_create", { title: "beta task", project: "beta" });
+    await call("task_create", { title: "beta note", kind: "note", project: "beta" });
+    await call("task_create", { title: "beta done", status: "done", project: "beta" });
+    await call("task_create", { title: "alpha task" });
+    await call("task_create", { title: "alpha note", kind: "note" });
+    await call("task_update", { key: "ALP-n1", produced: ["BET-2"] });
+    await call("task_update", { key: "BET-2", assign: "me" });
+    await board.store.archive(new Date(Date.now() + 15 * DAY), 14);
+    await board.store.archiveProject(board.beta, USER);
+    return { ...board, call };
+  }
+
+  const written = () => {
+    const db = temp.sqlite();
+    return [db.prepare("SELECT count(*) AS n FROM events").get()?.n, db.prepare("SELECT count(*) AS n FROM items").get()?.n];
+  };
+
+  it("is left out of task_list, task_search, task_projects and the all scope", async () => {
+    const { call } = await archivedBeta();
+    const listings = [
+      await call("task_list", { project: "all" }),
+      await call("task_list", { project: "all", kind: "note" }),
+      await call("task_list", { project: "all", archived: true }),
+      await call("task_list", { mine: true }),
+      await call("task_search", { query: "epic" }),
+      await call("task_search", { query: "task", project: "all" }),
+      await call("task_projects"),
+    ];
+    for (const { text, isError } of listings) {
+      expect(isError).toBe(false);
+      expect(text).not.toMatch(/beta|BET/);
+    }
+    expect(listings[0]?.text).toMatch(/^1 item: task\/epic, all projects/);
+    expect(listings[4]?.text).toMatch(/^Nothing/);
+    expect(listings[6]?.text.split("\n")).toHaveLength(3);
+  });
+
+  it("cannot be named as a project, by key, former key or name, in any tool that takes one", async () => {
+    const { store, beta, call } = await archivedBeta();
+    await store.restoreProject(beta);
+    await store.setProjectKey(beta, "BX");
+    await store.archiveProject(beta, USER);
+    const before = written();
+    for (const project of ["BX", "BET", "Beta"]) {
+      for (const refused of [
+        await call("task_list", { project }),
+        await call("task_search", { query: "task", project }),
+        await call("task_create", { title: "new", project }),
+        await call("task_update", { key: "ALP-1", project }),
+        await call("task_update", { key: "ALP-1", project, assign: "me" }),
+      ]) {
+        expect(refused).toEqual({ isError: true, text: PROJECT });
+      }
+    }
+    expect(written()).toEqual(before);
+    // The unknown-project error lists only the projects an agent can name.
+    expect((await call("task_list", { project: "nowhere" })).text).toBe(
+      'No project "nowhere". Name a project by its key or name. Projects: alpha (ALP), gamma (GAM), inbox (T).',
+    );
+  });
+
+  it("answers a key of one of its items with its name, in every tool that takes a key, and changes nothing", async () => {
+    const { store, beta, call } = await archivedBeta();
+    writeFileSync(join(temp.dir, "shot.png"), "png");
+    const before = written();
+    const attempts: [string, Record<string, unknown>, string][] = [
+      ["task_read", { key: "BET-1" }, "BET-1"],
+      ["task_read", { key: "BET-N1" }, "BET-N1"],
+      ["task_read", { key: "BET-3" }, "BET-3"],
+      ["task_update", { key: "BET-2", status: "review" }, "BET-2"],
+      ["task_update", { key: "BET-2", assign: "me", takeover: true }, "BET-2"],
+      ["task_update", { key: "BET-2", project: "alpha" }, "BET-2"],
+      ["task_delete", { key: "BET-2" }, "BET-2"],
+      ["task_attach", { key: "BET-2", path: join(temp.dir, "shot.png") }, "BET-2"],
+      ["task_create", { title: "child", parent: "BET-1" }, "BET-1"],
+      ["task_update", { key: "ALP-1", parent: "BET-1" }, "BET-1"],
+      ["task_update", { key: "ALP-n1", produced: ["BET-1"], status: "processed" }, "BET-1"],
+    ];
+    for (const [tool, input, named] of attempts) {
+      const refused = await call(tool, input);
+      expect([tool, refused.isError]).toEqual([tool, true]);
+      expect(refused.text).toBe(item(named));
+    }
+    expect(written()).toEqual(before);
+    expect((await store.resolve("ALP-n1"))?.status).toBe("open");
+
+    await store.restoreProject(beta);
+    expect((await call("task_read", { key: "BET-3" })).text).toMatch(/^BET-3: beta done\n.*\n.*\narchived: /);
+    // Archiving released the item the session held, for good.
+    expect((await call("task_read", { key: "BET-2" })).text).toContain("assigned to: nobody");
+  });
+
+  it("leaves a session in one of its folders without a project, named with what the user can do", async () => {
+    const { store, call: fromAlpha } = await archivedBeta();
+    const call = tools(store, "/work/beta/src");
+    const reason =
+      "This session's folder is linked to the archived project beta; the user can restore it or link the folder to another project in the Paseo app.";
+    for (const refused of [await call("task_list"), await call("task_create", { title: "new" })]) {
+      expect(refused).toEqual({ isError: true, text: `${reason} Name a project instead of "current"; task_projects lists them.` });
+    }
+    expect((await call("task_projects")).text.split("\n")).toEqual([
+      "alpha (ALP): 1 open task, 1 open note; folders: /work/alpha",
+      "gamma (GAM): 0 open tasks, 0 open notes; folders: /work/gamma",
+      "inbox (T): 0 open tasks, 0 open notes; no linked folder",
+      reason,
+    ]);
+    // Another project still works by name, and so does the folder once it is linked elsewhere.
+    expect((await call("task_list", { project: "alpha" })).text).toMatch(/^1 item/);
+    expect((await fromAlpha("task_projects")).text).toContain("← your project");
   });
 });

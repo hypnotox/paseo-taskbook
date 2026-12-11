@@ -104,7 +104,8 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
   const editingTask = openItem
     ? (board.tasks.find((t) => t.id === openItem.id) ?? archived.items.find((t) => t.id === openItem.id) ?? openItem)
     : null;
-  // An item that left the board while open was archived or deleted elsewhere: ask the daemon which.
+  // An item that left the board while open was archived or deleted elsewhere, or its project was
+  // archived, which reads as deleted here: ask the daemon which.
   // Until it answers, the editor stays on the item as it was opened.
   const left =
     openItem && openItem.archivedAt === null && board.status === "ready" && !board.tasks.some((t) => t.id === openItem.id)
@@ -118,7 +119,7 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
       .then((now) => {
         if (!live) return;
         if (now) return setEditing(now);
-        toast.show(`${left.key} was deleted`);
+        toast.show(`${left.key} was deleted, or its project archived`);
         setEditing(null);
       })
       .catch((err: unknown) => console.warn(`[taskbook] reading ${left.key} failed: ${err instanceof Error ? err.message : String(err)}`));
@@ -247,6 +248,7 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
                 theme={theme}
                 projects={board.projects}
                 tasks={board.tasks}
+                archivedProjects={board.archivedProjects}
                 query={query}
                 onOpenBoard={(opened) => {
                   setWanted(opened.id);

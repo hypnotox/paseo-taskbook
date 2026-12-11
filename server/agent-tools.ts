@@ -2,7 +2,7 @@ import { basename, resolve as resolvePath } from "node:path";
 import { type AgentToolContext, type AgentToolResult, defineAgentTool } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { MAX_ATTACHMENT_BYTES, sizeText } from "../shared/attachments.js";
-import { type Project, sameName } from "../shared/projects.js";
+import { activeProjects, type Project, sameName } from "../shared/projects.js";
 import {
   type Actor,
   type Assignee,
@@ -27,7 +27,7 @@ import {
   UNFINISHED_STATUSES,
 } from "../shared/tasks.js";
 import { noProjectReason, sessionProject } from "./projects.js";
-import { message, type TaskStore, UnknownKeyError } from "./store.js";
+import { ArchivedProjectError, message, type TaskStore, UnknownKeyError } from "./store.js";
 
 const STATUS_HELP =
   `Tasks and epics: ${STATUSES.join(", ")}; set review when your work on a task is finished, done and cancelled are the user's call. ` +
@@ -39,6 +39,12 @@ const KEY_HELP =
 const PROJECT_HELP = "A project's key (the HL in HL-12) or its name; \"current\" for your own workspace's project";
 const KIND_HELP = "task (work), epic (groups a board's tasks) or note (a quick idea of the user's, to ingest into tasks or epics)";
 
+/*
+ * An archived project is out of every tool's reach. The store owns that: its listings leave the
+ * project's items out, and resolving a key of one, or changing one, throws `ArchivedProjectError`.
+ * Here, only the `project` argument (`findProject`) and `task_projects` add to it.
+ */
+
 /** Tasks and epics: what `task_list` shows unless a kind is asked for. */
 const WORK_KINDS: readonly Kind[] = ["task", "epic"];
 
@@ -47,18 +53,22 @@ const projectText = (project: Pick<Project, "name" | "key">) => `${project.name}
 
 /**
  * The project a `project` argument names: by its current or a former key as typed, else by its
- * name without regard to case; null when it names none. Ids and root paths name nothing.
+ * name without regard to case; null when it names none. Ids and root paths name nothing. Throws
+ * `ArchivedProjectError` for an archived project, which no tool can reach.
  */
 function findProject(projects: readonly Project[], reference: string): Project | null {
   const wanted = reference.trim();
-  return projectOfKey(projects, wanted) ?? projects.find((project) => sameName(project.name, wanted)) ?? null;
+  const project = projectOfKey(projects, wanted) ?? projects.find((candidate) => sameName(candidate.name, wanted)) ?? null;
+  if (project && project.archivedAt !== null) throw new ArchivedProjectError(project, null);
+  return project;
 }
 
-/** Throws with the projects that exist, so an agent can correct itself. */
+/** Throws with the projects an agent can name, so it can correct itself. */
 function unknownProject(projects: readonly Project[], reference: string): never {
+  const nameable = activeProjects(projects);
   const known =
-    projects.length > 0
-      ? `Projects: ${projects.map(projectText).join(", ")}`
+    nameable.length > 0
+      ? `Projects: ${nameable.map(projectText).join(", ")}`
       : "There are no projects yet; the user creates them in the Paseo app";
   throw new Error(`No project "${reference}". Name a project by its key or name. ${known}.`);
 }
@@ -427,7 +437,9 @@ export function taskTools(store: TaskStore) {
       execute: guarded(async (_input, context) => {
         // The session's project first: resolving it brings the folders' paths up to date.
         const own = await sessionProject(context.paseo, context.agent, store);
-        const { tasks, projects } = await store.snapshot();
+        const snapshot = await store.snapshot();
+        const { tasks } = snapshot;
+        const projects = activeProjects(snapshot.projects);
         const count = (project: Project) => {
           const here = tasks.filter((task) => task.projectId === project.id);
           const open = here.filter((task) => task.kind === "task" && OPEN_STATUSES.includes(task.status)).length;

@@ -16,6 +16,7 @@ import {
 } from "../shared/projects.js";
 import {
   type Actor,
+  type ArchivedProjectCounts,
   type Assignee,
   type Attachment,
   byRecent,
@@ -83,12 +84,37 @@ export class UnknownKeyError extends Error {
   }
 }
 
-/** What the apps get: the items on the board, without archived ones, and every project with its links. */
+/**
+ * A change to an item of an archived project, a new item in one or a move into one, and a key that
+ * names one of its items: an archived project is out of reach, for the apps and for agents, until
+ * the user restores it. The one wording of that refusal.
+ */
+export class ArchivedProjectError extends Error {
+  readonly project: Project;
+  /** The key the caller named the item by; null when it named the project itself. */
+  readonly key: string | null;
+  constructor(project: Project, key: string | null) {
+    super(
+      key === null
+        ? `The project ${project.name} is archived; the user can restore it in the Paseo app.`
+        : `${key} is in the archived project ${project.name}; the user can restore the project in the Paseo app.`,
+    );
+    this.project = project;
+    this.key = key;
+  }
+}
+
+/**
+ * What the apps get: every project with its links, archived ones too, and the items on the board,
+ * without archived items and without the items of archived projects.
+ */
 export interface Snapshot {
   tasks: Task[];
   projects: Project[];
   /** The archived epics of tasks on the board. */
   archivedEpics: ItemRef[];
+  /** How many items each archived project holds, since the items themselves are left out. */
+  archivedProjects: ArchivedProjectCounts[];
 }
 
 export interface ArchivedQuery {
@@ -102,7 +128,7 @@ export interface ArchivedQuery {
 export interface ArchivedPage {
   items: Task[];
   total: number;
-  /** Every project with archived items, whatever the query and project. */
+  /** Every project with archived items, whatever the query and project; archived projects are left out. */
   projectIds: TaskProjectId[];
 }
 
@@ -184,17 +210,18 @@ export class TaskStore {
     return onBoard(this.read(readState));
   }
 
-  /** Every item, archived ones too, newest change first. */
+  /** Every item, archived ones too, newest change first; without the items of archived projects. */
   async list(): Promise<Task[]> {
-    return [...this.read(readState).tasks].sort(byRecent);
+    return [...inReach(this.read(readState)).tasks].sort(byRecent);
   }
 
   /**
    * A page of archived items matching the query, newest archived first, and how many match; plus
-   * every project with archived items, whatever the query and project.
+   * every project with archived items, whatever the query and project. An archived project's
+   * items are not among them.
    */
   async archived({ query, projectId, offset, limit }: ArchivedQuery): Promise<ArchivedPage> {
-    const archived = this.read(readState)
+    const archived = inReach(this.read(readState))
       .tasks.filter((item) => item.archivedAt !== null)
       .sort((a, b) => (b.archivedAt ?? "").localeCompare(a.archivedAt ?? "") || b.id - a.id);
     const matching = archived.filter((item) => (projectId === null || item.projectId === projectId) && matchesText(item, query));
@@ -207,10 +234,10 @@ export class TaskStore {
 
   /**
    * The archived items related to an item: its epic, an epic's tasks, a note's produced items, the
-   * notes it came from, and the epics and links its history names.
+   * notes it came from, and the epics and links its history names. Without those in an archived project.
    */
   async related(id: number): Promise<Task[]> {
-    const { tasks } = this.read(readState);
+    const { tasks } = inReach(this.read(readState));
     const item = tasks.find((candidate) => candidate.id === id);
     if (!item) throw new Error(`Item ${id} does not exist`);
     const ids = new Set<number | null>([item.parentId, ...item.produced]);
@@ -231,13 +258,13 @@ export class TaskStore {
   /**
    * Archives every item whose final status has not changed for `days` days, none for 0 (see
    * `archiveDue`), each with an `archived` event by the plugin. Leaves `updatedAt` alone. Returns
-   * the items it archived.
+   * the items it archived. Skips the items of archived projects, which are due again once restored.
    */
   async archive(now: Date, days: number): Promise<Task[]> {
     if (days <= 0) return [];
     return this.transaction((db) => {
       const at = now.toISOString();
-      const due = readState(db).tasks.filter(
+      const due = inReach(readState(db)).tasks.filter(
         (item) => item.archivedAt === null && isFinal(item) && archiveDue(item, readEvents(db, item.id), now, days),
       );
       return due.map((item) => {
@@ -248,19 +275,25 @@ export class TaskStore {
     });
   }
 
-  /** Every project with its links, by name. */
+  /** Every project with its links, by name, archived ones too. */
   async projects(): Promise<Project[]> {
     return this.read(readProjects);
   }
 
+  /** The item with this id; null when there is none, or it is in an archived project. */
   async get(id: number): Promise<Task | null> {
-    return this.read(readState).tasks.find((task) => task.id === id) ?? null;
+    return inReach(this.read(readState)).tasks.find((task) => task.id === id) ?? null;
   }
 
-  /** The item a key such as `HL-12` or `HL-n3` names now or named before a move or key rename. */
+  /**
+   * The item a key such as `HL-12` or `HL-n3` names now or named before a move or key rename; null
+   * when it names none. Throws `ArchivedProjectError` for an item that is in an archived project now.
+   */
   async resolve(ref: string): Promise<Task | null> {
-    const { tasks, projects } = this.read(readState);
-    return resolveKey(tasks, projects, ref);
+    const state = this.read(readState);
+    const task = resolveKey(state.tasks, state.projects, ref);
+    if (task) reachable(state, task, ref.trim());
+    return task;
   }
 
   /** The item's history, newest first. */
@@ -270,12 +303,12 @@ export class TaskStore {
     return readEvents(db, id);
   }
 
-  /** A new task, epic or note in an existing project; the status defaults by kind. */
+  /** A new task, epic or note in an existing project that is not archived; the status defaults by kind. */
   async create(input: CreateInput, actor: Actor): Promise<Task> {
     const parsed = createInput.parse(input);
     return this.transaction((db) => {
       const state = readState(db);
-      const project = projectById(state.projects, parsed.projectId);
+      const project = activeProject(state.projects, parsed.projectId);
       const at = now();
       const series = seriesOf(parsed.kind);
       const candidate: Task = {
@@ -326,17 +359,17 @@ export class TaskStore {
   }
 
   /**
-   * Changes the fields `patch` names. A move to another project, which must exist, gives a new
-   * number there and removes the epic unless the patch names one in the target project; an epic
-   * that moves leaves its tasks behind without an epic.
+   * Changes the fields `patch` names. A move to another project, which must exist and not be
+   * archived, gives a new number there and removes the epic unless the patch names one in the
+   * target project; an epic that moves leaves its tasks behind without an epic.
    */
   async update(id: number, patchInput: UpdatePatch, actor: Actor): Promise<Task> {
     const patch = updatePatch.parse(patchInput);
     return this.transaction((db) => {
       const state = readState(db);
-      const before = find(state, id);
+      const before = changeable(state, id);
       const at = now();
-      const project = projectById(state.projects, patch.projectId ?? before.projectId);
+      const project = activeProject(state.projects, patch.projectId ?? before.projectId);
       const moved = project.id !== before.projectId;
       const kind = patch.kind ?? before.kind;
       // Only a task has an epic, and only in its own project: a move or a kind change drops it.
@@ -372,6 +405,7 @@ export class TaskStore {
       const state = readState(db);
       const item = state.tasks.find((candidate) => candidate.id === id);
       if (!item) return false;
+      reachable(state, item, item.key);
       if (item.kind === "epic") unparentChildren(db, state, item, actor, now());
       return db.prepare("DELETE FROM items WHERE id = ?").run(id).changes > 0;
     });
@@ -393,7 +427,7 @@ export class TaskStore {
     const file = { path: staged.path };
     try {
       return this.transaction((db) => {
-        if (!db.prepare("SELECT 1 FROM items WHERE id = ?").get(taskId)) throw new Error(`Item ${taskId} does not exist`);
+        changeable(readState(db), taskId);
         const at = now();
         const row = db
           .prepare(
@@ -425,6 +459,9 @@ export class TaskStore {
   /** Removes an attachment with a `detached` event; its file goes once that has committed. */
   async detach(taskId: number, attachmentId: number, actor: Actor): Promise<void> {
     const removed = this.transaction((db) => {
+      const state = readState(db);
+      const item = state.tasks.find((candidate) => candidate.id === taskId);
+      if (item) reachable(state, item, item.key);
       const attachment = readAttachments(db, attachmentId).get(taskId)?.[0];
       if (!attachment) throw new Error(`Attachment ${attachmentId} is not on item ${taskId}.`);
       db.prepare("DELETE FROM attachments WHERE id = ?").run(attachmentId);
@@ -483,7 +520,7 @@ export class TaskStore {
    */
   async assign(id: number, assignee: Assignee | null, takeover: boolean, actor: Actor): Promise<Task> {
     return this.transaction((db) => {
-      const before = find(readState(db), id);
+      const before = changeable(readState(db), id);
       if (assignee && !takeover && before.assignee && before.assignee.agentId !== assignee.agentId) throw new HeldError(before);
       commit(db, before, { ...before, assignee, releasedFrom: null }, { type: "assigned", actor, at: now() });
       return taskById(db, id);
@@ -496,6 +533,7 @@ export class TaskStore {
       const state = readState(db);
       const before = resolveKey(state.tasks, state.projects, ref);
       if (!before) throw new UnknownKeyError(ref);
+      reachable(state, before, ref.trim());
       if (!takeover && before.assignee && before.assignee.agentId !== assignee.agentId) throw new HeldError(before);
       const status = before.kind === "note" ? before.status : "in_progress";
       // A note keeps its status, so an archived one is brought back explicitly; tasks and epics
@@ -513,7 +551,7 @@ export class TaskStore {
    */
   async restore(id: number, actor: Actor): Promise<Task> {
     return this.transaction((db) => {
-      const before = find(readState(db), id);
+      const before = changeable(readState(db), id);
       if (before.archivedAt === null) throw new Error(`${before.key} is not archived.`);
       commit(db, before, { ...before, archivedAt: null }, { type: "restored", actor, at: now(), keepUpdatedAt: true });
       return taskById(db, id);
@@ -590,6 +628,41 @@ export class TaskStore {
          VALUES (?, ?, (SELECT coalesce(max(position) + 1, 0) FROM board_former_keys WHERE board_id = ?))`,
       ).run(project.key, id, id);
       db.prepare("UPDATE boards SET key = ? WHERE id = ?").run(key, id);
+      return projectById(readProjects(db), id);
+    });
+  }
+
+  /**
+   * Archives a project: it and its items are out of reach until `restoreProject`. Archiving is a
+   * state of the project alone, so each item keeps its own archive state and its place in "newest
+   * change first", and the project keeps its links, name and keys. In the same change, every item
+   * a session holds in it, or held when that session was archived, is released for good, by
+   * `actor`: no session continuing another inherits it. Throws for a project that is archived.
+   */
+  async archiveProject(id: TaskProjectId, actor: Actor): Promise<Project> {
+    return this.transaction((db) => {
+      const state = readState(db);
+      const project = projectById(state.projects, id);
+      if (project.archivedAt !== null) throw new Error(`${project.name} is archived already.`);
+      const at = now();
+      for (const task of state.tasks) {
+        if (task.projectId !== id || (task.assignee === null && task.releasedFrom === null)) continue;
+        commit(db, task, { ...task, assignee: null, releasedFrom: null }, { type: "released", actor, at, keepUpdatedAt: true });
+      }
+      db.prepare("UPDATE boards SET archived_at = ? WHERE id = ?").run(at, id);
+      return projectById(readProjects(db), id);
+    });
+  }
+
+  /**
+   * Brings an archived project back with the items it had, each archived or on the board as before,
+   * and with the links it still has. Throws for a project that is not archived.
+   */
+  async restoreProject(id: TaskProjectId): Promise<Project> {
+    return this.transaction((db) => {
+      const project = projectById(readProjects(db), id);
+      if (project.archivedAt === null) throw new Error(`${project.name} is not archived.`);
+      db.prepare("UPDATE boards SET archived_at = NULL WHERE id = ?").run(id);
       return projectById(readProjects(db), id);
     });
   }
@@ -767,7 +840,14 @@ interface State {
 }
 
 // `boards` is the projects table and `board_id` a project's id: the names are from before task projects.
-const boardRow = z.object({ id: taskProjectIdSchema, name: z.string(), key: z.string(), next_task: z.number(), next_note: z.number() });
+const boardRow = z.object({
+  id: taskProjectIdSchema,
+  name: z.string(),
+  key: z.string(),
+  next_task: z.number(),
+  next_note: z.number(),
+  archived_at: z.string().nullable(),
+});
 const formerKeyRow = z.object({ board_id: z.string(), key: z.string() });
 const boardLinkRow = z.object({
   paseo_project_id: paseoProjectIdSchema,
@@ -829,11 +909,20 @@ function rows<T>(db: DatabaseSync, schema: z.ZodType<T>, sql: string, ...params:
     .map((row) => schema.parse(row));
 }
 
-/** Every project with its former keys and links, by name. */
+/** Every project with its former keys and links, by name, archived ones too. */
 function readProjects(db: DatabaseSync): Project[] {
   const byId = new Map<string, Project>();
-  for (const row of rows(db, boardRow, "SELECT id, name, key, next_task, next_note FROM boards")) {
-    byId.set(row.id, { id: row.id, name: row.name, key: row.key, formerKeys: [], next: row.next_task, nextNote: row.next_note, links: [] });
+  for (const row of rows(db, boardRow, "SELECT id, name, key, next_task, next_note, archived_at FROM boards")) {
+    byId.set(row.id, {
+      id: row.id,
+      name: row.name,
+      key: row.key,
+      formerKeys: [],
+      next: row.next_task,
+      nextNote: row.next_note,
+      links: [],
+      archivedAt: row.archived_at,
+    });
   }
   for (const row of rows(db, formerKeyRow, "SELECT board_id, key FROM board_former_keys ORDER BY board_id, position")) {
     byId.get(row.board_id)?.formerKeys.push(row.key);
@@ -939,19 +1028,50 @@ function actorOf(actor: string, title: string | null): Actor {
 }
 
 /**
+ * The state without the items of archived projects: what every read that lists items or hands one
+ * out shows, for the apps and for agents. The projects stay, archived ones too.
+ */
+function inReach(state: State): State {
+  const archived = new Set(state.projects.filter((project) => project.archivedAt !== null).map((project) => project.id));
+  return archived.size === 0 ? state : { projects: state.projects, tasks: state.tasks.filter((item) => !archived.has(item.projectId)) };
+}
+
+/**
  * The snapshot: archived items stay out, so the push does not grow with them. Only the archived
- * epics of tasks on the board go along, by key and title.
+ * epics of tasks on the board go along, by key and title. An archived project's items stay out
+ * too, counted instead.
  */
 function onBoard(state: State): Snapshot {
-  const tasks = state.tasks.filter((item) => item.archivedAt === null).sort(byRecent);
+  const shown = inReach(state).tasks;
+  const tasks = shown.filter((item) => item.archivedAt === null).sort(byRecent);
   const parents = new Set(tasks.map((item) => item.parentId));
-  const archivedEpics = state.tasks.filter((item) => item.archivedAt !== null && parents.has(item.id)).map(refOf);
-  return { tasks, projects: state.projects, archivedEpics };
+  const archivedEpics = shown.filter((item) => item.archivedAt !== null && parents.has(item.id)).map(refOf);
+  const archivedProjects = state.projects
+    .filter((project) => project.archivedAt !== null)
+    .map((project) => {
+      const items = state.tasks.filter((item) => item.projectId === project.id);
+      const archived = items.filter((item) => item.archivedAt !== null).length;
+      return { projectId: project.id, onBoard: items.length - archived, archived };
+    });
+  return { tasks, projects: state.projects, archivedEpics, archivedProjects };
 }
 
 function find(state: State, id: number): Task {
   const task = state.tasks.find((candidate) => candidate.id === id);
   if (!task) throw new Error(`Item ${id} does not exist`);
+  return task;
+}
+
+/** Throws `ArchivedProjectError` when the item's project is archived; `key` is what the caller named the item by. */
+function reachable(state: State, task: Task, key: string): void {
+  const project = projectById(state.projects, task.projectId);
+  if (project.archivedAt !== null) throw new ArchivedProjectError(project, key);
+}
+
+/** The item with this id, for a change to it. Throws when there is none, or its project is archived. */
+function changeable(state: State, id: number): Task {
+  const task = find(state, id);
+  reachable(state, task, task.key);
   return task;
 }
 
@@ -963,6 +1083,13 @@ function taskById(db: DatabaseSync, id: number): Task {
 function projectById(projects: readonly Project[], id: TaskProjectId): Project {
   const project = projects.find((candidate) => candidate.id === id);
   if (!project) throw new Error(`Project ${id} does not exist.`);
+  return project;
+}
+
+/** The project with this id, for a new item in it or a move into it. Throws when there is none, or it is archived. */
+function activeProject(projects: readonly Project[], id: TaskProjectId): Project {
+  const project = projectById(projects, id);
+  if (project.archivedAt !== null) throw new ArchivedProjectError(project, null);
   return project;
 }
 

@@ -56,7 +56,7 @@ describe("projects", () => {
   it("are created with a trimmed name, their own id and a key suggested from the name", async () => {
     const store = temp.open();
     const shop = await store.createProject({ name: "  Web shop " });
-    expect(shop).toEqual({ id: shop.id, name: "Web shop", key: "WS", formerKeys: [], next: 1, nextNote: 1, links: [] });
+    expect(shop).toEqual({ id: shop.id, name: "Web shop", key: "WS", formerKeys: [], next: 1, nextNote: 1, links: [], archivedAt: null });
     expect(shop.id).toMatch(/^tp_[0-9a-f]{12}$/);
     // A suggestion another project uses, also as a former key, is made unique.
     await store.setProjectKey(shop.id, "SHOP");
