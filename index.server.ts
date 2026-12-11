@@ -18,7 +18,7 @@ import {
   uploadChunkRpc,
   uploadFinishRpc,
 } from "./shared/attachments.js";
-import { OWN_ONLY, type Project, type ProjectResolution } from "./shared/projects.js";
+import { OWN_ONLY, type Project, type ProjectResolution, type SessionAccess } from "./shared/projects.js";
 import { DEFAULT_SETTINGS, taskbookSettings } from "./shared/settings.js";
 import {
   archivedTasksRpc,
@@ -64,24 +64,29 @@ const report = (err: unknown) => console.error("taskbook:", message(err));
  * block is written when the session opens and a link can follow later, so a session without a
  * project is pointed at `task_projects` for the state at the time.
  */
-function guidance(own: ProjectResolution, granted: boolean): string {
+function guidance(own: ProjectResolution, access: SessionAccess, projects: readonly Project[]): string {
   const where =
     own.kind === "linked"
       ? `This session's project is ${own.project.name}, key ${own.project.key}.`
       : "This session's folder has no task project now; task_projects reports the current state.";
-  // The grant outlives a reopen and a handoff, and the notice that announced it may be out of context by then.
-  const reach = granted
-    ? "The user has widened this session with /pboard all, so the task_* tools work in every project"
-    : "The task_* tools work in this session's project and on the items this session holds in other projects";
+  // The access outlives a reopen and a handoff, and the notice that announced it may be out of context by then.
   return [
     `The user keeps a task board in Paseo with tasks, epics and notes. Keys look like HL-12 for a task or epic and HL-n3 for a note (board key in capitals, then the number; the n marks a note). ${where}`,
-    `When the user mentions a key, read it with task_read. ${reach}: they list, search, create and update items; task_list leaves notes out unless asked for kind note. A task can belong to an epic on its board (parent); an epic's progress counts its done tasks. task_read lists an item's attached files (such as screenshots) with paths you can read; task_attach adds a local file to an item. Finished items are archived after a while: task_read and task_search still find them, task_list shows them with archived.`,
-    "The user can widen this session to every project by typing `/pboard all`, and take that back with `/pboard own`; you cannot run these commands, and no tool does the same. A user message that consists of `/pboard all` or `/pboard own` means the app could not run the command (it cannot for a session's first message): ask the user to send it again.",
+    `When the user mentions a key, read it with task_read. ${reachOf(access, projects)}: they list, search, create and update items; task_list leaves notes out unless asked for kind note. A task can belong to an epic on its board (parent); an epic's progress counts its done tasks. task_read lists an item's attached files (such as screenshots) with paths you can read; task_attach adds a local file to an item. Finished items are archived after a while: task_read and task_search still find them, task_list shows them with archived.`,
+    "The user sets which projects this session reaches by typing `/pboard KEY…` (its own project plus those), `/pboard all` (every project) or `/pboard own` (its own project only); you cannot run these commands, and no tool does the same. A user message that consists of a `/pboard` command means the app could not run it (it cannot for a session's first message): ask the user to send it again.",
     "Work on a task assigned to you: keep it current; when finished, set it to review (the user sets done). Do not take over an item another session holds unless the user says so.",
     "Notes are ideas the user wrote down quickly. To ingest one, process it to the end: discuss it with the user as far as needed, create the tasks or epics it calls for with task_create, then set the note to processed with task_update, passing their keys in produced; or set it discarded once the user agrees nothing should come of it.",
     'A user message that starts with `/ptask KEY` (optionally `--take` and instructions) hands you that item: take it with task_update (assign "me", and for a task or epic status in_progress; takeover only with --take), read it with task_read, then run it (a task or epic: orient yourself, ask if anything is unclear, otherwise start) or ingest it (a note). The app usually does the taking and sends the ticket itself; it cannot for a session\'s first message.',
     'A ticket the user attached to a message (text starting "The user attached … from their Paseo task board") hands you that item the same way as /ptask: follow its steps, taking it yourself. What the user writes in the message comes first.',
   ].join("\n");
+}
+
+/** What the session's tools reach, as its guidance names it: every project, its own plus the added ones by key, or its own only. */
+function reachOf(access: SessionAccess, projects: readonly Project[]): string {
+  if (access.all) return "The user has widened this session with /pboard all, so the task_* tools work in every project";
+  const keys = access.added.flatMap((id) => projects.find((project) => project.id === id)?.key ?? []);
+  if (keys.length === 0) return "The task_* tools work in this session's project only";
+  return `The user has added ${keys.join(", ")} to this session with /pboard, so the task_* tools work in this session's project and in ${keys.length === 1 ? "that one" : "those"}`;
 }
 
 export default function contribute(server: PluginServerContext) {
@@ -247,7 +252,8 @@ export default function contribute(server: PluginServerContext) {
     let note: string[] = [];
     try {
       const agent = { id: request.agentId, metadata: request.metadata };
-      note = [guidance(await sessionProject(paseo, request, store), (await settledAccess(agent, store)).all)];
+      const own = await sessionProject(paseo, request, store);
+      note = [guidance(own, await settledAccess(agent, store), await store.projects())];
     } catch (err) {
       report(err);
     }

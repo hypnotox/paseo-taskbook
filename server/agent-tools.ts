@@ -5,7 +5,6 @@ import { MAX_ATTACHMENT_BYTES, sizeText } from "../shared/attachments.js";
 import type { Project } from "../shared/projects.js";
 import {
   type Actor,
-  type Assignee,
   actorLabel,
   childrenOf,
   describeEvent,
@@ -29,17 +28,19 @@ import {
   type Access,
   accessible,
   accessOf,
+  assigneeFor,
+  checkHolderReaches,
   describeScope,
   itemOf,
-  OTHERS_HIDDEN,
+  othersHidden,
   projectText,
+  releaseLost,
   type Scope,
   scopeOf,
   selects,
   shownProjects,
   strandedAnswer,
   targetOf,
-  WHOLE_REACH,
 } from "./access.js";
 import { noProjectReason } from "./projects.js";
 import { message, type TaskStore } from "./store.js";
@@ -52,7 +53,7 @@ const RECENT_EVENTS = 2;
 const KEY_HELP =
   "The item key: HL-12 for a task or epic, HL-n3 for a note. The board key is upper-case and case-sensitive (hl-12 is not a key); the note's n may be N.";
 const PROJECT_HELP =
-  '"current" for this session\'s project. Another project, by its key (the HL in HL-12) or its name, only after the user widened this session with /pboard all';
+  '"current" for this session\'s project. Another project, by its key (the HL in HL-12) or its name, only if the user added it to this session with /pboard';
 const KIND_HELP = "task (work), epic (groups a board's tasks) or note (a quick idea of the user's, to ingest into tasks or epics)";
 
 /*
@@ -169,16 +170,6 @@ async function parentIdOf(access: Access, store: TaskStore, reference: string): 
   return (await itemOf(access, store, reference)).id;
 }
 
-/** `me`, `none`, or another session's agent id, as the assignee to store. */
-async function assigneeOf(reference: string, context: AgentToolContext): Promise<Assignee | null> {
-  const wanted = reference.trim();
-  if (wanted.toLowerCase() === "none") return null;
-  if (wanted.toLowerCase() === "me") return { agentId: context.agent.id, title: context.agent.title };
-  const agent = (await context.paseo.agents.ref(wanted).refresh())?.agent;
-  if (!agent) throw new Error(`No Paseo session ${wanted}.`);
-  return { agentId: agent.id, title: agent.title ?? null };
-}
-
 function listing(tasks: Task[], items: readonly Task[], heading: string, limit: number, self: string): string {
   if (tasks.length === 0) return `Nothing: ${heading}.`;
   const shown = tasks.slice(0, limit);
@@ -186,16 +177,27 @@ function listing(tasks: Task[], items: readonly Task[], heading: string, limit: 
   return `${tasks.length} item${tasks.length === 1 ? "" : "s"}: ${heading}\n${shown.map((t) => summary(t, items, self)).join("\n")}${more}`;
 }
 
+/** What the backstop adds to an answer: the items it released before the tool ran. */
+function withReleased(text: string, released: readonly Task[]): string {
+  if (released.length === 0) return text;
+  const keys = released.map((task) => task.key).join(", ");
+  return `${text}\n\nReleased from this session because their projects are outside its access now: ${keys}. Stop working on them unless the user hands them back.`;
+}
+
 /**
- * Runs a tool with the calling session's reach, decided once for the call. Errors go back to the
- * agent as tool errors instead of failing the call.
+ * Runs a tool with the calling session's reach, decided once for the call, after the backstop has
+ * released what the session holds outside it. Errors go back to the agent as tool errors instead of
+ * failing the call.
  */
 function guarded<Input>(store: TaskStore, run: (input: Input, access: Access, context: AgentToolContext) => Promise<string>) {
   return async (input: Input, context: AgentToolContext): Promise<AgentToolResult> => {
+    let released: Task[] = [];
     try {
-      return { text: await run(input, await accessOf(context, store), context) };
+      const access = await accessOf(context, store);
+      released = await releaseLost(access, store);
+      return { text: withReleased(await run(input, access, context), released) };
     } catch (err) {
-      return { text: message(err), isError: true };
+      return { text: withReleased(message(err), released), isError: true };
     }
   };
 }
@@ -231,14 +233,17 @@ export function taskTools(store: TaskStore) {
       name: "task_list",
       title: "List tasks",
       description:
-        "List items on the user's Paseo task board, newest change first. Without arguments: the open tasks and epics (backlog, todo, in_progress) of this session's project; notes only with kind \"note\" (open ones by default). mine lists the items assigned to you, in every project. Archived items are left out: finished ones are archived after a while, and the user can archive any item; archived lists those instead.",
+        "List items on the user's Paseo task board, newest change first. Without arguments: the open tasks and epics (backlog, todo, in_progress) of this session's project; notes only with kind \"note\" (open ones by default). mine lists the items assigned to you. Archived items are left out: finished ones are archived after a while, and the user can archive any item; archived lists those instead.",
       input: z.object({
         project: z
           .string()
           .default("current")
-          .describe(`${PROJECT_HELP}; then also "all" for every project. Default "current"; with mine, every project.`),
+          .describe(`${PROJECT_HELP}; then also "all" for every project this session can reach. Default "current"; with mine, all.`),
         kind: z.enum(["task", "epic", "note"]).optional().describe(`Only this kind: ${KIND_HELP}. Default: tasks and epics.`),
-        mine: z.boolean().default(false).describe("Only items assigned to you, in every project and unfinished status unless filtered."),
+        mine: z
+          .boolean()
+          .default(false)
+          .describe("Only items assigned to you, in every project you reach and unfinished status unless filtered."),
         archived: z
           .boolean()
           .default(false)
@@ -249,8 +254,8 @@ export function taskTools(store: TaskStore) {
       }),
       execute: guarded(store, async (input, access) => {
         const self = access.agentId;
-        // The items a session holds are in its reach in every project, so `mine` needs no project.
-        const scope = input.mine && input.project === "current" ? WHOLE_REACH : await scopeOf(access, store, input.project);
+        // A session holds items only in projects it reaches, so `mine` looks in all of them.
+        const scope = scopeOf(access, input.mine && input.project === "current" ? undefined : input.project);
         const kinds = input.kind ? [input.kind] : WORK_KINDS;
         if (input.status) checkStatuses(input.status, kinds);
         // An archived item can be in any status, mostly a final one, so the open-work default would hide most.
@@ -267,18 +272,18 @@ export function taskTools(store: TaskStore) {
       name: "task_search",
       title: "Search tasks",
       description:
-        "Search the user's Paseo task board by text. Every word of the query must occur in an item's key, title or description (case-insensitive). Searches tasks, epics and notes in every status unless filtered, archived ones too (marked archived), in this session's project and among the items it holds in other projects; in every project after the user widened this session with /pboard all.",
+        "Search the user's Paseo task board by text. Every word of the query must occur in an item's key, title or description (case-insensitive). Searches tasks, epics and notes in every status unless filtered, archived ones too (marked archived), in every project this session can reach.",
       input: z.object({
         query: z.string().describe("Words to look for."),
         project: z
           .string()
           .optional()
-          .describe(`${PROJECT_HELP}; then also "all" for every project. Default: everything this session can reach.`),
+          .describe(`${PROJECT_HELP}; then also "all" for every project this session can reach. Default "all".`),
         kind: z.enum(["task", "epic", "note"]).optional().describe(`Only this kind: ${KIND_HELP}. Default: all kinds.`),
         ...filters,
       }),
       execute: guarded(store, async (input, access) => {
-        const scope = await scopeOf(access, store, input.project);
+        const scope = scopeOf(access, input.project);
         const kinds: readonly Kind[] = input.kind ? [input.kind] : ["task", "epic", "note"];
         if (input.status) checkStatuses(input.status, kinds);
         const items = await store.list();
@@ -329,7 +334,7 @@ export function taskTools(store: TaskStore) {
         parent: z.string().optional().describe("For a task: the key of its epic, in the same project."),
       }),
       execute: guarded(store, async ({ project, parent, ...input }, access, context) => {
-        const { id: projectId } = await targetOf(access, store, project);
+        const { id: projectId } = targetOf(access, project);
         const parentId = parent === undefined ? null : await parentIdOf(access, store, parent);
         const task = await store.create({ ...input, projectId, parentId }, actorOf(context));
         return `Created:\n${full(task, await store.list(), access)}`;
@@ -355,20 +360,25 @@ export function taskTools(store: TaskStore) {
         assign: z
           .string()
           .optional()
-          .describe('"me" to take the item, "none" to release it, or another session\'s agent id to hand it over.'),
+          .describe(
+            '"me" to take the item, "none" to release it, or another session\'s agent id to hand it over to a session that reaches its project.',
+          ),
         takeover: z.boolean().default(false).describe("Needed to assign an item another session holds. Only when the user asks for it."),
       }),
       execute: guarded(store, async ({ key, project, parent, produced, assign, takeover, ...patch }, access, context) => {
         const current = await itemOf(access, store, key);
-        const projectId = project === undefined ? undefined : (await targetOf(access, store, project)).id;
+        const target = project === undefined ? undefined : targetOf(access, project);
         const parentId = parent === undefined ? undefined : await parentIdOf(access, store, parent);
         const links =
           produced === undefined
             ? undefined
             : [...current.produced, ...(await Promise.all(produced.map((ref) => itemOf(access, store, ref)))).map((item) => item.id)];
+        // Whoever holds the item when the call is done must reach the project it is in then.
+        const assignee = assign === undefined ? undefined : await assigneeFor(access, store, context, assign, current, target);
+        if (assign === undefined && target) await checkHolderReaches(access, store, context.paseo, current, target);
         // Assign first: an item held elsewhere stays unchanged.
-        if (assign !== undefined) await store.assign(current.id, await assigneeOf(assign, context), takeover, actorOf(context));
-        const task = await store.update(current.id, { ...patch, projectId, parentId, produced: links }, actorOf(context));
+        if (assignee !== undefined) await store.assign(current.id, assignee, takeover, actorOf(context));
+        const task = await store.update(current.id, { ...patch, projectId: target?.id, parentId, produced: links }, actorOf(context));
         return `Updated:\n${full(task, await store.list(), access)}`;
       }),
     }),
@@ -391,7 +401,7 @@ export function taskTools(store: TaskStore) {
       name: "task_projects",
       title: "List task projects",
       description:
-        "Show this session's project on the user's Paseo task board, with its key, counts of open tasks and open notes, and linked folders, or say why the session has none. After the user widened this session with /pboard all, lists every project and marks this session's.",
+        "Show the projects this session can reach on the user's Paseo task board, its own and those the user added with /pboard (every project after /pboard all), with key, counts of open tasks and open notes, and linked folders, and say why the session has no project of its own when it has none.",
       input: z.object({}),
       execute: guarded(store, async (_input, access) => {
         // The tool reports the session's state, so the answer every other tool refuses with is its result here.
@@ -401,7 +411,7 @@ export function taskTools(store: TaskStore) {
         // Read after the session's project was resolved, which brought the folders' paths up to date.
         const snapshot = await store.snapshot();
         const { tasks } = snapshot;
-        const projects = shownProjects(access, snapshot.projects);
+        const projects = shownProjects(access);
         const count = (project: Project) => {
           const here = tasks.filter((task) => task.projectId === project.id);
           const open = here.filter((task) => task.kind === "task" && OPEN_STATUSES.includes(task.status)).length;
@@ -416,7 +426,7 @@ export function taskTools(store: TaskStore) {
           const mark = own.kind === "linked" && own.project.id === project.id ? " ← your project" : "";
           return `${projectText(project)}: ${count(project)}; ${folders(project)}${mark}`;
         });
-        if (!access.granted) lines.push(OTHERS_HIDDEN);
+        if (!access.session.all) lines.push(othersHidden(access));
         if (lines.length === 0) lines.push("There are no projects yet; the user creates them in the Paseo app.");
         if (own.kind !== "linked") lines.push(noProjectReason(own, access.cwd));
         return lines.join("\n");

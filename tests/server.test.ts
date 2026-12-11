@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { TaskStore } from "../server/store.ts";
 import { attachSearchRpc } from "../shared/attach.ts";
 import { removeAttachmentRpc, uploadBeginRpc, uploadChunkRpc, uploadFinishRpc } from "../shared/attachments.ts";
 import type { PaseoProject, Project } from "../shared/projects.ts";
@@ -512,7 +513,7 @@ describe("the grant from /pboard", () => {
     expect(again.at(-1)?.sessionAccess).toEqual({ a1: { all: true } });
   });
 
-  it("widens a running session's tools at once, and /ptask hands over another project's item without it", async () => {
+  it("widens a running session's tools at once, and narrows them at once", async () => {
     const { call, hooks, paseo } = start(ready(0));
     await call(createProjectRpc, { name: "alpha", paseoProjectId: "prj_a" });
     const beta = await call<Project>(createProjectRpc, { name: "beta" });
@@ -534,10 +535,6 @@ describe("the grant from /pboard", () => {
     expect(await read()).toBe(false);
     await call(setGrantRpc, { agentId: "a1", granted: false });
     expect(await read()).toBe(true);
-    // `/ptask BET-1` in the session: the claim is the user's and is not confined.
-    const claim = { ref: "BET-1", assignee: { agentId: "a1", title: null }, takeover: false };
-    expect(await call(claimTaskRpc, claim)).toMatchObject({ ok: true });
-    expect(await read()).toBe(false);
   });
 });
 
@@ -594,17 +591,37 @@ describe("session hooks", () => {
     await call(linkProjectRpc, { id, paseoProjectId: "prj_a" });
     expect(await guidance()).toContain("This session's project is Web shop, key WS.");
     // The session works on its own project; only the user can widen it, and a /pboard that arrives as text was not run.
-    expect(await guidance()).toContain("in this session's project and on the items this session holds in other projects");
-    expect(await guidance()).toMatch(/\/pboard all.*you cannot run/);
-    expect(await guidance()).toMatch(/consists of `\/pboard all` or `\/pboard own`.*ask the user to send it again/);
+    const OWN_ONLY = "The task_* tools work in this session's project only:";
+    expect(await guidance()).toContain(OWN_ONLY);
+    expect(await guidance()).toMatch(/`\/pboard KEY…`.*`\/pboard all`.*`\/pboard own`.*you cannot run these commands/);
+    expect(await guidance()).toMatch(/consists of a `\/pboard` command.*ask the user to send it again/);
     expect(await guidance()).not.toContain("across projects");
-    // A widened session is told so when it opens: the grant outlives the notice that announced it.
+    // A widened session is told so when it opens: the access outlives the notice that announced it.
     await call(setGrantRpc, { agentId: "a1", granted: true });
-    expect(await guidance()).toContain("The user has widened this session with /pboard all, so the task_* tools work in every project");
-    expect(await guidance()).not.toContain("in this session's project and on the items this session holds in other projects");
+    expect(await guidance()).toContain("The user has widened this session with /pboard all, so the task_* tools work in every project:");
+    expect(await guidance()).not.toContain(OWN_ONLY);
+    // The added projects by key, an archived one too, as `/pboard HL PE` leaves them; no RPC sets them yet.
+    const beta = await call<Project>(createProjectRpc, { name: "beta", key: "BET" });
+    const gamma = await call<Project>(createProjectRpc, { name: "gamma", key: "GAM" });
+    const store = new TaskStore(
+      { database: join(dataDir, "taskbook.db"), backups: join(dataDir, "backups"), attachments: join(dataDir, "attachments") },
+      (err) => {
+        throw err;
+      },
+    );
+    stops.push(() => store.close());
+    await store.setAccess("a1", { all: false, added: [beta.id, gamma.id] });
+    await call(archiveProjectRpc, { id: gamma.id });
+    expect(await guidance()).toContain(
+      "The user has added BET, GAM to this session with /pboard, so the task_* tools work in this session's project and in those:",
+    );
+    await store.setAccess("a1", { all: false, added: [beta.id] });
+    expect(await guidance()).toContain(
+      "The user has added BET to this session with /pboard, so the task_* tools work in this session's project and in that one:",
+    );
     await call(setGrantRpc, { agentId: "a1", granted: false });
-    expect(await guidance()).toContain("in this session's project and on the items this session holds in other projects");
-    for (const gone of ["Global items", "global", "prj_a", id]) expect(await guidance()).not.toContain(gone);
+    expect(await guidance()).toContain(OWN_ONLY);
+    for (const gone of ["Global items", "global", "prj_a", id, beta.id]) expect(await guidance()).not.toContain(gone);
   });
 
   it("approve the plugin's own tools", async () => {

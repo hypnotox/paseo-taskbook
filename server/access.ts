@@ -1,18 +1,33 @@
-import type { AgentToolContext, PluginHookAgent } from "@getpaseo/plugin/server";
-import { activeProjects, type Project, type ProjectResolution, type SessionAccess, sameName } from "../shared/projects.js";
-import { projectKeyOf, projectOfKey, type Task } from "../shared/tasks.js";
-import { noProjectReason, sessionProject } from "./projects.js";
+import type { AgentToolContext } from "@getpaseo/plugin/server";
+import {
+  accessCovers,
+  activeProjects,
+  type HolderPlace,
+  type Project,
+  type ProjectResolution,
+  projectOfPaseo,
+  type SessionAccess,
+  sameName,
+  type TaskProjectId,
+} from "../shared/projects.js";
+import { type Assignee, projectKeyOf, projectOfKey, SYSTEM, type Task } from "../shared/tasks.js";
+import { noProjectReason, sessionLocation, sessionPlace } from "./projects.js";
 import { ArchivedProjectError, type TaskStore, UnknownKeyError } from "./store.js";
 
+type Paseo = AgentToolContext["paseo"];
+
 /*
- * Confinement: what the calling session's tools may work on. A session works on its own project
- * and on the items it holds; the user widens it to every project with `/pboard all` (the grant).
- * This is a guardrail against agents wandering across projects, not access control, and it is for
- * agents only: the apps' requests go to the store unconfined.
+ * Confinement: what the calling session's tools may work on. A session's access is its own project
+ * plus the projects the user added with `/pboard`, or every project (`/pboard all`), and its tools
+ * reach the items of the projects the access covers and nothing else: holding an item does not put
+ * it in reach. A session holds only items within its access, which the plugin keeps by refusing an
+ * agent's change that would break it and, for a change on Paseo's side, by the backstop in
+ * `releaseLost`. This is a guardrail against agents wandering across projects, not access control,
+ * and it is for agents only: the apps' requests go to the store unconfined.
  *
  * A call's reach is decided once, in `accessOf`, and every key and `project` argument of every
  * tool passes `itemOf`, `scopeOf` or `targetOf`, which refuse what is outside it. An archived
- * project is out of reach whatever the grant: the store owns that (`ArchivedProjectError`), and
+ * project is out of reach whatever the access: the store owns that (`ArchivedProjectError`), and
  * here only `findProject` adds to it.
  */
 
@@ -20,8 +35,8 @@ import { ArchivedProjectError, type TaskStore, UnknownKeyError } from "./store.j
 const PREDECESSOR_KEY = "paseo-continuity.predecessor";
 
 /** The session this one continues after a handoff; null for every other session. */
-export function predecessorOf(agent: Pick<PluginHookAgent, "metadata">): string | null {
-  const predecessor = agent.metadata[PREDECESSOR_KEY];
+export function predecessorOf(agent: { metadata?: Readonly<Record<string, unknown>> | null | undefined }): string | null {
+  const predecessor = agent.metadata?.[PREDECESSOR_KEY];
   return typeof predecessor === "string" ? predecessor : null;
 }
 
@@ -31,20 +46,25 @@ export interface Access {
   cwd: string;
   /** The session's own project, or why it has none. */
   own: ProjectResolution;
-  /** The grant from `/pboard all`: every project that is not archived. */
-  granted: boolean;
+  /** The session's access from `/pboard` or a handoff. */
+  session: SessionAccess;
+  /** Every project, archived ones too, as this call read them. */
+  projects: readonly Project[];
+  /** Where the session is for the backstop; null when a failed Paseo call left that a guess. */
+  place: HolderPlace | null;
 }
 
 type NoProject = Exclude<ProjectResolution, { kind: "linked" }>;
 
-/** The reach of the session that makes this call: its project and its grant, both as they are now. */
+/** The reach of the session that makes this call: its project and its access, both as they are now. */
 export async function accessOf(context: AgentToolContext, store: TaskStore): Promise<Access> {
   const { agent, paseo } = context;
   // Every tool call passes here, so a failing Paseo call fails them all: say what failed.
-  const own = await sessionProject(paseo, agent, store).catch((err: unknown) => {
+  const { own, place } = await sessionLocation(paseo, agent, store).catch((err: unknown) => {
     throw new Error(`Could not find this session's project: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
   });
-  return { agentId: agent.id, cwd: agent.cwd, own, granted: (await settledAccess(agent, store)).all };
+  const session = await settledAccess(agent, store);
+  return { agentId: agent.id, cwd: agent.cwd, own, session, projects: await store.projects(), place };
 }
 
 /**
@@ -52,7 +72,10 @@ export async function accessOf(context: AgentToolContext, store: TaskStore): Pro
  * from its predecessor's, but hooks are unordered and a first tool call can come before that one
  * has run, so a session whose access is not set yet is settled here the same way.
  */
-export async function settledAccess(agent: Pick<PluginHookAgent, "id" | "metadata">, store: TaskStore): Promise<SessionAccess> {
+export async function settledAccess(
+  agent: { id: string; metadata?: Readonly<Record<string, unknown>> | null | undefined },
+  store: TaskStore,
+): Promise<SessionAccess> {
   const { access, set } = await store.access(agent.id);
   const predecessor = predecessorOf(agent);
   return set || predecessor === null ? access : store.inheritAccess(predecessor, agent.id);
@@ -61,62 +84,86 @@ export async function settledAccess(agent: Pick<PluginHookAgent, "id" | "metadat
 /** `webshop (WEB)`: a project by the two things a `project` argument can name it with. */
 export const projectText = (project: Pick<Project, "name" | "key">) => `${project.name} (${project.key})`;
 
-const WIDEN = "The user can widen this session to every project by typing /pboard all; you cannot run that command.";
+/** The projects the user added to an access, in the order they were added, archived ones too. */
+function addedProjects(session: SessionAccess, projects: readonly Project[]): Project[] {
+  if (session.all) return [];
+  return session.added.flatMap((id) => projects.find((project) => project.id === id) ?? []);
+}
 
-/** What a session with neither a project nor the grant is told, by the cause it has no project. */
+/** `/pboard PE HL`: the command that keeps a session's added projects and adds `key`, which is how the user widens it. */
+function widenCommand(session: SessionAccess, projects: readonly Project[], key: string): string {
+  const keys = [...addedProjects(session, projects).map((project) => project.key), key];
+  return `/pboard ${[...new Set(keys)].join(" ")}`;
+}
+
+/** How the user widens the session to a project not named yet. */
+const widenAny = (access: Access) =>
+  `The user can widen this session to another project by typing ${widenCommand(access.session, access.projects, "KEY")} with that project's key, or to every project by typing /pboard all; you cannot run either command.`;
+
+/** What a session without `all` works on: `its own project alpha (ALP) and beta (BET), gamma (GAM, archived)`. */
+function reachText(access: Access): string {
+  const ownId = access.own.kind === "linked" ? access.own.project.id : null;
+  const added = addedProjects(access.session, access.projects)
+    .filter((project) => project.id !== ownId)
+    .map((project) => (project.archivedAt === null ? projectText(project) : `${project.name} (${project.key}, archived)`));
+  if (access.own.kind !== "linked") return added.join(", ");
+  const own = `its own project ${projectText(access.own.project)}`;
+  return added.length === 0 ? own : `${own} and ${added.join(", ")}`;
+}
+
+/** Whether the session's access covers the project: never an archived one; see `accessCovers`. */
+function covers(access: Access, projectId: TaskProjectId): boolean {
+  const project = access.projects.find((candidate) => candidate.id === projectId);
+  return project !== undefined && accessCovers(access.session, access.own, project);
+}
+
+/** What a session with neither a project nor an access beyond it is told, by the cause it has no project. */
 const strandedText = (own: NoProject, cwd: string) =>
-  `${noProjectReason(own, cwd)} Without a project, the task tools reach only the items this session holds: task_list with mine lists them, and the user can hand one over by typing /ptask KEY. ${WIDEN}`;
+  `${noProjectReason(own, cwd)} Without a project, and with no project the user added, this session can reach and hold no item. ` +
+  "The user can widen it to a project by typing /pboard KEY, or to every project by typing /pboard all, or hand it an item by typing /ptask KEY; you cannot run these commands.";
 
 /**
- * The one answer every tool gives a session that has neither a project nor the grant; null for
- * every other session. Such a session still works on the items it holds.
+ * The one answer every tool gives a session that has neither a project nor added projects nor
+ * `all`; null for every other session.
  */
 export function strandedAnswer(access: Access): string | null {
-  return access.granted || access.own.kind === "linked" ? null : strandedText(access.own, access.cwd);
+  if (access.own.kind === "linked" || access.session.all || access.session.added.length > 0) return null;
+  return strandedText(access.own, access.cwd);
 }
 
-/** The project a session without the grant is confined to. Throws the one answer when it has none. */
-function confinedTo(access: Access): Project {
-  if (access.own.kind === "linked") return access.own.project;
-  throw new Error(strandedText(access.own, access.cwd));
+/** Throws the one answer for a session that can reach nothing. */
+function mustReachSomething(access: Access): void {
+  const stranded = strandedAnswer(access);
+  if (stranded !== null) throw new Error(stranded);
 }
 
-/**
- * Whether the session can work on the item: it is in the session's project, or the session holds
- * it, or the session has the grant. Items of archived projects never get here.
- */
-export function accessible(access: Access, task: Task): boolean {
-  if (access.granted || task.assignee?.agentId === access.agentId) return true;
-  return access.own.kind === "linked" && task.projectId === access.own.project.id;
-}
+/** Whether the session can work on the item: its project is in the session's access. */
+export const accessible = (access: Access, task: Task): boolean => covers(access, task.projectId);
 
 /**
  * The item a key names, for any use of it: to read or change it, or as a `parent` or `produced`
  * key. Throws for a key that names none, for an item of an archived project, and for one outside
- * the session's reach, naming its project and what the user can do.
+ * the session's access, naming its project and what the user can do.
  */
 export async function itemOf(access: Access, store: TaskStore, ref: string): Promise<Task> {
+  mustReachSomething(access);
   const task = await store.resolve(ref);
   if (task && accessible(access, task)) return task;
-  // With the grant every item is accessible, so there only a key that names none gets here.
-  const own = access.granted ? null : confinedTo(access);
-  if (!task || !own) throw new UnknownKeyError(ref);
+  if (!task) throw new UnknownKeyError(ref);
   const named = ref.trim();
   const where = task.formerKeys.includes(named) ? `${named} was moved and is now ${task.key} in` : `${task.key} is in`;
+  const key = projectKeyOf(task);
   throw new Error(
-    `${where} the project ${projectText({ name: task.projectName, key: projectKeyOf(task) })}, outside this session's project ${projectText(own)}. ` +
-      `The user can hand it to this session by typing /ptask ${task.key}, or widen this session to every project by typing /pboard all; you cannot run either command.`,
+    `${where} the project ${projectText({ name: task.projectName, key })}, outside this session's access: ${reachText(access)}. ` +
+      `The user can hand it to this session by typing /ptask ${task.key}, or widen this session to its project by typing ${widenCommand(access.session, access.projects, key)}; you cannot run either command.`,
   );
 }
 
 /** What a listing covers: one project, or everything the session can reach. */
 export type Scope = { kind: "project"; project: Project } | { kind: "reach" };
 
-/**
- * Everything the session can reach: every project with the grant, else its own project and the
- * items it holds in others, which for a session without a project are all it has.
- */
-export const WHOLE_REACH: Scope = { kind: "reach" };
+/** Everything the session can reach: every project its access covers. */
+const WHOLE_REACH: Scope = { kind: "reach" };
 
 /** Whether a listing with this scope shows the item: only items the session can work on, whatever the scope. */
 export function selects(access: Access, scope: Scope, task: Task): boolean {
@@ -126,10 +173,10 @@ export function selects(access: Access, scope: Scope, task: Task): boolean {
 /** How a listing's heading names its scope. */
 export function describeScope(access: Access, scope: Scope): string {
   if (scope.kind === "project") return `project ${scope.project.name}`;
-  if (access.granted) return "all projects";
-  return access.own.kind === "linked"
-    ? `project ${access.own.project.name} and the items you hold in other projects`
-    : "the items you hold";
+  if (access.session.all) return "all projects";
+  const names = access.projects.filter((project) => covers(access, project.id)).map((project) => project.name);
+  if (names.length === 0) return "no project this session can reach";
+  return names.length === 1 ? `project ${names[0]}` : `projects ${names.join(", ")}`;
 }
 
 /**
@@ -147,23 +194,20 @@ function findProject(projects: readonly Project[], reference: string): Project |
 type Named =
   | { kind: "project"; project: Project }
   | { kind: "all" }
-  /** `current` in a session that has the grant but no project of its own. */
+  /** `current` in a session that reaches other projects but has none of its own. */
   | { kind: "current-without-project"; own: NoProject };
 
 /**
- * Reads a `project` argument and refuses what the session may not name: without the grant, every
- * project but its own, and `all`. A key can spell one of the words (`ALL`, from a project named
+ * Reads a `project` argument and refuses a project outside the session's access. `all` is every
+ * project the access covers. A key can spell one of the words (`ALL`, from a project named
  * "Alloy"), and a key is upper-case as typed. So the words as written here win, then a project by
  * key or name, and only then the words in another case.
  */
-async function namedBy(access: Access, store: TaskStore, reference: string): Promise<Named> {
-  const own = access.granted ? null : confinedTo(access);
-  const refuse = (confined: Project, what: string): never => {
-    throw new Error(`This session works on its own project, ${projectText(confined)}, and not on ${what}. ${WIDEN}`);
-  };
+function namedBy(access: Access, reference: string): Named {
+  mustReachSomething(access);
   const typed = reference.trim();
   const word = (text: string): Named | null => {
-    if (text === "all") return own ? refuse(own, "all projects") : { kind: "all" };
+    if (text === "all") return { kind: "all" };
     if (text !== "current") return null;
     return access.own.kind === "linked"
       ? { kind: "project", project: access.own.project }
@@ -171,15 +215,20 @@ async function namedBy(access: Access, store: TaskStore, reference: string): Pro
   };
   const exact = word(typed);
   if (exact) return exact;
-  const projects = await store.projects();
-  const project = findProject(projects, typed);
-  if (project) return own && project.id !== own.id ? refuse(own, projectText(project)) : { kind: "project", project };
+  const project = findProject(access.projects, typed);
+  if (project) {
+    if (covers(access, project.id)) return { kind: "project", project };
+    throw new Error(
+      `This session works on ${reachText(access)}, not on ${projectText(project)}. ` +
+        `The user can widen this session to it by typing ${widenCommand(access.session, access.projects, project.key)}; you cannot run that command.`,
+    );
+  }
   const other = word(typed.toLowerCase());
   if (other) return other;
-  // A confined session can name its own project only; say so, or the one name reads as every project there is.
-  if (own)
-    throw new Error(`No project "${reference}" that this session can name: it works on its own project, ${projectText(own)}. ${WIDEN}`);
-  const nameable = activeProjects(projects);
+  // A confined session can name its own projects only; say so, or the names read as every project there is.
+  if (!access.session.all)
+    throw new Error(`No project "${reference}" that this session can name: it works on ${reachText(access)}. ${widenAny(access)}`);
+  const nameable = activeProjects(access.projects);
   const known =
     nameable.length > 0
       ? `Projects: ${nameable.map(projectText).join(", ")}`
@@ -189,20 +238,20 @@ async function namedBy(access: Access, store: TaskStore, reference: string): Pro
 
 /**
  * What a listing's `project` argument selects; without one, everything the session can reach.
- * `current` in a session with the grant and no project is every project.
+ * `current` in a session without a project of its own is everything it can reach.
  */
-export async function scopeOf(access: Access, store: TaskStore, reference: string | undefined): Promise<Scope> {
+export function scopeOf(access: Access, reference: string | undefined): Scope {
   if (reference === undefined) {
-    if (!access.granted) confinedTo(access);
+    mustReachSomething(access);
     return WHOLE_REACH;
   }
-  const named = await namedBy(access, store, reference);
+  const named = namedBy(access, reference);
   return named.kind === "project" ? named : WHOLE_REACH;
 }
 
-/** The one project a new item goes to or an item moves to: without the grant, the session's own only. */
-export async function targetOf(access: Access, store: TaskStore, reference: string): Promise<Project> {
-  const named = await namedBy(access, store, reference);
+/** The one project a new item goes to or an item moves to: a project in the session's access. */
+export function targetOf(access: Access, reference: string): Project {
+  const named = namedBy(access, reference);
   switch (named.kind) {
     case "project":
       return named.project;
@@ -215,11 +264,87 @@ export async function targetOf(access: Access, store: TaskStore, reference: stri
   }
 }
 
-/** The projects `task_projects` shows the session: every project that is not archived with the grant, else its own. */
-export function shownProjects(access: Access, projects: readonly Project[]): Project[] {
-  const own = access.own.kind === "linked" ? access.own.project.id : null;
-  return activeProjects(projects).filter((project) => access.granted || project.id === own);
+/** The projects `task_projects` shows the session: those its access covers. */
+export function shownProjects(access: Access): Project[] {
+  return access.projects.filter((project) => covers(access, project.id));
 }
 
-/** What `task_projects` adds for a session it shows only its own project. */
-export const OTHERS_HIDDEN = `Other projects are not listed: this session works on its own project. ${WIDEN}`;
+/** What `task_projects` adds for a session whose access is not `all`. */
+export const othersHidden = (access: Access) => `Other projects are not listed: this session works on these only. ${widenAny(access)}`;
+
+/** The project an item of the board is in, as this call read the projects. */
+function projectOf(access: Access, task: Task): Project {
+  const project = access.projects.find((candidate) => candidate.id === task.projectId);
+  if (!project) throw new Error(`The project of ${task.key} changed during this call; try again.`);
+  return project;
+}
+
+/** Another session, as an agent hands it an item or moves one it holds: who it is and what it reaches. */
+interface OtherSession {
+  assignee: Assignee;
+  own: ProjectResolution;
+  session: SessionAccess;
+}
+
+const sessionText = (assignee: Assignee) => `${assignee.title ?? "untitled session"} (${assignee.agentId})`;
+
+/** Another session as Paseo knows it now; null when Paseo no longer does. Throws, naming it, when a Paseo call fails. */
+async function otherSession(access: Access, store: TaskStore, paseo: Paseo, agentId: string): Promise<OtherSession | null> {
+  const found = await sessionPlace(paseo, agentId);
+  if (!found) return null;
+  const session = await settledAccess({ id: agentId, metadata: found.session.metadata }, store);
+  const own = projectOfPaseo(access.projects, found.paseoProjectId);
+  return { assignee: { agentId, title: found.session.title ?? null }, own, session };
+}
+
+/** How the user widens another session to `project`, which only the user can. */
+const widenOther = (other: OtherSession, projects: readonly Project[], project: Project) =>
+  `The user can widen that session to it by typing ${widenCommand(other.session, projects, project.key)} in it; you cannot run that command.`;
+
+/**
+ * The assignee `assign` names for `task`: `me`, `none`, or another session, which must reach the
+ * project the item is in once the call is done, `target` when the call moves it. Throws for a
+ * session Paseo does not know.
+ */
+export async function assigneeFor(
+  access: Access,
+  store: TaskStore,
+  context: AgentToolContext,
+  reference: string,
+  task: Task,
+  target: Project | undefined,
+): Promise<Assignee | null> {
+  const wanted = reference.trim();
+  if (wanted.toLowerCase() === "none") return null;
+  // The session reaches the item and the project it moves to, or the tool refused already.
+  if (wanted.toLowerCase() === "me") return { agentId: context.agent.id, title: context.agent.title };
+  const other = await otherSession(access, store, context.paseo, wanted);
+  if (!other) throw new Error(`No Paseo session ${wanted}.`);
+  const final = target ?? projectOf(access, task);
+  if (accessCovers(other.session, other.own, final)) return other.assignee;
+  throw new Error(
+    `${task.key} cannot go to ${sessionText(other.assignee)}: that session cannot reach the project ${projectText(final)}. ${widenOther(other, access.projects, final)}`,
+  );
+}
+
+/** Throws when moving `task` to `project` would leave it with a holder other than the caller that cannot reach it. */
+export async function checkHolderReaches(access: Access, store: TaskStore, paseo: Paseo, task: Task, project: Project): Promise<void> {
+  const holder = task.assignee;
+  if (!holder || holder.agentId === access.agentId || project.id === task.projectId) return;
+  const other = await otherSession(access, store, paseo, holder.agentId);
+  if (!other) throw new Error(`${task.key} is held by ${sessionText(holder)}, which Paseo no longer knows, so it stays where it is.`);
+  if (accessCovers(other.session, other.own, project)) return;
+  throw new Error(
+    `${task.key} is held by ${sessionText(other.assignee)}, which cannot reach the project ${projectText(project)}, so it stays where it is. ${widenOther(other, access.projects, project)}`,
+  );
+}
+
+/**
+ * The backstop for a change on Paseo's side, such as a workspace moved to another Paseo project:
+ * releases the items the session holds outside its access, as the system, and returns them. Only
+ * when the session's place is certain: a guess releases nothing.
+ */
+export async function releaseLost(access: Access, store: TaskStore): Promise<Task[]> {
+  if (access.place === null || !(await store.holders()).includes(access.agentId)) return [];
+  return store.releaseOutsideAccess(access.agentId, { places: new Map([[access.agentId, access.place]]), actor: SYSTEM });
+}

@@ -119,17 +119,40 @@ const paseoProject = ([projectId, name]: [string, string]) => ({
   projectRootPath: `/work/${name}`,
 });
 
+/** A session the stand-in for Paseo knows: its title, or its title with its folder and metadata. */
+export type FakeSession = string | { title: string; cwd: string; workspaceId?: string; metadata?: Record<string, string> };
+
 /**
  * A stand-in for the part of Paseo's API the plugin uses: the projects in `PASEO_PROJECTS`, the
- * workspaces in `workspaces` (id to Paseo project id), and the sessions in `sessions` by id.
+ * workspaces in `workspaces` (id to Paseo project id), and the sessions in `sessions` by id. A
+ * session given by its title alone works in `/work/alpha`. A workspace in `failing` throws when it
+ * is looked up.
  */
-export function fakePaseo(sessions: Record<string, string> = {}, workspaces: Record<string, string> = {}): AgentToolContext["paseo"] {
+export function fakePaseo(
+  sessions: Record<string, FakeSession> = {},
+  workspaces: Record<string, string> = {},
+  failing: readonly string[] = [],
+): AgentToolContext["paseo"] {
+  const agentOf = (id: string, known: FakeSession) => {
+    const { title, cwd, workspaceId = null, metadata = {} } = typeof known === "string" ? { title: known, cwd: "/work/alpha" } : known;
+    return { id, title, cwd, workspaceId, metadata };
+  };
   const paseo = {
     projects: { list: async () => ({ projects: Object.entries(PASEO_PROJECTS).map(paseoProject) }) },
-    workspaces: { ref: (id: string) => ({ refresh: async () => (id in workspaces ? { projectId: workspaces[id] } : null) }) },
+    workspaces: {
+      ref: (id: string) => ({
+        refresh: async () => {
+          if (failing.includes(id)) throw new Error(`workspace ${id} lookup failed`);
+          return id in workspaces ? { projectId: workspaces[id] } : null;
+        },
+      }),
+    },
     agents: {
       ref: (id: string) => ({
-        refresh: async () => (id in sessions ? { agent: { id, title: sessions[id] } } : null),
+        refresh: async () => {
+          const known = sessions[id];
+          return known === undefined ? null : { agent: agentOf(id, known), project: null };
+        },
       }),
     },
   };
@@ -152,17 +175,24 @@ export function toolContext(
 export interface ToolSession {
   agentId?: string;
   cwd?: string;
+  /** The session's workspace, which `paseo` must know or fail on. */
+  workspaceId?: string | null;
   /** What plugins stored on the session, such as paseo-continuity's predecessor. */
   metadata?: Record<string, string>;
+  /** The stand-in for Paseo; by default one that knows the session `a2`, titled "other session", in `/work/alpha`. */
+  paseo?: AgentToolContext["paseo"];
 }
 
 /**
  * Calls the store's tools as one session, parsing each input with the tool's own schema as Paseo
  * does. The session has its own project only unless the test sets its access with `store.setAccess`.
  */
-export function sessionTools(store: TaskStore, { agentId = "a1", cwd = "/work/alpha", metadata = {} }: ToolSession = {}) {
+export function sessionTools(
+  store: TaskStore,
+  { agentId = "a1", cwd = "/work/alpha", workspaceId = null, metadata = {}, paseo = fakePaseo({ a2: "other session" }) }: ToolSession = {},
+) {
   const byName = new Map(taskTools(store).map((tool) => [tool.name, tool]));
-  const context = toolContext(agentId, cwd, fakePaseo({ a2: "other session" }), null, metadata);
+  const context = toolContext(agentId, cwd, paseo, workspaceId, metadata);
   return async (name: string, input: Record<string, unknown> = {}) => {
     const tool = byName.get(name);
     if (!tool) throw new Error(`no tool ${name}`);

@@ -270,8 +270,8 @@ describe("the project argument", () => {
     expect(noFolder.isError).toBe(true);
     expect(noFolder.text).toMatch(/^Your cwd \/tmp\/scratch is in no Paseo project, so this session has no task project\./);
     expect(await store.list()).toEqual([]);
-    // `mine` looks in every project, so it needs no project of the session's own.
-    expect((await outside("task_list", { mine: true })).isError).toBe(false);
+    // Such a session can hold nothing, so `mine` gets the same answer.
+    expect((await outside("task_list", { mine: true })).text).toBe(noFolder.text);
 
     await store.setAccess("a1", { all: true });
     const unnamed = await outside("task_create", { title: "t" });
@@ -575,9 +575,9 @@ describe("an archived project", () => {
     const { store, call: fromAlpha } = await archivedBeta();
     const reason =
       "This session's folder is linked to the archived project beta; the user can restore it or link the folder to another project in the Paseo app.";
-    // Without the grant, every tool answers with the cause, and with what the session can still do.
+    // Without an access beyond its own project, every tool answers with the cause, and with what the user can do.
     const confined = tools(store, "/work/beta/src", "a3");
-    const answer = `${reason} Without a project, the task tools reach only the items this session holds: task_list with mine lists them, and the user can hand one over by typing /ptask KEY. The user can widen this session to every project by typing /pboard all; you cannot run that command.`;
+    const answer = `${reason} Without a project, and with no project the user added, this session can reach and hold no item. The user can widen it to a project by typing /pboard KEY, or to every project by typing /pboard all, or hand it an item by typing /ptask KEY; you cannot run these commands.`;
     for (const refused of [await confined("task_list"), await confined("task_create", { title: "new" })]) {
       expect(refused).toEqual({ isError: true, text: answer });
     }
