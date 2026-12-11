@@ -25,10 +25,12 @@ const outside = (key: string, project = "beta (BET)", reach = OWN_REACH, command
 const otherProject = (named: string, command: string, reach = OWN_REACH) =>
   `This session's access covers ${reach}, not ${named}. The user can widen this session to it by typing ${command}; you cannot run that command.`;
 const STRANDED =
-  "Without a project, and with no project the user added, this session can reach and hold no item. " +
+  "Without a project of its own or added projects, this session can reach and hold no item. " +
   "The user can widen it to a project by typing /pboard KEY, or to every project by typing /pboard all, or hand it an item by typing /ptask KEY; you cannot run these commands.";
 const RELEASED = (keys: string) =>
-  `\n\nReleased from this session because their projects are outside its access now: ${keys}. Stop working on them unless the user hands them back.`;
+  keys.includes(",")
+    ? `\n\nReleased from this session because their projects are outside its access now: ${keys}. Stop working on them unless the user hands them back.`
+    : `\n\nReleased from this session because its project is outside its access now: ${keys}. Stop working on it unless the user hands it back.`;
 
 /**
  * The board every test starts from, written as the user:
@@ -276,7 +278,13 @@ describe("a session with added projects", () => {
     await store.archiveProject(gamma, USER);
     const call = sessionTools(store);
     expect((await call("task_list", { project: "all" })).text).toMatch(/^5 items: task\/epic, projects alpha, beta, /);
-    expect((await call("task_projects")).text).not.toContain("gamma");
+    // Listed, since the commands the tools print keep its key.
+    expect((await call("task_projects")).text.split("\n")).toEqual([
+      "alpha (ALP): 1 open task, 1 open note; folders: /work/alpha ← your project",
+      "beta (BET): 3 open tasks, 1 open note; folders: /work/beta",
+      "gamma (GAM): in this session's access, archived, out of reach until the user restores it",
+      "Other projects are not listed: this session works on these only. The user can widen this session to another project by typing /pboard GAM BET KEY with that project's key, or to every project by typing /pboard all; you cannot run either command.",
+    ]);
     expect(await call("task_read", { key: "GAM-1" })).toEqual({
       isError: true,
       text: "GAM-1 is in the archived project gamma; the user can restore the project in the Paseo app.",
@@ -386,7 +394,7 @@ describe("handing an item to another session", () => {
     const before = written();
     expect(await call("task_update", { key: "BET-2", assign: "a2" })).toEqual({
       isError: true,
-      text: "BET-2 cannot go to other session (a2): that session cannot reach the project beta (BET). The user can widen that session to it by typing /pboard BET in it; you cannot run that command.",
+      text: "BET-2 cannot go to other session (a2): that session cannot reach the project beta (BET). The user can widen that session to it by typing /pboard BET in it, or hand it over by typing /ptask BET-2 in that session; you cannot run either command.",
     });
     expect(written()).toEqual(before);
     expect((await call("task_update", { key: "ALP-1", assign: "a2" })).text).toContain("assigned to: other session (a2)");
@@ -411,6 +419,8 @@ describe("handing an item to another session", () => {
     const refused = await call("task_update", { key: "ALP-1", assign: "a2", project: "beta" });
     expect(refused.isError).toBe(true);
     expect(refused.text).toMatch(/^ALP-1 cannot go to other session \(a2\): that session cannot reach the project beta \(BET\)\./);
+    // /ptask would hand it over where it is now, not where the call moves it.
+    expect(refused.text).not.toContain("/ptask");
     expect(written()).toEqual(before);
     const moved = await call("task_update", { key: "BET-2", assign: "a2", project: "alpha" });
     expect(moved.text).toMatch(/^Updated:\nALP-3: beta task\n/);
@@ -502,7 +512,7 @@ describe.each(CAUSES)("a session without a project because $cause", ({ arrange, 
     await add(store, "a1", beta);
     expect((await call("task_list")).text).toMatch(/^4 items: task\/epic, project beta, /);
     expect((await call("task_read", { key: "ALP-1" })).text).toBe(
-      outside("ALP-1", "alpha (ALP)", "the project this session's access adds, beta (BET)", "/pboard BET ALP"),
+      outside("ALP-1", "alpha (ALP)", "only the added project beta (BET)", "/pboard BET ALP"),
     );
     const unnamed = { isError: true, text: `${reason} Name a project instead of "current"; task_projects lists them.` };
     expect(await call("task_create", { title: "new" })).toEqual(unnamed);

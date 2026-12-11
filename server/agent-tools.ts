@@ -28,6 +28,7 @@ import {
   type Access,
   accessible,
   accessOf,
+  archivedAdded,
   assigneeFor,
   checkHolderReaches,
   describeScope,
@@ -52,7 +53,7 @@ const RECENT_EVENTS = 2;
 const KEY_HELP =
   "The item key: HL-12 for a task or epic, HL-n3 for a note. The board key is upper-case and case-sensitive (hl-12 is not a key); the note's n may be N.";
 const PROJECT_HELP =
-  '"current" for this session\'s project. Another project, by its key (the HL in HL-12) or its name, only if the user added it to this session with /pboard';
+  "\"current\" for this session's project. Another project by its key (the HL in HL-12) or its name, if this session's access covers it (task_projects lists them)";
 const KIND_HELP = "task (work), epic (groups a board's tasks) or note (a quick idea of the user's, to ingest into tasks or epics)";
 
 /*
@@ -180,7 +181,11 @@ function listing(tasks: Task[], items: readonly Task[], heading: string, limit: 
 function withReleased(text: string, released: readonly Task[]): string {
   if (released.length === 0) return text;
   const keys = released.map((task) => task.key).join(", ");
-  return `${text}\n\nReleased from this session because their projects are outside its access now: ${keys}. Stop working on them unless the user hands them back.`;
+  const lost =
+    released.length === 1
+      ? `its project is outside its access now: ${keys}. Stop working on it unless the user hands it back.`
+      : `their projects are outside its access now: ${keys}. Stop working on them unless the user hands them back.`;
+  return `${text}\n\nReleased from this session because ${lost}`;
 }
 
 /**
@@ -400,7 +405,7 @@ export function taskTools(store: TaskStore) {
       name: "task_projects",
       title: "List task projects",
       description:
-        "Show the projects this session can reach on the user's Paseo task board, its own and those the user added with /pboard (every project after /pboard all), with key, counts of open tasks and open notes, and linked folders, and say why the session has no project of its own when it has none.",
+        "Show the projects this session's access covers on the user's Paseo task board (every project with /pboard all), with key, counts of open tasks and open notes, and linked folders, and say why the session has no project of its own when it has none.",
       input: z.object({}),
       execute: guarded(store, async (_input, access) => {
         // The tool reports the session's state, so the answer every other tool refuses with is its result here.
@@ -425,6 +430,8 @@ export function taskTools(store: TaskStore) {
           const mark = own.kind === "linked" && own.project.id === project.id ? " ← your project" : "";
           return `${projectText(project)}: ${count(project)}; ${folders(project)}${mark}`;
         });
+        for (const project of archivedAdded(access))
+          lines.push(`${projectText(project)}: in this session's access, archived, out of reach until the user restores it`);
         if (!access.session.all) lines.push(othersHidden(access));
         if (lines.length === 0) lines.push("There are no projects yet; the user creates them in the Paseo app.");
         if (own.kind !== "linked") lines.push(noProjectReason(own, access.cwd));

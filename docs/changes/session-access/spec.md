@@ -92,7 +92,7 @@ A change on Paseo's side, such as a workspace moving to another Paseo project, i
 ## Agent tools
 
 - **`project` arguments** accept every project in the access. `all` in a listing means every project the access covers.
-- **`task_projects`** lists the projects in the access and says that others are not listed unless the access is `all`.
+- **`task_projects`** lists the projects in the access, archived added ones marked as out of reach, and says that others are not listed unless the access is `all`.
 - **Refusals name the exact command** that would widen the session, built from its current access, archived added projects included: an item in HL for a session with PE added answers with `/pboard PE HL`, and with `/ptask KEY` for an item. They say that the agent can run neither.
 - **A session with neither an own project nor added projects** gets one answer from every tool: the cause from `noProjectReason`, that it can reach and hold nothing, and `/pboard KEY`, `/pboard all` and `/ptask KEY`.
 - **Guidance at session open** names the access: own project only, own plus the added projects by key, or every project. Its line about a `/pboard` the app could not run as a first message covers the key form.

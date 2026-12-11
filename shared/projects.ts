@@ -140,10 +140,11 @@ const listText = (items: readonly string[]) =>
 /**
  * What a session's access covers, as agents are told it in the guidance, the refusals and the
  * notices: `every project`; `this session's project alpha (ALP) only`; that and `the projects its
- * access adds, beta (BET) and gamma (GAM, archived, …)`; `the project this session's access adds,
- * beta (BET)` without an own project; `no project`. `own` is the session's own project as resolved
- * now, null when Paseo could not say, which leaves it unnamed. The own project is never listed as
- * added, though the access can store it so. Who added a project, the user or a handoff, is not said.
+ * access adds, beta (BET) and gamma (GAM, archived, …)`; `only the added project beta (BET)` without
+ * an own project, so that a refusal does not explain the access by itself; `no project`. `own` is
+ * the session's own project as resolved now, null when Paseo could not say, which leaves it
+ * unnamed. The own project is never listed as added, though the access can store it so. Who added
+ * a project, the user or a handoff, is not said.
  */
 export function accessReach(own: ProjectResolution | null, access: SessionAccess, projects: readonly Project[]): string {
   if (access.all) return "every project";
@@ -156,7 +157,7 @@ export function accessReach(own: ProjectResolution | null, access: SessionAccess
     );
   const noun = added.length === 1 ? "project" : "projects";
   const base = own === null ? "this session's project" : ownProject ? `this session's project ${projectText(ownProject)}` : null;
-  if (base === null) return added.length === 0 ? "no project" : `the ${noun} this session's access adds, ${listText(added)}`;
+  if (base === null) return added.length === 0 ? "no project" : `only the added ${noun} ${listText(added)}`;
   return added.length === 0 ? `${base} only` : `${base} and the ${noun} its access adds, ${listText(added)}`;
 }
 

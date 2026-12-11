@@ -4,6 +4,7 @@ import {
   accessReach,
   type HolderPlace,
   OWN_ONLY,
+  type PaseoProjectId,
   type Project,
   projectOfPaseo,
   projectText,
@@ -12,6 +13,8 @@ import {
 } from "../shared/projects.js";
 import {
   type AccessRequest,
+  type NewProject,
+  projectKeyOf,
   projectOfKey,
   type ReleasedItem,
   type ReleasingChange,
@@ -22,15 +25,16 @@ import {
   USER,
 } from "../shared/tasks.js";
 import { holderPlace, holderPlaces } from "./projects.js";
-import { ArchivedProjectError, type HolderPlaces, type Release, type TaskStore } from "./store.js";
+import { ArchivedProjectError, type HolderPlaces, type Release, type Releasing, type TaskStore } from "./store.js";
 
 /*
  * The user's changes in the apps that can release items for lost access: setting a session's
  * access, linking, unlinking and creating a project for a folder, and moving a held item. Each one
  * asks Paseo where the holders it concerns are before the store's transaction, so no write waits on
- * Paseo, and a failed Paseo call fails the change before anything is written. Each also runs as a
- * preview: the same write rolled back, which says what it would release. After a real change, each
- * agent that lost items gets one notice.
+ * Paseo, and a failed Paseo call fails the change before anything is written. Each is one function
+ * that takes `dryRun`, so the preview, the same write rolled back, resolves and writes as the change
+ * does. After a real change, each agent that lost items gets one notice: from `tellReleased`, or
+ * from the app for an access change.
  */
 
 type Paseo = PluginHandlerContext["paseo"];
@@ -102,41 +106,114 @@ export async function changedReach(paseo: Paseo, agentId: string, changed: Extra
   return accessReach(own, changed.access, changed.projects);
 }
 
-/** Where every session that holds items is: a change to a folder's link can concern any of them. */
-export async function placesOfHolders(store: TaskStore, paseo: Paseo): Promise<HolderPlaces> {
-  return holderPlaces(paseo, await store.holders());
-}
-
 /**
- * Where the holder of the item is, when the user's change `patch` moves it to a project its
- * holder's access might not cover; null when the change cannot release anything: the item is not
- * held, does not move, or moves to a project the holder has added or reaches with `all`, which no
- * own project changes. Throws as `holderPlaces` does.
+ * A change from the apps that released items for lost access, or with `dryRun` would: its result,
+ * the items, and what the agents that lost them are told.
  */
-export async function placesForUpdate(store: TaskStore, paseo: Paseo, id: number, patch: UpdatePatch): Promise<HolderPlaces | null> {
-  const before = await store.get(id);
-  const holder = before?.assignee?.agentId;
-  if (!before || holder === undefined || patch.projectId === undefined || patch.projectId === before.projectId) return null;
-  const target = (await store.projects()).find((project) => project.id === patch.projectId);
-  const { access } = await store.access(holder);
-  if (target && accessCovers(access, { kind: "none" }, target)) return null;
-  return holderPlaces(paseo, [holder]);
+export interface Released<T> {
+  result: T;
+  /** The released items as they were held, holder included, under the keys they have after the change. */
+  released: Task[];
+  /** The released items as the apps list them: a moved item under the key the user was editing. */
+  listed: ReleasedItem[];
+  /** Where the holders the change concerned are, as Paseo said before it. */
+  places: HolderPlaces;
+  /** How the change reads to the agent of a holder that lost items by it. */
+  says: (agentId: string) => string;
 }
 
 /** The released items as the apps list them. */
 export const releasedItems = (released: readonly Task[]): ReleasedItem[] => released.flatMap((task) => releasedItem(task) ?? []);
 
 /**
- * Tells each agent that lost items in a change one notice, `change(agentId)` first, queued behind a
+ * A change to the link of the Paseo project `changed`, made by `write` with every holder's place,
+ * since any holder can be in that folder. Its result is the project the change linked or unlinked.
+ */
+async function linkChange(
+  store: TaskStore,
+  paseo: Paseo,
+  changed: PaseoProjectId,
+  write: (release: Release) => Promise<Releasing<Project>>,
+  dryRun: boolean,
+): Promise<Released<Project>> {
+  const places = await holderPlaces(paseo, await store.holders());
+  const { result, released } = await write({ places, actor: USER, dryRun });
+  const linked = result.links.some((link) => link.paseoProjectId === changed) ? result : null;
+  return { result, released, listed: releasedItems(released), places, says: linkChangeText(changed, linked, places) };
+}
+
+/** Links a folder to the project `id`, moving a link it has to another project; see `linkChange`. */
+export const linkFolder = (store: TaskStore, paseo: Paseo, id: TaskProjectId, paseoProjectId: PaseoProjectId, dryRun: boolean) =>
+  linkChange(store, paseo, paseoProjectId, (release) => store.linkProjectReleasing(id, paseoProjectId, release), dryRun);
+
+/** Removes a folder's link; see `linkChange`. */
+export const unlinkFolder = (store: TaskStore, paseo: Paseo, paseoProjectId: PaseoProjectId, dryRun: boolean) =>
+  linkChange(store, paseo, paseoProjectId, (release) => store.unlinkProjectReleasing(paseoProjectId, release), dryRun);
+
+/** Creates a project linked to a folder in the same change; see `linkChange`. */
+export const createForFolder = (store: TaskStore, paseo: Paseo, input: NewProject & { paseoProjectId: PaseoProjectId }, dryRun: boolean) =>
+  linkChange(store, paseo, input.paseoProjectId, (release) => store.createProjectReleasing(input, release), dryRun);
+
+/**
+ * How a change to the link of the Paseo project `changed` reads to an agent that lost items by it:
+ * for a session in that folder, its own project now, `linked`; for any other, only that the user
+ * changed another folder's link, since its own project stayed as it was.
+ */
+function linkChangeText(changed: PaseoProjectId, linked: Project | null, places: HolderPlaces): (agentId: string) => string {
+  return (agentId) => {
+    const place = places.get(agentId);
+    if (place?.kind !== "folder" || place.paseoProjectId !== changed)
+      return "The user changed which task project another folder is linked to.";
+    const now = linked ? `its own project is now ${projectText(linked)}` : "that folder has no task project now";
+    return `The user changed which task project this session's folder is linked to, and ${now}.`;
+  };
+}
+
+/**
+ * Where the holder of `before` is, when the user's change `patch` moves it to a project its
+ * holder's access might not cover; null when the change cannot release anything: the item is not
+ * held, does not move, or moves to a project the holder has added or reaches with `all`, which no
+ * own project changes. Throws as `holderPlaces` does.
+ */
+async function placesForMove(store: TaskStore, paseo: Paseo, before: Task, patch: UpdatePatch): Promise<HolderPlaces | null> {
+  const holder = before.assignee?.agentId;
+  if (holder === undefined || patch.projectId === undefined || patch.projectId === before.projectId) return null;
+  const target = (await store.projects()).find((project) => project.id === patch.projectId);
+  const { access } = await store.access(holder);
+  if (target && accessCovers(access, { kind: "none" }, target)) return null;
+  return holderPlaces(paseo, [holder]);
+}
+
+/**
+ * The user's change `patch` to the item `id`, which releases the item when it moves outside its
+ * holder's access. Paseo is asked where the holder is only when the move can release it.
+ */
+export async function updateItem(store: TaskStore, paseo: Paseo, id: number, patch: UpdatePatch, dryRun: boolean): Promise<Released<Task>> {
+  // Null for an item the store refuses to change, which `update` then says why.
+  const before = await store.get(id);
+  const places = before === null ? null : await placesForMove(store, paseo, before, patch);
+  const { result, released } =
+    places === null
+      ? { result: await store.update(id, patch, USER, dryRun), released: [] }
+      : await store.updateReleasing(id, patch, USER, { places, actor: USER, dryRun });
+  // The user and the agent know the item by the key it had before the move.
+  const key = before?.key ?? result.key;
+  return {
+    result,
+    released,
+    listed: releasedItems(released.map((task) => (task.id === id ? { ...task, key } : task))),
+    places: places ?? NO_PLACES,
+    says: () =>
+      `The user moved ${key} to the project ${projectText({ name: result.projectName, key: projectKeyOf(result) })}, where it is now ${result.key}.`,
+  };
+}
+
+/**
+ * Tells each agent that lost items in a change one notice, `says(agentId)` first, queued behind a
  * running turn. Returns the sessions, by title or agent id, whose agents could not be told; a
  * session Paseo no longer knows is not told and not named.
  */
-export async function tellReleased(
-  paseo: Paseo,
-  released: readonly Task[],
-  places: HolderPlaces,
-  change: (agentId: string) => string,
-): Promise<string[]> {
+export async function tellReleased(paseo: Paseo, { released, places, says }: Released<unknown>): Promise<string[]> {
   const byHolder = new Map<string, { name: string; keys: string[] }>();
   for (const task of released) {
     if (!task.assignee) continue;
@@ -149,7 +226,7 @@ export async function tellReleased(
     [...byHolder].map(async ([agentId, { name, keys }]) => {
       if (places.get(agentId)?.kind === "gone") return null;
       try {
-        await paseo.agents.ref(agentId).send(releaseNotice(change(agentId), keys), { activeTurnBehavior: "queue" });
+        await paseo.agents.ref(agentId).send(releaseNotice(says(agentId), keys), { activeTurnBehavior: "queue" });
         return null;
       } catch {
         return name;
@@ -159,44 +236,27 @@ export async function tellReleased(
   return untold.filter((name) => name !== null);
 }
 
-/** How a change to a folder's link reads to an agent that lost items by it: the session's own project now. */
-export function linkChangeText(projects: readonly Project[], places: HolderPlaces): (agentId: string) => string {
-  return (agentId) => {
-    const place = places.get(agentId);
-    const own = place?.kind === "folder" ? projectOfPaseo(projects, place.paseoProjectId) : null;
-    const now =
-      own?.kind === "linked"
-        ? `this session's own project is now ${projectText(own.project)}`
-        : "this session's folder has no task project now";
-    return `The user changed which task project a folder is linked to, and ${now}.`;
-  };
-}
-
-/** How a move reads to the agent of the item's holder. */
-export const moveText = (task: Task) => `The user moved ${task.key} to the project ${task.projectName}.`;
-
 /**
- * What a change to a folder's link or to an item would release, worked out as the change itself
- * does and rolled back. Asks Paseo for the holders' places as the change does, and throws as it.
+ * What a change to a folder's link or to an item would release, as the apps list it: the change
+ * itself, rolled back. Asks Paseo for the holders' places as the change does, and throws as it.
  */
 export async function previewRelease(
   store: TaskStore,
   paseo: Paseo,
   change: Exclude<ReleasingChange, { kind: "access" }>,
-): Promise<Task[]> {
-  const preview = (places: HolderPlaces): Release => ({ places, actor: USER, dryRun: true });
+): Promise<ReleasedItem[]> {
   switch (change.kind) {
     case "link":
-      return (await store.linkProjectReleasing(change.id, change.paseoProjectId, preview(await placesOfHolders(store, paseo)))).released;
+      return (await linkFolder(store, paseo, change.id, change.paseoProjectId, true)).listed;
     case "unlink":
-      return (await store.unlinkProjectReleasing(change.paseoProjectId, preview(await placesOfHolders(store, paseo)))).released;
-    case "create":
-      if (change.project.paseoProjectId === undefined) return [];
-      return (await store.createProjectReleasing(change.project, preview(await placesOfHolders(store, paseo)))).released;
-    case "update": {
-      const places = await placesForUpdate(store, paseo, change.id, change.patch);
-      return places === null ? [] : (await store.updateReleasing(change.id, change.patch, USER, preview(places))).released;
+      return (await unlinkFolder(store, paseo, change.paseoProjectId, true)).listed;
+    case "create": {
+      const { paseoProjectId } = change.project;
+      // A project without a folder releases nothing.
+      return paseoProjectId === undefined ? [] : (await createForFolder(store, paseo, { ...change.project, paseoProjectId }, true)).listed;
     }
+    case "update":
+      return (await updateItem(store, paseo, change.id, change.patch, true)).listed;
     default:
       // A new change must say here how it is previewed.
       return change satisfies never;

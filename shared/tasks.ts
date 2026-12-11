@@ -816,8 +816,12 @@ function ticketSteps(task: Task): string[] {
   ];
 }
 
-/** How every notice to an agent ends, so that it does not read as a new request. */
+/** How a notice to an agent ends, so that it does not read as a new request. */
 const NOTICE_ASIDE = "This message is a notice, not a new request: continue with what the user asked for, if it was waiting on this.";
+
+/** How a notice that released items ends: the plain aside could read as a cue to resume them. */
+const RELEASED_ASIDE =
+  "This message is a notice, not a new request: do not resume the released items; continue with anything else the user asked for.";
 
 /** `BET-2, which is outside` or `BET-2, GAM-1, which are outside`, then `place`: stop working on it or them. */
 const lostText = (released: readonly string[], place: string) =>
@@ -832,7 +836,7 @@ const lostText = (released: readonly string[], place: string) =>
 export function accessNotice(reach: string, released: readonly string[]): string {
   const lines = [`The user set this session's access: its task_* tools now reach ${reach}.`];
   if (released.length > 0) lines.push(`It no longer holds ${lostText(released, "that access")}`);
-  lines.push(NOTICE_ASIDE);
+  lines.push(released.length > 0 ? RELEASED_ASIDE : NOTICE_ASIDE);
   return lines.join(" ");
 }
 
@@ -842,7 +846,7 @@ export function accessNotice(reach: string, released: readonly string[]): string
  * `change` says it, and the items it lost.
  */
 export function releaseNotice(change: string, released: readonly string[]): string {
-  return [change, `This session no longer holds ${lostText(released, "its access now")}`, NOTICE_ASIDE].join(" ");
+  return [change, `This session no longer holds ${lostText(released, "its access now")}`, RELEASED_ASIDE].join(" ");
 }
 
 /**

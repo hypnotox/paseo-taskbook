@@ -419,11 +419,12 @@ export class TaskStore {
    * Changes the fields `patch` names. A move to another project, which must exist and not be
    * archived, gives a new number there and removes the epic unless the patch names one in the
    * target project; an epic that moves leaves its tasks behind without an epic. Throws
-   * `ArchivedItemError` for an archived item, whatever the patch.
+   * `ArchivedItemError` for an archived item, whatever the patch. With `dryRun`, writes nothing and
+   * returns the item as the change would leave it.
    */
-  async update(id: number, patchInput: UpdatePatch, actor: Actor): Promise<Task> {
+  async update(id: number, patchInput: UpdatePatch, actor: Actor, dryRun = false): Promise<Task> {
     const patch = updatePatch.parse(patchInput);
-    return this.transaction((db) => updateItem(db, id, patch, actor));
+    return this.transaction((db) => updateItem(db, id, patch, actor), dryRun);
   }
 
   /**
@@ -714,6 +715,15 @@ export class TaskStore {
       else addProjects(db, toAgentId, access.added);
       return readAccess(db, toAgentId).access;
     });
+  }
+
+  /**
+   * Whether `inherit` has items to hand a successor of the session: items it holds, or held when it
+   * was archived.
+   */
+  async handsOver(fromAgentId: string): Promise<boolean> {
+    const sql = "SELECT id FROM items WHERE assignee_agent_id = ? OR (assignee_agent_id IS NULL AND released_from = ?) LIMIT 1";
+    return this.read((db) => rows(db, idRow, sql, fromAgentId, fromAgentId).length > 0);
   }
 
   /** The agent ids of the sessions that hold items: the holders a change to links needs places for. */
@@ -1048,6 +1058,7 @@ const attachmentRow = z.object({
 const grantRow = z.object({ agent_id: z.string(), granted: z.number(), inherited_from: z.string().nullable() });
 const addedRow = z.object({ agent_id: z.string(), board_id: taskProjectIdSchema });
 const holderRow = z.object({ assignee_agent_id: z.string() });
+const idRow = z.object({ id: z.number() });
 const thumbnailRow = z.object({
   item_id: z.number(),
   name: z.string(),

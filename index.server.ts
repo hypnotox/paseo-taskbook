@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
-import { assignRefusal, predecessorOf, settledAccess } from "./server/access.js";
+import { assignRefusal, predecessorOf, reachesNothing, settledAccess } from "./server/access.js";
 import { taskTools } from "./server/agent-tools.js";
 import { ARCHIVE_CHECK_MS } from "./server/archive.js";
 import { Uploads } from "./server/attachments.js";
@@ -10,24 +10,16 @@ import { holderPlace, paseoProjects, sessionProject } from "./server/projects.js
 import {
   changeAccess,
   changedReach,
-  linkChangeText,
-  moveText,
-  placesForUpdate,
-  placesOfHolders,
+  createForFolder,
+  linkFolder,
   previewRelease,
+  type Released,
   releasedItems,
   tellReleased,
+  unlinkFolder,
+  updateItem,
 } from "./server/releases.js";
-import {
-  ArchivedItemError,
-  ArchivedProjectError,
-  HeldError,
-  type HolderPlaces,
-  message,
-  type Releasing,
-  TaskStore,
-  UnknownKeyError,
-} from "./server/store.js";
+import { ArchivedItemError, ArchivedProjectError, HeldError, message, TaskStore, UnknownKeyError } from "./server/store.js";
 import { attachSearchRpc, searchAttachments } from "./shared/attach.js";
 import {
   readAttachmentRpc,
@@ -91,14 +83,18 @@ function guidance(own: ProjectResolution, access: SessionAccess, projects: reado
     own.kind === "linked"
       ? `This session's project is ${own.project.name}, key ${own.project.key}.`
       : "This session's folder has no task project now; task_projects reports the current state.";
+  // Without any project the session may still get one: a link, or the user's /pboard or /ptask.
+  const reach = reachesNothing(own, access)
+    ? "no project for now (task_projects says why and what the user can do)"
+    : accessReach(own, access, projects);
   // The access outlives a reopen and a handoff, and the notice that announced it may be out of context by then.
   return [
     `The user keeps a task board in Paseo with tasks, epics and notes. Keys look like HL-12 for a task or epic and HL-n3 for a note (board key in capitals, then the number; the n marks a note). ${where}`,
-    `When the user mentions a key, read it with task_read. The task_* tools list, search, create and update items in ${accessReach(own, access, projects)}; task_list leaves notes out unless asked for kind note. A task can belong to an epic on its board (parent); an epic's progress counts its done tasks. task_read lists an item's attached files (such as screenshots) with paths you can read; task_attach adds a local file to an item. Finished items are archived after a while: task_read and task_search still find them, task_list shows them with archived.`,
-    "The user sets which projects this session reaches by typing `/pboard KEY…` (its own project plus those), `/pboard all` (every project) or `/pboard own` (its own project only); you cannot run these commands, and no tool does the same. A user message that consists of a `/pboard` command means the app could not run it (it cannot for a session's first message): ask the user to send it again.",
+    `When the user mentions a key, read it with task_read. The task_* tools list, search, create and update items in ${reach}; task_list leaves notes out unless asked for kind note. A task can belong to an epic on its board (parent); an epic's progress counts its done tasks. task_read lists an item's attached files (such as screenshots) with paths you can read; task_attach adds a local file to an item. Finished items are archived after a while: task_read and task_search still find them, task_list shows them with archived.`,
+    "The user sets which projects this session reaches by typing `/pboard KEY…` (its own project plus exactly those keys; each command replaces the whole access), `/pboard all` (every project) or `/pboard own` (its own project only). When a tool refuses, give the user the command it names; you cannot run these commands, and no tool does the same. A user message that consists of a `/pboard` command means the app could not run it (it cannot for a session's first message): ask the user to send it again.",
     "Work on a task assigned to you: keep it current; when finished, set it to review (the user sets done). Do not take over an item another session holds unless the user says so.",
     "Notes are ideas the user wrote down quickly. To ingest one, process it to the end: discuss it with the user as far as needed, create the tasks or epics it calls for with task_create, then set the note to processed with task_update, passing their keys in produced; or set it discarded once the user agrees nothing should come of it.",
-    'A user message that starts with `/ptask KEY` (optionally `--take` and instructions) hands you that item: take it with task_update (assign "me", and for a task or epic status in_progress; takeover only with --take), read it with task_read, then run it (a task or epic: orient yourself, ask if anything is unclear, otherwise start) or ingest it (a note). The app usually does the taking and sends the ticket itself; it cannot for a session\'s first message.',
+    "A user message that starts with `/ptask KEY` (optionally `--take` and instructions) hands you that item: take it with task_update (assign \"me\", and for a task or epic status in_progress; takeover only with --take), read it with task_read, then run it (a task or epic: orient yourself, ask if anything is unclear, otherwise start) or ingest it (a note). The app usually does the taking and sends the ticket itself; it cannot for a session's first message. If that update is refused, tell the user what the refusal says; a `/ptask` sent again now runs in the app, which also adds the item's project.",
     'A ticket the user attached to a message (text starting "The user attached … from their Paseo task board") hands you that item the same way as /ptask: follow its steps, taking it yourself. What the user writes in the message comes first.',
   ].join("\n");
 }
@@ -113,11 +109,8 @@ export default function contribute(server: PluginServerContext) {
   server.handle(createTaskRpc, (input) => store.create(input, USER));
   // A move of a held item out of its holder's access releases it, and its agent is told.
   server.handle(updateTaskRpc, async ({ id, patch }, { paseo }) => {
-    const places = await placesForUpdate(store, paseo, id, patch);
-    if (places === null) return { task: await store.update(id, patch, USER), released: [], untold: [] };
-    const { result, released } = await store.updateReleasing(id, patch, USER, { places, actor: USER });
-    const untold = await tellReleased(paseo, released, places, () => moveText(result));
-    return { task: result, released: releasedItems(released), untold };
+    const changed = await updateItem(store, paseo, id, patch, false);
+    return { task: changed.result, released: changed.listed, untold: await tellReleased(paseo, changed) };
   });
   server.handle(deleteTaskRpc, async ({ id }) => ({ deleted: await store.delete(id, USER) }));
   // The receiving session must reach the item's project, whoever assigns it; `/ptask` widens instead.
@@ -132,32 +125,24 @@ export default function contribute(server: PluginServerContext) {
     await paseoProjects(paseo, store).catch(report);
     return (await store.projects()).find((project) => project.id === linked.id) ?? linked;
   };
-  /**
-   * A change to a folder's link, made with every holder's place: the project as Paseo's list names
-   * its folders, what it released, and the sessions whose agents could not be told.
-   */
-  const linkChange = async (
-    paseo: PluginHandlerContext["paseo"],
-    write: (places: HolderPlaces) => Promise<Releasing<Project>>,
-  ): Promise<ProjectChange> => {
-    const places = await placesOfHolders(store, paseo);
-    const { result, released } = await write(places);
-    const project = await withFolderNames(result, paseo);
-    const untold = await tellReleased(paseo, released, places, linkChangeText(await store.projects(), places));
-    return { project, released: releasedItems(released), untold };
+  /** A change to a folder's link as the apps get it: the project as Paseo's list names its folders, and what it released. */
+  const linkChanged = async (paseo: PluginHandlerContext["paseo"], changed: Released<Project>): Promise<ProjectChange> => {
+    const untold = await tellReleased(paseo, changed);
+    return { project: await withFolderNames(changed.result, paseo), released: changed.listed, untold };
   };
   // Projects are the user's alone to manage: agents have no tool for these.
   server.handle(createProjectRpc, async (input, { paseo }) => {
-    if (input.paseoProjectId === undefined) return { project: await store.createProject(input), released: [], untold: [] };
-    return linkChange(paseo, (places) => store.createProjectReleasing(input, { places, actor: USER }));
+    const { paseoProjectId } = input;
+    if (paseoProjectId === undefined) return { project: await store.createProject(input), released: [], untold: [] };
+    return linkChanged(paseo, await createForFolder(store, paseo, { ...input, paseoProjectId }, false));
   });
   server.handle(renameProjectRpc, ({ id, name }) => store.renameProject(id, name));
   server.handle(setProjectKeyRpc, ({ id, key }) => store.setProjectKey(id, key));
-  server.handle(linkProjectRpc, ({ id, paseoProjectId }, { paseo }) =>
-    linkChange(paseo, (places) => store.linkProjectReleasing(id, paseoProjectId, { places, actor: USER })),
+  server.handle(linkProjectRpc, async ({ id, paseoProjectId }, { paseo }) =>
+    linkChanged(paseo, await linkFolder(store, paseo, id, paseoProjectId, false)),
   );
-  server.handle(unlinkProjectRpc, ({ paseoProjectId }, { paseo }) =>
-    linkChange(paseo, (places) => store.unlinkProjectReleasing(paseoProjectId, { places, actor: USER })),
+  server.handle(unlinkProjectRpc, async ({ paseoProjectId }, { paseo }) =>
+    linkChanged(paseo, await unlinkFolder(store, paseo, paseoProjectId, false)),
   );
   server.handle(archiveProjectRpc, ({ id }) => store.archiveProject(id, USER));
   server.handle(restoreProjectRpc, ({ id }) => store.restoreProject(id));
@@ -173,7 +158,7 @@ export default function contribute(server: PluginServerContext) {
       const changed = await changeAccess(store, paseo, change.agentId, change.access, true);
       return changed.ok ? { ok: true as const, released: releasedItems(changed.released) } : changed;
     }
-    return { ok: true as const, released: releasedItems(await previewRelease(store, paseo, change)) };
+    return { ok: true as const, released: await previewRelease(store, paseo, change) };
   });
   server.handle(taskHistoryRpc, async ({ id }) => ({ events: await store.history(id) }));
   // Archive and Restore are the user's alone: agents have no tool for either.
@@ -340,13 +325,15 @@ export default function contribute(server: PluginServerContext) {
   const removeCreate = server.addHook("agent.create.after", async ({ agent }, { paseo }) => {
     const predecessor = predecessorOf(agent);
     if (predecessor === null) return;
-    // Where the successor is tells which of its items' projects its access lacks. A failed Paseo
-    // call does not stop the handoff: each project is then added unless the access has it.
-    const place = await holderPlace(paseo, agent.id).catch((err: unknown) => {
-      report(err);
-      return null;
-    });
-    await store.inherit(predecessor, { agentId: agent.id, title: agent.title }, place).catch(report);
+    if (await store.handsOver(predecessor).catch(report)) {
+      // Where the successor is tells which of its items' projects its access lacks. A failed Paseo
+      // call does not stop the handoff: each project is then added unless the access has it.
+      const place = await holderPlace(paseo, agent.id).catch((err: unknown) => {
+        report(err);
+        return null;
+      });
+      await store.inherit(predecessor, { agentId: agent.id, title: agent.title }, place).catch(report);
+    }
     await store.inheritAccess(predecessor, agent.id).catch(report);
   });
 

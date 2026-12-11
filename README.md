@@ -132,9 +132,9 @@ Every interactive session gets these tools and a few lines in its system prompt 
 | `task_update` | Changes the fields passed, including `assign` (`me`, `none` or a session id), `parent`, a note's `produced` links and `project`, which moves the item. Taking a held item needs `takeover`. |
 | `task_attach` | Copies a local file to an item. |
 | `task_delete` | Deletes an item for good, with its files. |
-| `task_projects` | Shows the projects in the session's access with their keys, counts of open tasks and notes, and linked folders, or says why the session has none. |
+| `task_projects` | Shows the projects in the session's access with their keys, counts of open tasks and notes, and linked folders, an archived one marked as out of reach, or says why the session has none. |
 
-**The tools work on the projects in the session's [access](#pboard)** and nothing else, also for the items the session holds. Other projects' items are not listed or found, a key of one is refused with the `/ptask` or `/pboard` command that would let the agent reach it, and so is naming another project; `all` in `task_list` and `task_search` means every project in the access. A related item of another project, such as what a note produced, shows as its key alone. An item moves only between projects in the access, and an agent cannot hand an item to a session whose access lacks its project.
+**The tools work on the projects in the session's [access](#pboard)** and nothing else, also for the items the session holds. Other projects' items are not listed or found, a key of one is refused with the `/ptask` or `/pboard` command that would let the agent reach it, and so is naming another project; `all` in `task_list` and `task_search` means every project in the access. A related item of another project, such as what a note produced, shows as its key alone. An item moves only between projects in the access, and an agent cannot hand an item to a session whose access lacks its project; it tells you the `/pboard` or `/ptask` command to type in that session instead.
 
 **With projects added by [`/pboard`](#pboard)** `project` names them too, and `task_projects` lists them. **After `/pboard all`** the tools work on every project: `project` takes `all` or any project's key or name in `task_list` and `task_search`, `task_search` covers every project by default, `task_create` and a move take any project, and `task_projects` lists them all and marks the session's own.
 
@@ -144,7 +144,7 @@ Every interactive session gets these tools and a few lines in its system prompt 
 
 **An archived item is read-only for agents too.** They still list, find and read it, but `task_update`, `task_attach` and `task_delete` refuse it and say that you can restore it. Agents have no tool to archive or restore an item.
 
-An archived project is out of the tools' reach until you restore it, also after `/pboard all`. They leave it and its items out of every list and search, and answer its name, or a key of one of its items, by saying that it is archived and that you can restore it. A session in a folder linked to it has no project of its own.
+An archived project is out of the tools' reach until you restore it, also after `/pboard all`. They leave it and its items out of every list and search (`task_projects` still names it, as out of reach, while it is in the session's access), and answer its name, or a key of one of its items, by saying that it is archived and that you can restore it. A session in a folder linked to it has no project of its own.
 
 ## Your data
 

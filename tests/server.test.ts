@@ -769,7 +769,7 @@ describe("the apps' changes that release items for lost access", () => {
     expect(messages.sent).toEqual([
       [
         "a1",
-        releaseNotice("The user changed which task project a folder is linked to, and this session's folder has no task project now.", [
+        releaseNotice("The user changed which task project this session's folder is linked to, and that folder has no task project now.", [
           "ALP-1",
         ]),
         { activeTurnBehavior: "queue" },
@@ -794,12 +794,33 @@ describe("the apps' changes that release items for lost access", () => {
     expect(messages.sent.map(([agentId, text]) => [agentId, text])).toEqual([
       [
         "a1",
-        releaseNotice("The user changed which task project a folder is linked to, and this session's own project is now beta (BET).", [
+        releaseNotice("The user changed which task project this session's folder is linked to, and its own project is now beta (BET).", [
           "ALP-1",
         ]),
       ],
     ]);
     expect(linked.untold).toEqual([]);
+  });
+
+  it("tells only the sessions in the relinked folder that their own project changed", async () => {
+    const second = { agentId: "a2", title: "second session" };
+    const sessions: Record<string, FakeSession> = { a1: "first session", a2: "second session" };
+    const { call, messages, alpha, beta, hold } = await board(sessions);
+    await call(createTaskRpc, { title: "another alpha task", projectId: alpha.id });
+    await hold("ALP-1", second);
+    await hold("ALP-2");
+    // On Paseo's side, a2's workspace moves to a folder without a task project; the backstop has not run yet.
+    sessions.a2 = { title: "second session", cwd: "/work/gamma" };
+    await call(linkProjectRpc, { id: beta.id, paseoProjectId: "prj_a" });
+    expect(messages.sent.map(([agentId, text]) => [agentId, text])).toEqual([
+      ["a2", releaseNotice("The user changed which task project another folder is linked to.", ["ALP-1"])],
+      [
+        "a1",
+        releaseNotice("The user changed which task project this session's folder is linked to, and its own project is now beta (BET).", [
+          "ALP-2",
+        ]),
+      ],
+    ]);
   });
 
   it("creating a project for a folder previews and releases as linking does; one without a folder releases nothing", async () => {
@@ -855,15 +876,17 @@ describe("the apps' changes that release items for lost access", () => {
     // A status change, and a move into an added project, release nothing.
     expect(await preview({ kind: "update", id: held.id, patch: { status: "todo" } })).toEqual({ ok: true, released: [] });
     expect(await preview({ kind: "update", id: held.id, patch: { projectId: gamma.id } })).toEqual({ ok: true, released: [] });
+    // The app lists the item by the key the user is editing, which the move then changes.
     const previewed = await preview({ kind: "update", id: held.id, patch: { projectId: beta.id } });
-    expect(previewed.ok && keysOf(previewed)).toEqual(["BET-2"]);
+    expect(previewed.ok && keysOf(previewed)).toEqual(["ALP-1"]);
     expect((await item("ALP-1")).projectId).not.toBe(beta.id);
 
     const moved = await call<ItemChange>(updateTaskRpc, { id: held.id, patch: { projectId: beta.id } });
-    expect(moved).toMatchObject({ task: { key: "BET-2", assignee: null }, released: [{ key: "BET-2", assignee: first }], untold: [] });
+    expect(moved).toMatchObject({ task: { key: "BET-2", assignee: null }, released: [{ key: "ALP-1", assignee: first }], untold: [] });
     expect(await lastEvent("BET-2")).toMatchObject({ type: "revoked", actor: { kind: "user" } });
+    // The agent knows the item by its old key, and learns the new one.
     expect(messages.sent.map(([agentId, text]) => [agentId, text])).toEqual([
-      ["a1", releaseNotice("The user moved BET-2 to the project beta.", ["BET-2"])],
+      ["a1", releaseNotice("The user moved ALP-1 to the project beta (BET), where it is now BET-2.", ["BET-2"])],
     ]);
 
     // Into the own project it stays held.
@@ -888,6 +911,16 @@ describe("the apps' changes that release items for lost access", () => {
     expect((await hold("BET-1")).assignee).toEqual(first);
     // Unassigning needs no access.
     expect((await call<Task>(assignTaskRpc, { id: (await item("BET-1")).id, assignee: null })).assignee).toBeNull();
+  });
+
+  it("fails an assignment without assigning, naming the session, when Paseo cannot say where the receiving session is", async () => {
+    const sessions = { a1: { title: "first session", cwd: "/work/alpha", workspaceId: "w1" } };
+    const { call, hold, item, alpha } = await board(sessions, ["w1"]);
+    await expect(hold("ALP-1")).rejects.toThrow("Could not find where the session a1 is: workspace w1 lookup failed");
+    expect((await item("ALP-1")).assignee).toBeNull();
+    // An added project needs no answer from Paseo.
+    await call(setAccessRpc, { agentId: "a1", access: { projectIds: [alpha.id] } });
+    expect((await hold("ALP-1")).assignee).toEqual(first);
   });
 
   it("previews an access change from the Access row as the change then releases it, and sets it by project id", async () => {
@@ -992,6 +1025,20 @@ describe("session hooks", () => {
     expect(errors).toHaveBeenCalledWith("taskbook:", expect.stringContaining("Could not find where the session new is"));
   });
 
+  it("ask Paseo where a successor is only when its predecessor has items to hand over", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const successor = { title: "new session", cwd: "/work/alpha", workspaceId: "w1" };
+    const paseo = fakePaseo({ old: "old session", new: successor }, { w1: "prj_a" }, ["w1"]);
+    const { call, hooks, watch } = start(ready(0), paseo);
+    const pushed = watch();
+    await call(setAccessRpc, { agentId: "old", access: "all" });
+    const metadata = { "paseo-continuity.predecessor": "old" };
+    await hooks.get("agent.create.after")?.({ agent: { ...hookAgent("new", metadata), ...successor } }, { paseo });
+    await settle();
+    expect(pushed.at(-1)?.sessionAccess.new).toEqual({ all: true });
+    expect(errors).not.toHaveBeenCalled();
+  });
+
   it("give interactive sessions the tools and the board's guidance, and history loads nothing", async () => {
     const { call, hooks, paseo } = start(ready(0));
     const open = hooks.get("agent.open.before");
@@ -1015,7 +1062,12 @@ describe("session hooks", () => {
     const reach = async () => (await guidance())?.match(/The task_\* tools list, search, create and update items in (.*?); task_list/)?.[1];
     const OWN_ONLY = "this session's project Web shop (WS) only";
     expect(await reach()).toBe(OWN_ONLY);
-    expect(await guidance()).toMatch(/`\/pboard KEY…`.*`\/pboard all`.*`\/pboard own`.*you cannot run these commands/);
+    expect(await guidance()).toMatch(/`\/pboard KEY…`.*each command replaces the whole access.*`\/pboard all`.*`\/pboard own`/);
+    expect(await guidance()).toMatch(/When a tool refuses, give the user the command it names; you cannot run these commands/);
+    // A /ptask that arrives as text can be refused for an item outside the access; sent again, the app runs it.
+    expect(await guidance()).toMatch(
+      /If that update is refused, tell the user what the refusal says; a `\/ptask` sent again now runs in the app/,
+    );
     expect(await guidance()).toMatch(/consists of a `\/pboard` command.*ask the user to send it again/);
     expect(await guidance()).not.toContain("across projects");
     // A widened session is told so when it opens: the access outlives the notice that announced it.
@@ -1039,9 +1091,10 @@ describe("session hooks", () => {
     await call(setAccessRpc, { agentId: "a1", access: { keys: ["BET"] } });
     await call(unlinkProjectRpc, { paseoProjectId: "prj_a" });
     expect(await guidance()).toContain(none);
-    expect(await reach()).toBe("the project this session's access adds, beta (BET)");
+    expect(await reach()).toBe("only the added project beta (BET)");
+    // Without any project, that is the state for now, which task_projects explains.
     await call(setAccessRpc, { agentId: "a1", access: "own" });
-    expect(await reach()).toBe("no project");
+    expect(await reach()).toBe("no project for now (task_projects says why and what the user can do)");
     for (const gone of ["Global items", "global", "prj_a", id, beta.id]) expect(await guidance()).not.toContain(gone);
   });
 

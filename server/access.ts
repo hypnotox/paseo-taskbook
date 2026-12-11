@@ -20,7 +20,7 @@ type Paseo = AgentToolContext["paseo"];
 
 /*
  * Confinement: what the calling session's tools may work on. A session's access is its own project
- * plus the projects the user added with `/pboard`, or every project (`/pboard all`), and its tools
+ * plus added projects (from `/pboard`, `/ptask` or a handoff), or every project (`/pboard all`), and its tools
  * reach the items of the projects the access covers and nothing else: holding an item does not put
  * it in reach. A session holds only items within its access, which the plugin keeps by refusing an
  * agent's change that would break it and, for a change on Paseo's side, by the backstop in
@@ -83,7 +83,7 @@ export async function settledAccess(
   return set || predecessor === null ? access : store.inheritAccess(predecessor, agent.id);
 }
 
-/** The projects the user added to an access, in the order they were added, archived ones too. */
+/** The projects an access adds, in the order they were added, archived ones too. */
 function addedProjects(session: SessionAccess, projects: readonly Project[]): Project[] {
   if (session.all) return [];
   return session.added.flatMap((id) => projects.find((project) => project.id === id) ?? []);
@@ -110,16 +110,16 @@ function covers(access: Access, projectId: TaskProjectId): boolean {
 
 /** What a session with neither a project nor an access beyond it is told, by the cause it has no project. */
 const strandedText = (own: NoProject, cwd: string) =>
-  `${noProjectReason(own, cwd)} Without a project, and with no project the user added, this session can reach and hold no item. ` +
+  `${noProjectReason(own, cwd)} Without a project of its own or added projects, this session can reach and hold no item. ` +
   "The user can widen it to a project by typing /pboard KEY, or to every project by typing /pboard all, or hand it an item by typing /ptask KEY; you cannot run these commands.";
 
-/**
- * The one answer every tool gives a session that has neither a project nor added projects nor
- * `all`; null for every other session.
- */
+/** Whether a session reaches no project at all: it has neither a project nor added projects nor `all`. */
+export const reachesNothing = (own: ProjectResolution, session: SessionAccess): own is NoProject =>
+  own.kind !== "linked" && !session.all && session.added.length === 0;
+
+/** The one answer every tool gives a session that reaches no project at all; null for every other session. */
 export function strandedAnswer(access: Access): string | null {
-  if (access.own.kind === "linked" || access.session.all || access.session.added.length > 0) return null;
-  return strandedText(access.own, access.cwd);
+  return reachesNothing(access.own, access.session) ? strandedText(access.own, access.cwd) : null;
 }
 
 /** Throws the one answer for a session that can reach nothing. */
@@ -260,6 +260,13 @@ export function shownProjects(access: Access): Project[] {
   return access.projects.filter((project) => covers(access, project.id));
 }
 
+/**
+ * The archived projects the session's access adds, which cover nothing until restored:
+ * `task_projects` lists them, since the commands it prints keep their keys.
+ */
+export const archivedAdded = (access: Access): Project[] =>
+  addedProjects(access.session, access.projects).filter((project) => project.archivedAt !== null);
+
 /** What `task_projects` adds for a session whose access is not `all`. */
 export const othersHidden = (access: Access) => `Other projects are not listed: this session works on these only. ${widenAny(access)}`;
 
@@ -288,9 +295,15 @@ async function otherSession(access: Access, store: TaskStore, paseo: Paseo, agen
   return { assignee: { agentId, title: found.session.title ?? null }, own, session };
 }
 
-/** How the user widens another session to `project`, which only the user can. */
-const widenOther = (other: OtherSession, projects: readonly Project[], project: Project) =>
-  `The user can widen that session to it by typing ${widenCommand(other.session, projects, project.key)} in it; you cannot run that command.`;
+/**
+ * How the user widens another session to `project`, which only the user can; with `handover`, the
+ * item it can also hand that session with `/ptask`, which adds the item's project as it is now.
+ */
+function widenOther(other: OtherSession, projects: readonly Project[], project: Project, handover?: Task): string {
+  const widen = `The user can widen that session to it by typing ${widenCommand(other.session, projects, project.key)} in it`;
+  if (!handover) return `${widen}; you cannot run that command.`;
+  return `${widen}, or hand it over by typing /ptask ${handover.key} in that session; you cannot run either command.`;
+}
 
 /**
  * The assignee `assign` names for `task`: `me`, `none`, or another session, which must reach the
@@ -313,8 +326,10 @@ export async function assigneeFor(
   if (!other) throw new Error(`No Paseo session ${wanted}.`);
   const final = target ?? projectOf(access, task);
   if (accessCovers(other.session, other.own, final)) return other.assignee;
+  // `/ptask` hands the item over where it is, so it helps only when the call does not move it.
+  const handover = final.id === task.projectId ? task : undefined;
   throw new Error(
-    `${task.key} cannot go to ${sessionText(other.assignee)}: that session cannot reach the project ${projectText(final)}. ${widenOther(other, access.projects, final)}`,
+    `${task.key} cannot go to ${sessionText(other.assignee)}: that session cannot reach the project ${projectText(final)}. ${widenOther(other, access.projects, final, handover)}`,
   );
 }
 

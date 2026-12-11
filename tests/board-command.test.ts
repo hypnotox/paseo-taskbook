@@ -123,6 +123,10 @@ describe("/pboard", () => {
   });
 });
 
+/** How a notice that released items ends: not a request, and not a cue to resume them either. */
+const RELEASED_ASIDE =
+  /This message is a notice, not a new request: do not resume the released items; continue with anything else the user asked for\.$/;
+
 describe("what /pboard tells the agent", () => {
   const ASIDE = /This message is a notice, not a new request: continue with what the user asked for, if it was waiting on this\.$/;
 
@@ -139,7 +143,9 @@ describe("what /pboard tells the agent", () => {
   it("names the items it lost and says to stop working on them, one or several", () => {
     const several = accessNotice("every project", ["BET-2", "GAM-1"]);
     expect(several).toContain("It no longer holds BET-2, GAM-1, which are outside that access: stop working on them.");
-    expect(several).toMatch(ASIDE);
+    // Released items are not to be resumed, which the plain aside could read as.
+    expect(several).toMatch(RELEASED_ASIDE);
+    expect(several).not.toMatch(ASIDE);
     expect(accessNotice("every project", ["BET-3"])).toContain(
       "It no longer holds BET-3, which is outside that access: stop working on it.",
     );
@@ -147,7 +153,8 @@ describe("what /pboard tells the agent", () => {
 });
 
 describe("what a change in the app that released items tells the agent", () => {
-  it("names the items it lost, one or several", () => {
+  it("names the items it lost, one or several, and says not to resume them", () => {
+    expect(releaseNotice("The user moved them.", ["BET-2"])).toMatch(RELEASED_ASIDE);
     expect(releaseNotice("The user moved BET-2 to the project beta.", ["BET-2"])).toContain(
       "This session no longer holds BET-2, which is outside its access now: stop working on it.",
     );

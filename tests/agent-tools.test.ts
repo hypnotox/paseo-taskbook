@@ -577,7 +577,7 @@ describe("an archived project", () => {
       "This session's folder is linked to the archived project beta; the user can restore it or link the folder to another project in the Paseo app.";
     // Without an access beyond its own project, every tool answers with the cause, and with what the user can do.
     const confined = tools(store, "/work/beta/src", "a3");
-    const answer = `${reason} Without a project, and with no project the user added, this session can reach and hold no item. The user can widen it to a project by typing /pboard KEY, or to every project by typing /pboard all, or hand it an item by typing /ptask KEY; you cannot run these commands.`;
+    const answer = `${reason} Without a project of its own or added projects, this session can reach and hold no item. The user can widen it to a project by typing /pboard KEY, or to every project by typing /pboard all, or hand it an item by typing /ptask KEY; you cannot run these commands.`;
     for (const refused of [await confined("task_list"), await confined("task_create", { title: "new" })]) {
       expect(refused).toEqual({ isError: true, text: answer });
     }
