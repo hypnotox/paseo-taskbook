@@ -512,6 +512,9 @@ export const paseoProjectsRpc = defineRpc({
   output: z.object({ projects: z.array(paseoProjectSchema) }),
 });
 
+/** Most archived items one `taskbook.archived` call returns; larger windows load in slices by offset. */
+export const ARCHIVE_MAX_LIMIT = 2000;
+
 /**
  * A page of archived items, newest archived first, and how many match in all; plus every project
  * with archived items, whatever the query and project, for the Archived view's project chips.
@@ -524,8 +527,8 @@ export const archivedTasksRpc = defineRpc({
     /** One project; null for every project. */
     projectId: taskProjectIdSchema.nullable().default(null),
     offset: z.number().int().nonnegative().default(0),
-    /** The board reloads every page it shows at once, so this allows many. */
-    limit: z.number().int().positive().max(2000).default(50),
+    /** The board reloads every page it shows at once up to this cap, then continues by offset. */
+    limit: z.number().int().positive().max(ARCHIVE_MAX_LIMIT).default(50),
   }),
   output: z.object({
     items: z.array(taskSchema),

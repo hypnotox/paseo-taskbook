@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { loadArchived } from "../client/archived.ts";
 import { ArchivedItemError, type TaskStore } from "../server/store.ts";
-import type { TaskProjectId } from "../shared/projects.ts";
-import { describeEvent, SYSTEM, type Task, USER } from "../shared/tasks.ts";
+import { type TaskProjectId, taskProjectIdSchema } from "../shared/projects.ts";
+import { ARCHIVE_MAX_LIMIT, archivedTasksRpc, describeEvent, SYSTEM, type Task, USER } from "../shared/tasks.ts";
 import { session, tempStores } from "./helpers.ts";
 
 const temp = tempStores();
@@ -175,6 +176,75 @@ describe("the archive page", () => {
     expect(unlinked.items.map((item) => item.title)).toEqual(["apple inbox"]);
     // The projects stay complete while the query narrows the page.
     expect((await store.archived({ query: "banana", projectId: alpha, offset: 0, limit: 10 })).projectIds).toHaveLength(3);
+  });
+
+  it("loads past the RPC per-call limit in offset slices and deduplicates shifts across slices", async () => {
+    const alpha = taskProjectIdSchema.parse("tp_alpha");
+    const calls: { offset: number; limit: number }[] = [];
+    const total = ARCHIVE_MAX_LIMIT + 75;
+    const makeTask = (id: number): Task => ({
+      id,
+      kind: "task",
+      key: `ALP-${id}`,
+      number: id,
+      formerPlaces: [],
+      formerKeys: [],
+      title: `task ${id}`,
+      description: "",
+      status: "done",
+      projectId: alpha,
+      projectName: "alpha",
+      parentId: null,
+      produced: [],
+      assignee: null,
+      releasedFrom: null,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+      attachments: [],
+      archivedAt: "2026-12-02T00:00:00.000Z",
+      progress: null,
+    });
+    const all = Array.from({ length: total }, (_, index) => makeTask(index + 1));
+
+    const loaded = await loadArchived(async (offset, limit) => {
+      // Every slice must satisfy the RPC schema's per-call limit.
+      const parsed = archivedTasksRpc.input.parse({ query: "", projectId: null, offset, limit });
+      calls.push({ offset: parsed.offset, limit: parsed.limit });
+      return { items: all.slice(parsed.offset, parsed.offset + parsed.limit), total, projectIds: [alpha] };
+    }, ARCHIVE_MAX_LIMIT + 50);
+
+    expect(calls).toEqual([
+      { offset: 0, limit: ARCHIVE_MAX_LIMIT },
+      { offset: ARCHIVE_MAX_LIMIT, limit: 50 },
+    ]);
+    expect(loaded.items).toHaveLength(ARCHIVE_MAX_LIMIT + 50);
+    expect(loaded.total).toBe(total);
+    expect(loaded.projectIds).toEqual([alpha]);
+
+    // If a new archived item shifts the window between slices, overlapping ids are not duplicated.
+    let slice = 0;
+    const shifted = await loadArchived(
+      async (offset, limit) => {
+        slice += 1;
+        const start = slice === 2 ? offset - 1 : offset;
+        return { items: all.slice(start, start + limit), total, projectIds: [alpha] };
+      },
+      5,
+      { chunkSize: 3 },
+    );
+    expect(shifted.items.map((item) => item.id)).toEqual([1, 2, 3, 4]);
+
+    // Cancelling stops before requesting subsequent slices.
+    let fetched = 0;
+    await loadArchived(
+      async (offset, limit) => {
+        fetched += 1;
+        return { items: all.slice(offset, offset + limit), total, projectIds: [alpha] };
+      },
+      10,
+      { chunkSize: 3, cancelled: () => fetched >= 1 },
+    );
+    expect(fetched).toBe(1);
   });
 });
 

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { TaskProjectId } from "../shared/projects";
-import type { Task } from "../shared/tasks";
+import { ARCHIVE_MAX_LIMIT, type Task } from "../shared/tasks";
 import { archivedTasks } from "./store";
 
 /** Items per "Load more". */
@@ -25,6 +25,39 @@ export interface ArchivedItems extends ArchivedPage {
 }
 
 /**
+ * Loads up to `count` archived items starting from offset 0 in slices of at most `chunkSize`
+ * (default `ARCHIVE_MAX_LIMIT`), so browsing past the RPC's per-call limit keeps working without
+ * hitting validation or duplicating items if the archive shifts between slices.
+ */
+export async function loadArchived(
+  fetchPage: (offset: number, limit: number) => Promise<ArchivedPage>,
+  count: number,
+  options: { chunkSize?: number; cancelled?: () => boolean } = {},
+): Promise<ArchivedPage> {
+  const chunkSize = options.chunkSize ?? ARCHIVE_MAX_LIMIT;
+  const items: Task[] = [];
+  const seen = new Set<number>();
+  let total = 0;
+  let projectIds: readonly TaskProjectId[] = [];
+  let offset = 0;
+  while (offset < count) {
+    if (options.cancelled?.()) break;
+    const take = Math.min(chunkSize, count - offset);
+    const page = await fetchPage(offset, take);
+    total = page.total;
+    projectIds = page.projectIds;
+    for (const item of page.items) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      items.push(item);
+    }
+    offset += take;
+    if (page.items.length < take || offset >= total) break;
+  }
+  return { items, total, projectIds };
+}
+
+/**
  * The archived items matching `query` in one project or in every project (null), loaded from the
  * daemon while `active`. Loads again when `version` changes, such as on each push of the board,
  * so items changed or brought back elsewhere show as they are now.
@@ -41,9 +74,11 @@ export function useArchived(active: boolean, query: string, projectId: TaskProje
     if (!active) return;
     let live = true;
     setLoading(true);
-    // The loaded pages are read again as one, so a change elsewhere cannot leave gaps or doubles.
+    // The loaded pages are read again from offset 0 in slices within the RPC's per-call limit.
     const timer = setTimeout(() => {
-      archivedTasks(query, projectId, 0, limit)
+      loadArchived((offset, pageLimit) => archivedTasks(query, projectId, offset, pageLimit), limit, {
+        cancelled: () => !live,
+      })
         .then((next) => {
           if (!live) return;
           setPage(next);
