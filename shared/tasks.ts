@@ -62,7 +62,7 @@ export const OPEN_NOTE_STATUSES: readonly ItemStatus[] = ["open"];
 export const isUnfinished = (item: Pick<Task, "kind" | "status">) =>
   (item.kind === "note" ? OPEN_NOTE_STATUSES : UNFINISHED_STATUSES).includes(item.status);
 
-/** Statuses an item ends in: the ones it is archived in after a while. */
+/** Statuses an item ends in: the ones the plugin archives it in after a while. */
 const FINAL_STATUSES: readonly ItemStatus[] = ["done", "cancelled", "processed", "discarded"];
 export const isFinal = (item: Pick<Task, "status">) => FINAL_STATUSES.includes(item.status);
 
@@ -150,11 +150,12 @@ const taskSchema = z.object({
   /** Files attached to the item, oldest first. Adding or removing one leaves `updatedAt` alone. */
   attachments: z.array(attachmentSchema),
   /**
-   * When the plugin archived the item, which is then in a final status (`isFinal`) and left out of
-   * the board's normal views and the pushed snapshot. Null while it is on the board.
+   * When the item was archived: by the plugin once it sat in a final status (`isFinal`), or by the
+   * user in any status. It is then left out of the board's normal views and the pushed snapshot,
+   * and read-only until the user restores it. Null while it is on the board.
    */
   archivedAt: z.string().nullable(),
-  /** An epic's progress over all its tasks, archived ones too (`progressOf`); null for tasks and notes. */
+  /** An epic's progress over its tasks, archived ones too (`progressOf`); null for tasks and notes. */
   progress: z.object({ done: z.number().int().nonnegative(), total: z.number().int().nonnegative() }).nullable(),
 });
 export type Task = z.infer<typeof taskSchema>;
@@ -169,7 +170,8 @@ export const refOf = ({ id, key, title }: Pick<Task, "id" | "key" | "title">): I
  * item imported from the `tasks.json` of versions before SQLite and is no longer written. `undone`
  * reverted an earlier event in versions that had Undo: it is read and shown, never written.
  * `attached` and `detached` add or remove a file; `archived` is the plugin archiving a finished
- * item, and `restored` the user bringing an archived item back with its status unchanged.
+ * item or the user archiving any item, which also releases it, and `restored` the user bringing
+ * an archived item back with its status unchanged.
  * `released` is an item let go when its session was archived, which the session continuing it can
  * take back (`releasedFrom`), or when its project was archived, which nobody can.
  */
@@ -213,7 +215,11 @@ export const changesSchema = z
     releasedFrom: change(z.string().nullable()),
     /** The file an `attached` event added (old null) or a `detached` event removed (new null). */
     attachment: change(z.object({ id: itemId, name: z.string() }).nullable()),
-    /** Set by an `archived` event; back to null when Restore, a status that is not final or `/ptask` brings the item back. */
+    /**
+     * Set by an `archived` event and back to null by a `restored` one. Events from versions where a
+     * status change or `/ptask` took an item out of the archive hold the null in an `updated` or
+     * `claimed` event.
+     */
     archivedAt: change(z.string().nullable()),
   })
   .partial();
@@ -355,7 +361,7 @@ export const restoreProjectRpc = defineRpc({
 /**
  * `/ptask <key>`: assigns the item to the session and sets a task or epic in progress, in one
  * write. Fails without changing anything when the key is unknown, when another session holds the
- * item and `takeover` is false, or when the item's project is archived.
+ * item and `takeover` is false, or when the item or its project is archived (`archived`).
  */
 export const claimTaskRpc = defineRpc({
   name: "taskbook.claim",
@@ -381,6 +387,16 @@ export const taskHistoryRpc = defineRpc({
   name: "taskbook.history",
   input: z.object({ id: z.number().int() }),
   output: z.object({ events: z.array(taskEventSchema) }),
+});
+
+/**
+ * Archives an item in any status: it leaves the board with its status unchanged, is released from
+ * the session that holds it, and is read-only until it is restored. Fails for an archived item.
+ */
+export const archiveTaskRpc = defineRpc({
+  name: "taskbook.archive",
+  input: z.object({ id: z.number().int() }),
+  output: taskSchema,
 });
 
 /** Brings an archived item back to the board with its status unchanged; fails for an item that is not archived. */
@@ -634,11 +650,13 @@ export function byRecent(a: Task, b: Task): number {
 export const childrenOf = (epic: Pick<Task, "id">, items: readonly Task[]) => items.filter((item) => item.parentId === epic.id);
 
 /**
- * An epic's progress: its done tasks out of all its tasks except cancelled ones. `items` must hold
- * the archived tasks too; clients, which lack them, read `Task.progress` instead.
+ * An epic's progress: its done tasks out of all its tasks except cancelled ones and those archived
+ * in a status that is not final, which are neither done nor open work. `items` must hold the
+ * archived tasks too; clients, which lack them, read `Task.progress` instead.
  */
 export function progressOf(epic: Pick<Task, "id">, items: readonly Task[]): { done: number; total: number } {
-  const counted = childrenOf(epic, items).filter((item) => item.status !== "cancelled");
+  const shelved = (item: Task) => item.archivedAt !== null && !isFinal(item);
+  const counted = childrenOf(epic, items).filter((item) => item.status !== "cancelled" && !shelved(item));
   return { done: counted.filter((item) => item.status === "done").length, total: counted.length };
 }
 
@@ -763,7 +781,8 @@ export function describeEvent(event: TaskEvent, keyOf: KeyOf): string {
   if (event.type === "released") return `released: its ${changes.releasedFrom?.new ? "session" : "project"} was archived`;
   if (event.type === "attached") return `attached ${changes.attachment?.new?.name ?? "a file"}`;
   if (event.type === "detached") return `removed attachment ${changes.attachment?.old?.name ?? "a file"}`;
-  if (event.type === "archived") return "archived";
+  // The user's Archive also releases the item; the plugin's archive of a finished item does not.
+  if (event.type === "archived") return changes.assignee?.new === null ? "archived, unassigned" : "archived";
   if (event.type === "restored") return "restored from the archive";
   const parts: string[] = [];
   if (changes.kind) parts.push(`${KIND_LABEL[changes.kind.old].toLowerCase()} → ${KIND_LABEL[changes.kind.new].toLowerCase()}`);

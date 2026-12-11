@@ -5,6 +5,7 @@ import { Pressable, Text, View } from "react-native";
 import { type TaskProjectId, taskProjectIdSchema } from "../shared/projects";
 import { type ItemStatus, isUnfinished, KIND_LABEL, matchesText, STATUS_LABEL, type Task } from "../shared/tasks";
 import { type ArchivedItems, useArchived } from "./archived";
+import { openItemFate } from "./item-archive";
 import { NewItemEditor } from "./new-item";
 import { NewProjectForm } from "./project-forms";
 import { existingProject } from "./projects";
@@ -101,16 +102,17 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
 
   // An archived item is not on the board: it comes from the loaded archive, or as it was last read.
   const openItem = editing && "id" in editing ? editing : null;
-  const editingTask = openItem
-    ? (board.tasks.find((t) => t.id === openItem.id) ?? archived.items.find((t) => t.id === openItem.id) ?? openItem)
-    : null;
-  // An item that left the board while open was archived or deleted elsewhere, or its project was
-  // archived, which reads as deleted here: ask the daemon which.
-  // Until it answers, the editor stays on the item as it was opened.
-  const left =
-    openItem && openItem.archivedAt === null && board.status === "ready" && !board.tasks.some((t) => t.id === openItem.id)
-      ? openItem
-      : null;
+  const onBoard = openItem ? board.tasks.find((t) => t.id === openItem.id) : undefined;
+  const editingTask = openItem ? (onBoard ?? archived.items.find((t) => t.id === openItem.id) ?? openItem) : null;
+  const fate = openItem ? openItemFate(openItem, onBoard !== undefined, board.status === "ready") : "same";
+  // A restored item is on the board again: the panel takes that copy, so that its next archive is noticed.
+  useEffect(() => {
+    if (fate === "returned" && onBoard) setEditing(onBoard);
+  }, [fate, onBoard]);
+  // An item that left the board while open was archived or deleted, here or elsewhere, or its
+  // project was archived, which reads as deleted here: ask the daemon which.
+  // Until it answers, the panel stays on the item as it was opened.
+  const left = fate === "left" ? openItem : null;
   // biome-ignore lint/correctness/useExhaustiveDependencies: asks once per item that left the board, not on every render.
   useEffect(() => {
     if (!left) return;
@@ -325,8 +327,8 @@ function ArchivedList(props: {
   return (
     <View style={{ gap: 6, marginTop: 6 }}>
       <Text style={muted}>
-        Done, cancelled, processed and discarded items leave the board after the days set in Settings → Plugins → Taskbook. Setting a status
-        that is not final brings one back.
+        Done, cancelled, processed and discarded items leave the board after the days set in Settings → Plugins → Taskbook, and Archive in
+        an item's view takes any item off it. Archived items are read-only until Restore in their view puts them back.
       </Text>
       {archived.error ? <Text style={{ fontSize: 12, color: colors.statusDanger }}>{archived.error}</Text> : null}
       {!archived.error && archived.items.length === 0 ? (

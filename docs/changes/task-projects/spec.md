@@ -107,7 +107,7 @@ A session can always read, change, move into its own project, attach to, release
 ### Items
 
 - The apps have an Archive action for an item in any status. The item keeps its status and is released, and no successor inherits it.
-- Only the Restore action brings an archived item back to the board, whether it was archived by hand or automatically. Until then the item is read-only: the apps and the agents' tools refuse to change it, and no session can take it, so an archived item is held by nobody. The user can still delete it in the apps. `/ptask` and `task_update` on one answer that the user can restore it in the app.
+- Only the Restore action brings an archived item back to the board, whether it was archived by hand or automatically. Until then the item is read-only: the apps and the agents' tools refuse to change it, and no session can take it. An item archived by hand is held by nobody; one the automatic archive took keeps the assignee it had. The user can still delete it in the apps. `/ptask` and `task_update` on one answer that the user can restore it in the app.
 - Restore keeps the status. A restored item in a final status is archived again by the automatic archive after the set days, counted from the restore.
 - The automatic archive of finished items is unchanged.
 - An epic's progress leaves out its tasks that are archived in a status that is not final.

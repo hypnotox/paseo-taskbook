@@ -26,7 +26,7 @@ paths:
 
 - Every read goes to the database, inside one transaction, so a concurrent `sqlite3` edit is seen whole and agents' tools see hand edits at once.
 - Every change runs in one synchronous `BEGIN IMMEDIATE` transaction, so changes never interleave, also across connections. No write asks Paseo for anything, so none waits on it. The busy timeout is 1 second: `node:sqlite` waits synchronously and blocks the plugin's thread meanwhile.
-- After a change that wrote anything, listeners get the snapshot the apps receive (`watchTasks`): every project with its links, archived projects too, every item on the board, and the agent ids of the sessions that have the grant (`grantedSessions`). Archived items stay out, so the push does not grow with them; only the archived epics of tasks on the board go along as `archivedEpics` (id, key, title). The items of archived projects stay out as well, and `archivedProjects` counts them per project. Each epic's `progress` is counted over all its tasks, archived ones too, because clients lack them.
+- After a change that wrote anything, listeners get the snapshot the apps receive (`watchTasks`): every project with its links, archived projects too, every item on the board, and the agent ids of the sessions that have the grant (`grantedSessions`). Archived items stay out, so the push does not grow with them; only the archived epics of tasks on the board go along as `archivedEpics` (id, key, title). The items of archived projects stay out as well, and `archivedProjects` counts them per project. Each epic's `progress` is counted by the daemon over its tasks, archived ones too, because clients lack them (`progressOf`: done tasks out of all but the cancelled ones and those archived in a status that is not final).
 - A new database is built under a temporary name, then renamed into place, so a failed creation leaves nothing behind. It has no projects.
 
 ## Projects and links
@@ -77,7 +77,7 @@ The code (`validate` and friends in `server/store.ts`) keeps these, and a hand e
 - `parent_id` is set only on a task and names an epic in the same project.
 - `item_links` go from a note to tasks and epics.
 - `next_task` and `next_note` only grow, so numbers are never reused.
-- `archived_at` is set only on an item in a final status. Clearing it by hand puts the item back until the next hourly check; use Restore in the apps or set a status instead.
+- An item whose `archived_at` is set changes only through Restore or the user's delete, apart from what the plugin does itself ([Archive](#archive)). Its status can be any: `archived_at` is not tied to a final one. Clearing the column by hand puts the item back on the board, and an item in a final status is archived again at the next hourly check, so use Restore in the apps instead. Setting it by hand skips the release that Archive in the apps does.
 - An attachment's file is at `attachments/<item id>/<attachment id>-<safe name>`. The rule in `server/attachments.ts` must not change, or files stored under the old one are lost.
 
 ## History
@@ -88,20 +88,32 @@ The code (`validate` and friends in `server/store.ts`) keeps these, and a hand e
 - The event types are `EVENT_TYPES` in `shared/tasks.ts`. The plugin writes no `undone` event, but a database can hold them, so the type stays readable and is shown in the history.
 - Archiving, Restore, a release and a handoff leave `updatedAt` alone, so they do not reorder "newest change first". Attaching leaves it alone too, so a restored draft does not read as overtaken.
 - A `released` event that sets `releasedFrom` is a session's archive; one that does not is a project's archive, written as the user's change. `describeEvent` words them apart by that field.
+- An `archived` event by `system` is the automatic archive; one by the user is Archive in the apps, which also holds the release when the item was held (`archived, unassigned`).
+- `archivedAt` goes back to null only in a `restored` event. Databases from versions where a status change or `/ptask` took an item out of the archive hold that in `updated` and `claimed` events, which `archiveDue` and the history still read.
 
 ## Archive
 
-`server/archive.ts` decides which items are due: on the board, in a final status, for at least the set days since the latest event that set the current status or brought the item back from the archive, falling back to `updatedAt` for an item created in a final status. `archive(now, days)` takes the clock as an argument.
+An item is archived in two ways, and both leave its status and `updatedAt` alone:
 
-An archived item comes back in three ways. `restore` clears `archived_at` and keeps the status, as a `restored` event by the user, and fails for an item that is not archived; a restored item in a final status is due again the set days after that event. Any change that leaves a final status clears `archived_at` in the same event. `/ptask`'s claim brings a note back explicitly, since it keeps the note's status.
+- **Automatically.** `server/archive.ts` decides which items are due: on the board, in a final status, for at least the set days since the latest event that set the current status or brought the item back from the archive, falling back to `updatedAt` for an item created in a final status. `archive(now, days)` takes the clock as an argument and keeps the item's assignee.
+- **By hand.** `archiveItem` archives an item in any status as the user's `archived` event, and in the same event clears `assignee` and `released_from`, so `inherit` finds nothing for a session that continues the holder. It fails for an item that is archived already. Agents have no tool for it.
+
+**Only `restore` clears `archived_at`.** It keeps the status, writes a `restored` event by the user, and fails for an item that is not archived; a restored item in a final status is due again the set days after that event. `commit` writes `archivedAt` as it is given, so no other change takes an item out of the archive.
+
+**An archived item is read-only until restored, and the store owns that** for the apps and for agents alike, beside the guard for archived projects:
+
+- `writable` throws `ArchivedItemError`, which holds the one wording of the refusal, for every change a user or an agent asks for and for every take: `update` whatever the patch, `assign` and unassigning, `claim` (`/ptask`), `attach`, `detach`, and `delete` by an agent. A new change to items must pass it, through `changeable` when it names the item by id.
+- **The user's Archive, Restore and delete** pass only the archived-project guard (`reachable`).
+- **What the plugin does itself applies to archived items and leaves them archived:** `release` when a session is archived, `inherit` for the session that continues it, the release in `archiveProject`, and an epic's deletion or move taking it from its tasks (`unparentChildren`). These call `commit` directly.
+- Reads are unchanged: `get`, `resolve`, `list`, `archived` and `related` hand out archived items, and a change to another item can name one, as a note's produced item or a task's epic.
 
 ### Archived projects
 
 Archiving is a state of the project (`boards.archived_at`), not of its items: each item keeps its own `archived_at`, so `restoreProject` brings back what was on the board before. Projects have no history, so neither call writes an event of its own. While a project is archived:
 
-- **Its items are out of reach, and the store owns that** for the apps and for agents alike. Every change to one (`update`, `assign`, `claim`, `attach`, `detach`, `delete`, `restore`), a new item in the project and a move into it throw `ArchivedProjectError`, which holds the one wording of the refusal. `resolve` throws it for a key of one of its items, judged by the project the item is in now, not by the key it was named with.
+- **Its items are out of reach, and the store owns that** for the apps and for agents alike. Every change to one (`update`, `assign`, `claim`, `attach`, `detach`, `delete`, `archiveItem`, `restore`), a new item in the project and a move into it throw `ArchivedProjectError`, which holds the one wording of the refusal. `resolve` throws it for a key of one of its items, judged by the project the item is in now, not by the key it was named with.
 - **Every read that lists items leaves them out** (`inReach`): the snapshot, `list`, `archived` with its project ids, `related`, and `get`, which answers null. The project itself stays in `projects()` and in the snapshot.
-- **Its held items were released for good.** `archiveProject` clears `assignee` and `released_from` on each of its items in the same transaction, as one `released` event per item, so `inherit` finds nothing for a session that continues another.
+- **Its held items were released for good.** `archiveProject` clears `assignee` and `released_from` on each of its items, archived ones too, in the same transaction, as one `released` event per item, so `inherit` finds nothing for a session that continues another.
 - **Its links, name and keys stay.** A folder linked to it can be linked to another project, which moves the link as any link moves; restoring returns the project with the links it still has.
 - **The automatic archive skips its items.** Their days keep counting from their own events, so an item that came due meanwhile is archived at the first check after the restore.
 

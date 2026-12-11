@@ -5,12 +5,14 @@ import { DatabaseSync } from "node:sqlite";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { attachSearchRpc } from "../shared/attach.ts";
-import { uploadBeginRpc } from "../shared/attachments.ts";
+import { removeAttachmentRpc, uploadBeginRpc, uploadChunkRpc, uploadFinishRpc } from "../shared/attachments.ts";
 import type { PaseoProject, Project } from "../shared/projects.ts";
 import {
   type ArchivedProjectCounts,
   archivedTasksRpc,
   archiveProjectRpc,
+  archiveTaskRpc,
+  assignTaskRpc,
   claimTaskRpc,
   createProjectRpc,
   createTaskRpc,
@@ -274,6 +276,58 @@ describe("requests from the apps", () => {
     await changeSettings(ready(14));
     expect((await call<{ task: Task }>(getTaskRpc, { id: task.id })).task.archivedAt).toBeNull();
     await expect(call(restoreTaskRpc, { id: task.id })).rejects.toThrow(/is not archived/);
+  });
+
+  it("archive an item by hand as the user's change, refuse every change and take of it until Restore, and still delete it", async () => {
+    const { call, inbox, watch } = start(ready(0));
+    const pushed = watch();
+    const task = await call<Task>(createTaskRpc, { title: "shelved", status: "todo", projectId: await inbox() });
+    const holder = { agentId: "a1", title: "first session" };
+    await call(assignTaskRpc, { id: task.id, assignee: holder });
+    const upload = async () => {
+      const { uploadId } = await call<{ uploadId: string }>(uploadBeginRpc, { taskId: task.id, name: "f.png", mime: "image/png", size: 3 });
+      await call(uploadChunkRpc, { uploadId, seq: 0, data: Buffer.from("png").toString("base64") });
+      return call<{ id: number }>(uploadFinishRpc, { uploadId, thumbnail: null });
+    };
+    const attachment = await upload();
+
+    const archived = await call<Task>(archiveTaskRpc, { id: task.id });
+    expect([archived.status, archived.assignee, archived.releasedFrom, archived.archivedAt !== null]).toEqual(["todo", null, null, true]);
+    await settle();
+    expect(pushed.at(-1)?.tasks).toEqual([]);
+    const { events } = await call<{ events: TaskEvent[] }>(taskHistoryRpc, { id: task.id });
+    expect(events[0]).toMatchObject({ type: "archived", actor: { kind: "user" } });
+    const page = await call<{ items: Task[] }>(archivedTasksRpc, { query: "", projectId: null, offset: 0, limit: 10 });
+    expect(page.items.map((item) => [item.key, item.status])).toEqual([["T-1", "todo"]]);
+
+    const readOnly = "T-1 is archived and read-only until it is restored; the user can restore it in the Paseo app.";
+    const refused: [string, () => Promise<unknown>][] = [
+      ["a field", () => call(updateTaskRpc, { id: task.id, patch: { title: "renamed" } })],
+      ["a status", () => call(updateTaskRpc, { id: task.id, patch: { status: "in_progress" } })],
+      ["assign", () => call(assignTaskRpc, { id: task.id, assignee: holder })],
+      ["unassign", () => call(assignTaskRpc, { id: task.id, assignee: null })],
+      ["attach", upload],
+      ["detach", () => call(removeAttachmentRpc, { taskId: task.id, attachmentId: attachment.id })],
+    ];
+    for (const [what, change] of refused)
+      await expect(change().catch((err: Error) => [what, err.message])).resolves.toEqual([what, readOnly]);
+    await expect(call(archiveTaskRpc, { id: task.id })).rejects.toThrow("T-1 is archived already.");
+    // `/ptask T-1`: the answer is for the user, who can restore it.
+    expect(await call(claimTaskRpc, { ref: "T-1", assignee: holder, takeover: true })).toEqual({
+      ok: false,
+      reason: "archived",
+      message: "T-1 is archived. Restore it from its view, under Archived on the task board, to take it.",
+    });
+    const stored = (await call<{ task: Task }>(getTaskRpc, { id: task.id })).task;
+    expect([stored.title, stored.status, stored.assignee, stored.attachments.length]).toEqual(["shelved", "todo", null, 1]);
+    expect((await call<{ events: TaskEvent[] }>(taskHistoryRpc, { id: task.id })).events).toHaveLength(events.length);
+
+    const restored = await call<Task>(restoreTaskRpc, { id: task.id });
+    expect([restored.status, restored.archivedAt]).toEqual(["todo", null]);
+    expect(await call(claimTaskRpc, { ref: "T-1", assignee: holder, takeover: false })).toMatchObject({ ok: true });
+    await call(archiveTaskRpc, { id: task.id });
+    expect(await call(deleteTaskRpc, { id: task.id })).toEqual({ deleted: true });
+    expect((await call<{ task: Task | null }>(getTaskRpc, { id: task.id })).task).toBeNull();
   });
 
   it("record the user as the actor", async () => {

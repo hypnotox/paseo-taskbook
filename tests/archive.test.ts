@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { TaskStore } from "../server/store.ts";
+import { ArchivedItemError, type TaskStore } from "../server/store.ts";
 import type { TaskProjectId } from "../shared/projects.ts";
 import { describeEvent, SYSTEM, type Task, USER } from "../shared/tasks.ts";
 import { session, tempStores } from "./helpers.ts";
@@ -65,6 +65,7 @@ describe("archiving", () => {
     const { store, inbox } = await temp.board();
     const task = await store.create({ title: "old", status: "done", projectId: inbox }, USER);
     await store.create({ title: "current", projectId: inbox }, USER);
+    await store.assign(task.id, session("a1"), false, USER);
     const pushed: number[] = [];
     store.onChange((snapshot) => pushed.push(snapshot.tasks.length));
 
@@ -75,8 +76,8 @@ describe("archiving", () => {
     expect((await store.resolve("T-1"))?.id).toBe(task.id);
     expect(await store.list()).toHaveLength(2);
 
-    // A change to an archived item is pushed too.
-    await store.update(task.id, { title: "older" }, USER);
+    // A change to an archived item is pushed too: here the plugin's own, as its holder's session ends.
+    await store.release("a1");
     expect(pushed).toEqual([1, 1]);
   });
 });
@@ -88,33 +89,30 @@ describe("leaving the archive", () => {
     return task;
   }
 
-  it("happens with a status that is not final, in the same event", async () => {
+  it("does not happen with a status change, to a final status or another: the change is refused", async () => {
     const { store, inbox } = await temp.board();
     const task = await archivedTask(store, inbox);
-    const reopened = await store.update(task.id, { status: "todo" }, USER);
-    expect(reopened.archivedAt).toBeNull();
-    const [change] = await store.history(task.id);
-    expect(change?.changes.status).toEqual({ old: "done", new: "todo" });
-    expect(change?.changes.archivedAt?.new).toBeNull();
+    for (const status of ["todo", "cancelled"] as const) {
+      await expect(store.update(task.id, { status }, USER)).rejects.toBeInstanceOf(ArchivedItemError);
+    }
+    const stored = await store.get(task.id);
+    expect([stored?.status, stored?.archivedAt !== null]).toEqual(["done", true]);
+    expect((await store.history(task.id)).map((event) => event.type)).toEqual(["archived", "created"]);
   });
 
-  it("does not happen when the status moves between final ones", async () => {
-    const { store, inbox } = await temp.board();
-    const task = await archivedTask(store, inbox);
-    expect((await store.update(task.id, { status: "cancelled" }, USER)).archivedAt).not.toBeNull();
-  });
-
-  it("happens when /ptask claims a task or a note", async () => {
+  it("does not happen when /ptask claims a task or a note: the claim is refused", async () => {
     const { store, inbox } = await temp.board();
     const task = await archivedTask(store, inbox);
     const note = await store.create({ title: "note", kind: "note", status: "processed", projectId: inbox }, USER);
     await store.archive(after(Date.now(), 15), 14);
-    expect((await store.claim(task.key, session("a1"), false, USER)).archivedAt).toBeNull();
-    const claimedNote = await store.claim(note.key, session("a1"), false, USER);
-    expect([claimedNote.archivedAt, claimedNote.status]).toEqual([null, "processed"]);
+    for (const item of [task, note]) {
+      await expect(store.claim(item.key, session("a1"), false, USER)).rejects.toBeInstanceOf(ArchivedItemError);
+      const stored = await store.get(item.id);
+      expect([stored?.status, stored?.assignee, stored?.archivedAt !== null]).toEqual([item.status, null, true]);
+    }
   });
 
-  it("happens with Restore, which keeps the status, is the user's change and restarts the wait", async () => {
+  it("happens only with Restore, which keeps the status, is the user's change and restarts the wait", async () => {
     const { store, inbox } = await temp.board();
     const task = await store.create({ title: "finished long ago", projectId: inbox }, USER);
     await store.update(task.id, { status: "done" }, USER);

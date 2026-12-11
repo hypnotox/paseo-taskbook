@@ -114,7 +114,9 @@ describe("task_read", () => {
     const call = tools(store);
     await call("task_create", { title: "old", status: "done" });
     await store.archive(new Date(Date.now() + 15 * 24 * 60 * 60 * 1000), 14);
-    expect((await call("task_read", { key: "ALP-1" })).text).toMatch(/\narchived: .*off the board/);
+    expect((await call("task_read", { key: "ALP-1" })).text).toMatch(
+      /\narchived: \S+ \(off the board and read-only; the user can restore it in the Paseo app\)\n/,
+    );
   });
 });
 
@@ -362,6 +364,103 @@ describe("task_attach", () => {
     ]) {
       expect((await call("task_attach", input)).isError).toBe(true);
     }
+  });
+});
+
+describe("an archived item", () => {
+  const readOnly = (key: string) => `${key} is archived and read-only until it is restored; the user can restore it in the Paseo app.`;
+
+  /**
+   * The session's project alpha with a task `ALP-1` the user archived while it was in Todo, a done
+   * task `ALP-2` the automatic archive took while the session held it, an epic `ALP-3`, a task
+   * `ALP-4` and a note `ALP-n1` on the board, and a note `ALP-n2` the user archived while open.
+   */
+  async function archivedItems() {
+    const board = await temp.board();
+    const { store } = board;
+    const call = tools(store);
+    await call("task_create", { title: "shelved", status: "todo" });
+    await call("task_create", { title: "finished", status: "done" });
+    await call("task_create", { title: "epic", kind: "epic" });
+    await call("task_create", { title: "current" });
+    await call("task_create", { title: "idea", kind: "note" });
+    await call("task_create", { title: "old idea", kind: "note" });
+    await call("task_update", { key: "ALP-2", assign: "me" });
+    writeFileSync(join(temp.dir, "shot.png"), "png");
+    await call("task_attach", { key: "ALP-1", path: join(temp.dir, "shot.png") });
+    for (const key of ["ALP-1", "ALP-n2"]) await store.archiveItem((await store.resolve(key))?.id ?? 0, USER);
+    await store.archive(new Date(Date.now() + 15 * 24 * 60 * 60 * 1000), 14);
+    return { ...board, call };
+  }
+
+  const written = () => {
+    const db = temp.sqlite();
+    return [db.prepare("SELECT count(*) AS n FROM events").get()?.n, db.prepare("SELECT count(*) AS n FROM items").get()?.n];
+  };
+
+  it("is listed with archived in any status, found by search and read by key, and left out of the board's lists", async () => {
+    const { call } = await archivedItems();
+    expect((await call("task_list", { status: ["todo", "done"] })).text).toMatch(/^Nothing/);
+    expect((await call("task_list", { mine: true, status: ["done"] })).text).toMatch(/^Nothing/);
+
+    const archived = await call("task_list", { archived: true });
+    expect(archived.text).toMatch(/^2 items: archived, task\/epic, project alpha, status any\n/);
+    expect(archived.text).toMatch(/ALP-1 \[todo\] shelved .* archived \d{4}-\d\d-\d\d/);
+    expect(archived.text).toMatch(/ALP-2 \[done\] finished .* archived /);
+    expect((await call("task_list", { archived: true, status: ["todo"] })).text).toMatch(/^1 item: .*\nALP-1 /);
+    expect((await call("task_list", { archived: true, kind: "note" })).text).toMatch(/^1 item: .*\nALP-n2 \[open\] \(note\) old idea/);
+
+    expect((await call("task_search", { query: "shelved" })).text).toMatch(/ALP-1 \[todo\] shelved .* archived /);
+    const read = await call("task_read", { key: "ALP-1" });
+    expect(read.isError).toBe(false);
+    expect(read.text).toMatch(/^ALP-1: shelved\nkind: task\nstatus: todo\narchived: \S+ \(off the board and read-only; /);
+    expect(read.text).toContain("shot.png");
+  });
+
+  it("refuses every change, take and delete from the tools, saying that the user can restore it, and changes nothing", async () => {
+    const { store, call } = await archivedItems();
+    const before = written();
+    const attempts: [string, Record<string, unknown>, string][] = [
+      ["task_update", { key: "ALP-1", title: "renamed" }, "ALP-1"],
+      ["task_update", { key: "ALP-1", description: "more" }, "ALP-1"],
+      ["task_update", { key: "ALP-1", status: "in_progress" }, "ALP-1"],
+      ["task_update", { key: "ALP-1", status: "done" }, "ALP-1"],
+      ["task_update", { key: "ALP-1", kind: "epic" }, "ALP-1"],
+      ["task_update", { key: "ALP-1", parent: "ALP-3" }, "ALP-1"],
+      ["task_update", { key: "ALP-1", assign: "me" }, "ALP-1"],
+      ["task_update", { key: "ALP-1", assign: "me", status: "in_progress" }, "ALP-1"],
+      ["task_update", { key: "ALP-1", assign: "a2", takeover: true }, "ALP-1"],
+      ["task_update", { key: "ALP-2", status: "review" }, "ALP-2"],
+      ["task_update", { key: "ALP-2", assign: "none" }, "ALP-2"],
+      ["task_update", { key: "ALP-n2", produced: ["ALP-4"], status: "processed" }, "ALP-n2"],
+      ["task_update", { key: "ALP-n2", assign: "me" }, "ALP-n2"],
+      ["task_attach", { key: "ALP-1", path: join(temp.dir, "shot.png") }, "ALP-1"],
+      ["task_delete", { key: "ALP-1" }, "ALP-1"],
+      ["task_delete", { key: "ALP-2" }, "ALP-2"],
+    ];
+    for (const [tool, input, named] of attempts) {
+      const refused = await call(tool, input);
+      expect([tool, input, refused]).toEqual([tool, input, { isError: true, text: readOnly(named) }]);
+    }
+    expect(written()).toEqual(before);
+
+    // Moving one needs the grant to name another project, and is refused all the same.
+    await store.setGrant("a1", true);
+    expect(await call("task_update", { key: "ALP-1", project: "beta" })).toEqual({ isError: true, text: readOnly("ALP-1") });
+    expect((await store.resolve("ALP-1"))?.key).toBe("ALP-1");
+  });
+
+  it("can still be named by an item on the board, and takes changes again once the user restored it", async () => {
+    const { store, call } = await archivedItems();
+    // Naming an archived item changes the item that names it, not the archived one.
+    expect((await call("task_update", { key: "ALP-n1", produced: ["ALP-1"], status: "processed" })).text).toContain(
+      "- ALP-1 [todo] shelved",
+    );
+
+    await store.restore((await store.resolve("ALP-1"))?.id ?? 0, USER);
+    const taken = await call("task_update", { key: "ALP-1", assign: "me", status: "in_progress" });
+    expect(taken.text).toMatch(/^Updated:\nALP-1: shelved\nkind: task\nstatus: in_progress\nproject: /);
+    expect(taken.text).toContain("assigned to: you");
   });
 });
 

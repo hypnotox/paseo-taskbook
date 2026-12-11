@@ -105,6 +105,19 @@ export class ArchivedProjectError extends Error {
 }
 
 /**
+ * A change to an archived item, or a session taking one: an archived item is read-only, for the
+ * apps and for agents, until the user restores it. The one wording of that refusal.
+ */
+export class ArchivedItemError extends Error {
+  /** The key the caller named the item by. */
+  readonly key: string;
+  constructor(key: string) {
+    super(`${key} is archived and read-only until it is restored; the user can restore it in the Paseo app.`);
+    this.key = key;
+  }
+}
+
+/**
  * What the apps get: every project with its links, archived ones too, the items on the board,
  * without archived items and without the items of archived projects, and the sessions with the grant.
  */
@@ -258,9 +271,10 @@ export class TaskStore {
   }
 
   /**
-   * Archives every item whose final status has not changed for `days` days, none for 0 (see
-   * `archiveDue`), each with an `archived` event by the plugin. Leaves `updatedAt` alone. Returns
-   * the items it archived. Skips the items of archived projects, which are due again once restored.
+   * The automatic archive: archives every item whose final status has not changed for `days` days,
+   * none for 0 (see `archiveDue`), each with an `archived` event by the plugin. Leaves `updatedAt`
+   * and the assignment alone. Returns the items it archived. Skips the items of archived projects,
+   * which are due again once restored.
    */
   async archive(now: Date, days: number): Promise<Task[]> {
     if (days <= 0) return [];
@@ -363,7 +377,8 @@ export class TaskStore {
   /**
    * Changes the fields `patch` names. A move to another project, which must exist and not be
    * archived, gives a new number there and removes the epic unless the patch names one in the
-   * target project; an epic that moves leaves its tasks behind without an epic.
+   * target project; an epic that moves leaves its tasks behind without an epic. Throws
+   * `ArchivedItemError` for an archived item, whatever the patch.
    */
   async update(id: number, patchInput: UpdatePatch, actor: Actor): Promise<Task> {
     const patch = updatePatch.parse(patchInput);
@@ -400,14 +415,16 @@ export class TaskStore {
 
   /**
    * Deletes the item with its history and attachments; their files go once the delete has committed.
-   * An epic's tasks stay, without an epic, which their history records.
+   * An epic's tasks stay, without an epic, which their history records. The user can delete an
+   * archived item; an agent cannot, as it cannot change one.
    */
   async delete(id: number, actor: Actor): Promise<boolean> {
     const deleted = this.transaction((db) => {
       const state = readState(db);
       const item = state.tasks.find((candidate) => candidate.id === id);
       if (!item) return false;
-      reachable(state, item, item.key);
+      if (actor.kind === "agent") writable(state, item, item.key);
+      else reachable(state, item, item.key);
       if (item.kind === "epic") unparentChildren(db, state, item, actor, now());
       return db.prepare("DELETE FROM items WHERE id = ?").run(id).changes > 0;
     });
@@ -463,7 +480,7 @@ export class TaskStore {
     const removed = this.transaction((db) => {
       const state = readState(db);
       const item = state.tasks.find((candidate) => candidate.id === taskId);
-      if (item) reachable(state, item, item.key);
+      if (item) writable(state, item, item.key);
       const attachment = readAttachments(db, attachmentId).get(taskId)?.[0];
       if (!attachment) throw new Error(`Attachment ${attachmentId} is not on item ${taskId}.`);
       db.prepare("DELETE FROM attachments WHERE id = ?").run(attachmentId);
@@ -529,38 +546,55 @@ export class TaskStore {
     });
   }
 
-  /** `/ptask`: assigns the item named by `ref` and sets a task or epic in progress, in one write; a note keeps its status. */
+  /**
+   * `/ptask`: assigns the item named by `ref` and sets a task or epic in progress, in one write; a
+   * note keeps its status. Throws `ArchivedItemError` for an archived item, which no session can take.
+   */
   async claim(ref: string, assignee: Assignee, takeover: boolean, actor: Actor): Promise<Task> {
     return this.transaction((db) => {
       const state = readState(db);
       const before = resolveKey(state.tasks, state.projects, ref);
       if (!before) throw new UnknownKeyError(ref);
-      reachable(state, before, ref.trim());
+      writable(state, before, ref.trim());
       if (!takeover && before.assignee && before.assignee.agentId !== assignee.agentId) throw new HeldError(before);
       const status = before.kind === "note" ? before.status : "in_progress";
-      // A note keeps its status, so an archived one is brought back explicitly; tasks and epics
-      // come back by leaving their final status.
-      const after = { ...before, assignee, releasedFrom: null, status, archivedAt: before.kind === "note" ? null : before.archivedAt };
-      commit(db, before, after, { type: "claimed", actor, at: now() });
+      commit(db, before, { ...before, assignee, releasedFrom: null, status }, { type: "claimed", actor, at: now() });
       return taskById(db, before.id);
     });
   }
 
   /**
-   * Brings an archived item back to the board with its status unchanged, as a `restored` event.
-   * `archiveDue` counts a final status's days from that event. Leaves `updatedAt` alone, as archiving
-   * does. Throws for an item that is not archived.
+   * Archives an item by hand, in any status, which it keeps, as an `archived` event by `actor`. The
+   * item is released for good, as `archiveProject` releases a project's items: no session that
+   * continues another inherits it. Leaves `updatedAt` alone, as the automatic archive does. Throws
+   * for an item that is archived.
+   */
+  async archiveItem(id: number, actor: Actor): Promise<Task> {
+    return this.transaction((db) => {
+      const before = reachableItem(readState(db), id);
+      if (before.archivedAt !== null) throw new Error(`${before.key} is archived already.`);
+      const at = now();
+      const after = { ...before, archivedAt: at, assignee: null, releasedFrom: null };
+      commit(db, before, after, { type: "archived", actor, at, keepUpdatedAt: true });
+      return taskById(db, id);
+    });
+  }
+
+  /**
+   * Brings an archived item back to the board with its status unchanged, as a `restored` event:
+   * the only way out of the archive. `archiveDue` counts a final status's days from that event.
+   * Leaves `updatedAt` alone, as archiving does. Throws for an item that is not archived.
    */
   async restore(id: number, actor: Actor): Promise<Task> {
     return this.transaction((db) => {
-      const before = changeable(readState(db), id);
+      const before = reachableItem(readState(db), id);
       if (before.archivedAt === null) throw new Error(`${before.key} is not archived.`);
       commit(db, before, { ...before, archivedAt: null }, { type: "restored", actor, at: now(), keepUpdatedAt: true });
       return taskById(db, id);
     });
   }
 
-  /** An archived session lets go of its items; a session continuing it can take them back. */
+  /** An archived session lets go of its items, archived ones too; a session continuing it can take them back. */
   async release(agentId: string): Promise<void> {
     this.transaction((db) => {
       const at = now();
@@ -572,7 +606,7 @@ export class TaskStore {
     });
   }
 
-  /** Moves the items a session holds, or held when it was archived, to the session continuing it. */
+  /** Moves the items a session holds, or held when it was archived, to the session continuing it; archived ones too, which stay archived. */
   async inherit(fromAgentId: string, to: Assignee): Promise<number> {
     return this.transaction((db) => {
       const at = now();
@@ -679,7 +713,8 @@ export class TaskStore {
    * state of the project alone, so each item keeps its own archive state and its place in "newest
    * change first", and the project keeps its links, name and keys. In the same change, every item
    * a session holds in it, or held when that session was archived, is released for good, by
-   * `actor`: no session continuing another inherits it. Throws for a project that is archived.
+   * `actor`, an archived item too: no session continuing another inherits it. Throws for a project
+   * that is archived.
    */
   async archiveProject(id: TaskProjectId, actor: Actor): Promise<Project> {
     return this.transaction((db) => {
@@ -1023,7 +1058,7 @@ function readState(db: DatabaseSync): State {
       progress: null,
     };
   });
-  // Over all items, so an epic's archived tasks still count.
+  // Over all items: an epic's archived tasks count too, unless they were archived unfinished (`progressOf`).
   return { projects, tasks: tasks.map((item) => (item.kind === "epic" ? { ...item, progress: progressOf(item, tasks) } : item)) };
 }
 
@@ -1123,8 +1158,27 @@ function reachable(state: State, task: Task, key: string): void {
   if (project.archivedAt !== null) throw new ArchivedProjectError(project, key);
 }
 
-/** The item with this id, for a change to it. Throws when there is none, or its project is archived. */
+/**
+ * Throws when a user or an agent may not change or take the item: `ArchivedProjectError` when its
+ * project is archived, `ArchivedItemError` when the item is. Every such change passes here, except
+ * the user's Archive, Restore and delete, which pass `reachable` alone. What the plugin does itself
+ * passes neither and applies to archived items, which stay archived: a session's release and
+ * handoff, a project's archive, and an epic leaving its tasks.
+ */
+function writable(state: State, task: Task, key: string): void {
+  reachable(state, task, key);
+  if (task.archivedAt !== null) throw new ArchivedItemError(key);
+}
+
+/** The item with this id, for a change to it. Throws when there is none, or it or its project is archived. */
 function changeable(state: State, id: number): Task {
+  const task = find(state, id);
+  writable(state, task, task.key);
+  return task;
+}
+
+/** The item with this id, to archive or restore it. Throws when there is none, or its project is archived. */
+function reachableItem(state: State, id: number): Task {
   const task = find(state, id);
   reachable(state, task, task.key);
   return task;
@@ -1233,7 +1287,7 @@ function validate(state: State, before: Task | null, after: Task): void {
   }
 }
 
-/** Removes the epic from each of its tasks, with an event on each task. */
+/** Removes the epic from each of its tasks, archived ones too, with an event on each task. */
 function unparentChildren(db: DatabaseSync, state: State, epic: Task, actor: Actor, at: string): void {
   for (const child of childrenOf(epic, state.tasks)) {
     commit(db, child, { ...child, parentId: null }, { type: "updated", actor, at });
@@ -1245,8 +1299,8 @@ interface Change {
   actor: Actor;
   at: string;
   /**
-   * A session's archive and handoff change only the assignment, and archiving an item only takes it
-   * off the board; they leave the item's place in "newest change first".
+   * A session's archive and handoff change only the assignment, and archiving or restoring an item
+   * only takes it off the board or puts it back; they leave the item's place in "newest change first".
    */
   keepUpdatedAt?: boolean;
 }
@@ -1282,11 +1336,9 @@ function diff(before: Task, after: Task): Changes {
 
 /**
  * Writes `after` over `before` with an event holding the changed fields' old and new values.
- * Writes nothing when no field differs. An archived item whose status is no longer final leaves the
- * archive in the same change.
+ * Writes nothing when no field differs. `archivedAt` is written as given: only `restore` clears it.
  */
-function commit(db: DatabaseSync, before: Task, proposed: Task, change: Change): void {
-  const after = isFinal(proposed) ? proposed : { ...proposed, archivedAt: null };
+function commit(db: DatabaseSync, before: Task, after: Task, change: Change): void {
   const changes = diff(before, after);
   if (Object.keys(changes).length === 0) return;
   if (changes.projectId || changes.number) place(db, before, after.projectId, after.number);

@@ -29,7 +29,7 @@ Run `paseo plugin ls` to confirm `taskbook` is `running`. **Each app asks once w
 ## Using the board
 
 - **Open it** with **Tasks** in the sidebar or **Open task board** in the Command Center. **Tasks** and **Notes** switch between the two lists; filter by project and text (keys too). **New task** without a project filter asks for the project first when there are several, and offers creating one when there is none. The task list is grouped by status, with Done and Cancelled collapsed; **By epic** groups it by epic. The sidebar entry counts the items in Review across all projects.
-- **Change a status** with the badge on the right of a row. Pressing the rest of the row opens the item read-only: its project, epic, source note, description as Markdown, attachments, progress or produced items, assignee, and its history. **Edit** opens the editor in place.
+- **Change a status** with the badge on the right of a row. Pressing the rest of the row opens the item read-only: its project, epic, source note, description as Markdown, attachments, progress or produced items, assignee, and its history. **Edit** opens the editor in place, and **Archive** takes the item off the board (see [Archive](#archive)).
 - **In a session,** the pill above the composer shows the key of the item the session works on, or **Tasks** with the project's count of open tasks. The project is the one the session's folder is linked to ([Projects](#projects) covers a folder without one). It opens a dialog with the session's items, a new task (or **New note**) for the project, and the project's other unfinished work. From there you can **Assign to this session**, **Take over** or **Unassign**, and **Insert in prompt** puts `WEB-12 ("Title")` into the composer. The New workspace page has a **Tasks** field with the same dialog for the chosen folder's project.
 - **Drafts:** the editor keeps unsaved text in the daemon, so a plugin reload, an app restart or an accidental close loses at most the last half second of typing, and the desktop app and the phone share it. Reopening the item restores it with **Discard** to go back; Save, Delete and Discard clear it.
 - **History:** an item's changes show newest first with who made them (you, a session, or Paseo). The apps cannot revert a change; the old values stay in the database's event records (see [Your data](#your-data)). A deleted item is gone with its history.
@@ -51,7 +51,7 @@ A folder linked to an archived project keeps its link, but its sessions have no 
 
 ### Epics and notes
 
-- **Epics:** **New task**, then **Epic**; **Task** and **Epic** turn an item into the other while it has no tasks. Put a task in an epic of the same board under **Epic** in its editor. Progress counts done tasks out of all but cancelled ones (`Epic · 3/7`). A task moved to another board leaves its epic, and an epic that moves or is deleted leaves its tasks without one.
+- **Epics:** **New task**, then **Epic**; **Task** and **Epic** turn an item into the other while it has no tasks. Put a task in an epic of the same board under **Epic** in its editor. Progress counts done tasks out of all but cancelled ones (`Epic · 3/7`); [archived tasks](#archive) count when they are done. A task moved to another board leaves its epic, and an epic that moves or is deleted leaves its tasks without one.
 - **Notes:** capture one with **New note** in a session's dialog, on the board, or in the Command Center. Processing links a note to the tasks and epics it produced (**Produced**, with **Link**); they show `From note WEB-n3`. `/ptask WEB-n3` hands a note to an agent to work through with you.
 
 ### Attachments
@@ -60,7 +60,16 @@ Saved tasks, epics and notes take files of up to **50 MB** each (a new item need
 
 ### Archive
 
-Done and Cancelled tasks and epics, and Processed and Discarded notes, leave the board once their status has not changed for **14 days**; change it to 3, 7, 30, 60 or 90 days, or Never, in *Settings → Plugins → Taskbook*. The plugin checks at start, hourly, and when the setting changes. **Archived** on the board lists them, 50 at a time; they open and can be edited as usual. **Restore** in an archived item's view brings it back with its status unchanged; it is archived again once the set days have passed since the restore. A status that is not final brings an item back too, and so does `/ptask`. Epics keep counting their archived tasks.
+Items leave the board in two ways:
+
+- **Automatically:** Done and Cancelled tasks and epics, and Processed and Discarded notes, once their status has not changed for **14 days**; change it to 3, 7, 30, 60 or 90 days, or Never, in *Settings → Plugins → Taskbook*. The plugin checks at start, hourly, and when the setting changes.
+- **By hand:** **Archive** in an item's view archives it in any status. It keeps its status, and the session that holds it is unassigned; no session that continues that one gets it back.
+
+**Archived** on the board lists archived items, 50 at a time. **An archived item is read-only until you restore it:** it opens with its history, but nothing about it can be changed in the apps or by agents, and no session can take it, `/ptask` included. Its view offers **Restore** and **Delete**.
+
+- **Restore** puts the item back on the board with its status unchanged, and is the only way back. A restored item in a final status is archived again once the set days have passed since the restore.
+- **An epic's progress** keeps counting its archived tasks that are done, and leaves out those archived in a status that is not final, as it does cancelled ones. An archived epic's tasks stay on the board and still name it.
+- The automatic archive does not unassign an item: it still shows the session that held it, which cannot be changed until you restore it.
 
 ### Keys
 
@@ -77,7 +86,7 @@ A task's or epic's key is its project's key and a number, `WEB-12`; a note's has
 `/ptask WEB-12 [instructions]` in a session's composer assigns the item to that session, sets a task or epic In progress (a note keeps its status), and sends the agent the whole ticket: key, title, kind, status, project, epic, description, the names of attached files, your instructions, and what to do. For a task or epic that is **run it**: orient, ask if anything is unclear, otherwise work, keep the item current, and set Review when done. For a note it is **ingest it**: discuss it with you, create the tasks or epics it calls for, and set it Processed with links to them, or Discarded once you agree.
 
 - **An item another session holds is refused** with that session's name; `/ptask WEB-12 --take` takes it over. Running it again in the holding session only resends the ticket. The message waits for a running turn instead of interrupting it.
-- An unknown or malformed key changes nothing: the error shows as a toast and the command goes back into the composer. The same goes for an item of an archived project, which is refused with the project's name.
+- An unknown or malformed key changes nothing: the error shows as a toast and the command goes back into the composer. The same goes for an archived item, which you restore first, and for an item of an archived project, which is refused with the project's name.
 - **As a new session's first message** the app cannot run `/ptask` (the session does not exist yet), so the agent receives the text; its system prompt tells it to take the item itself.
 - **An item of another project works too.** The session then holds it and can work on it, without `/pboard all`.
 - **Assignment follows the session.** Archiving a session releases its items. A session that continues another through [paseo-continuity](https://github.com/hypnotox/paseo-continuity)'s `handoff_session` takes over its predecessor's items.
@@ -103,7 +112,7 @@ Every interactive session gets these tools and a few lines in its system prompt 
 
 | Tool | Does |
 |---|---|
-| `task_list` | Lists items, newest change first: by default the session project's tasks and epics in Backlog, Todo or In progress (Review excluded). `kind`, `status`, `mine`, `project` and `archived` narrow or widen it. |
+| `task_list` | Lists items, newest change first: by default the session project's tasks and epics in Backlog, Todo or In progress (Review excluded). `kind`, `status`, `mine` and `project` narrow or widen it; `archived` lists the archived items instead, in any status. |
 | `task_search` | Finds items whose key, title or description contains every query word, in every status and kind, archived ones too. |
 | `task_read` | One item by key with its description, assignee, epic or tasks and progress, produced items, former keys, last changes, and attached files with their paths. |
 | `task_create` | Adds a task, epic or note to the session's project. |
@@ -117,6 +126,8 @@ Every interactive session gets these tools and a few lines in its system prompt 
 **After [`/pboard all`](#pboard)** the tools work on every project: `project` takes `all` or any project's key or name in `task_list` and `task_search`, `task_search` covers every project by default, `task_create` and a move take any project, and `task_projects` lists them all and marks the session's own.
 
 **A session without a project**, because its folder is in no Paseo project, or is not linked, or its project is archived, gets that reason from every tool until you link the folder, restore the project or run `/pboard all`. It can still work on the items it holds.
+
+**An archived item is read-only for agents too.** They still list, find and read it, but `task_update`, `task_attach` and `task_delete` refuse it and say that you can restore it. Agents have no tool to archive or restore an item.
 
 An archived project is out of the tools' reach until you restore it, also after `/pboard all`. They leave it and its items out of every list and search, and answer its name, or a key of one of its items, by saying that it is archived and that you can restore it. A session in a folder linked to it has no project of its own.
 

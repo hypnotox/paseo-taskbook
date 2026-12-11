@@ -7,7 +7,7 @@ import { ARCHIVE_CHECK_MS } from "./server/archive.js";
 import { Uploads } from "./server/attachments.js";
 import { attachmentReadApproval, ownToolApproval } from "./server/permissions.js";
 import { paseoProjects, sessionProject } from "./server/projects.js";
-import { ArchivedProjectError, HeldError, message, TaskStore, UnknownKeyError } from "./server/store.js";
+import { ArchivedItemError, ArchivedProjectError, HeldError, message, TaskStore, UnknownKeyError } from "./server/store.js";
 import { attachSearchRpc, searchAttachments } from "./shared/attach.js";
 import {
   readAttachmentRpc,
@@ -23,6 +23,7 @@ import { DEFAULT_SETTINGS, taskbookSettings } from "./shared/settings.js";
 import {
   archivedTasksRpc,
   archiveProjectRpc,
+  archiveTaskRpc,
   assignTaskRpc,
   claimTaskRpc,
   createProjectRpc,
@@ -114,6 +115,8 @@ export default function contribute(server: PluginServerContext) {
     return {};
   });
   server.handle(taskHistoryRpc, async ({ id }) => ({ events: await store.history(id) }));
+  // Archive and Restore are the user's alone: agents have no tool for either.
+  server.handle(archiveTaskRpc, ({ id }) => store.archiveItem(id, USER));
   server.handle(restoreTaskRpc, ({ id }) => store.restore(id, USER));
   server.handle(draftGetRpc, async ({ scope }) => ({ draft: await store.draft(scope) }));
   server.handle(draftPutRpc, async ({ scope, fields, baseUpdatedAt }) => {
@@ -196,6 +199,13 @@ export default function contribute(server: PluginServerContext) {
           ok: false as const,
           reason: "archived" as const,
           message: `${err.key ?? ref} is in the archived project “${err.project.name}”. Restore the project in the task board's Projects view to take it.`,
+        };
+      }
+      if (err instanceof ArchivedItemError) {
+        return {
+          ok: false as const,
+          reason: "archived" as const,
+          message: `${err.key} is archived. Restore it from its view, under Archived on the task board, to take it.`,
         };
       }
       throw err;

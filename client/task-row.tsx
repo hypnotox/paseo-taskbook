@@ -84,7 +84,13 @@ export function TaskRow({ theme, task, project, active, onOpen }: RowProps) {
             {meta}
           </Text>
         </Pressable>
-        <StatusBadge theme={theme} status={task.status} open={picking} onPress={() => setPicking(!picking)} />
+        {/* An archived item is read-only: its badge shows the status and changes nothing. */}
+        <StatusBadge
+          theme={theme}
+          status={task.status}
+          open={picking}
+          onPress={task.archivedAt === null ? () => setPicking(!picking) : undefined}
+        />
       </View>
       {picking ? (
         <View style={{ paddingHorizontal: 12, paddingVertical: 8, borderTopWidth: 1, borderTopColor: colors.border }}>
@@ -95,23 +101,27 @@ export function TaskRow({ theme, task, project, active, onOpen }: RowProps) {
   );
 }
 
-/** The item's status as a tinted pill with a chevron; pressing it opens or closes the statuses to move to. */
-export function StatusBadge(props: { theme: Theme; status: ItemStatus; open: boolean; onPress(): void }) {
-  const { theme, status, open } = props;
+/**
+ * The item's status as a tinted pill. With `onPress` it has a chevron, and pressing it opens or
+ * closes the statuses to move to; without, it only shows the status, as for an archived item.
+ */
+export function StatusBadge(props: { theme: Theme; status: ItemStatus; open: boolean; onPress: (() => void) | undefined }) {
+  const { theme, status, open, onPress } = props;
   const { colors } = theme;
   const color = statusColor(theme, status);
   return (
     <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={`Status: ${STATUS_LABEL[status]}. Change status`}
-      accessibilityState={{ expanded: open }}
-      onPress={props.onPress}
+      accessibilityRole={onPress ? "button" : "text"}
+      accessibilityLabel={`Status: ${STATUS_LABEL[status]}${onPress ? ". Change status" : ""}`}
+      accessibilityState={onPress ? { expanded: open } : {}}
+      disabled={!onPress}
+      onPress={onPress}
       style={({ pressed }) => ({
         flexDirection: "row",
         alignItems: "center",
         gap: 5,
         paddingLeft: 8,
-        paddingRight: 6,
+        paddingRight: onPress ? 6 : 8,
         paddingVertical: 4,
         borderRadius: 999,
         backgroundColor: tint(color, pressed || open ? "40" : "22"),
@@ -119,7 +129,7 @@ export function StatusBadge(props: { theme: Theme; status: ItemStatus; open: boo
     >
       <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: color }} />
       <Text style={{ fontSize: 12, color: colors.foreground }}>{STATUS_LABEL[status]}</Text>
-      <Icon name={open ? "ChevronUp" : "ChevronDown"} size={12} color={colors.foregroundMuted} />
+      {onPress ? <Icon name={open ? "ChevronUp" : "ChevronDown"} size={12} color={colors.foregroundMuted} /> : null}
     </Pressable>
   );
 }

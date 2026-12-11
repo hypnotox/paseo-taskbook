@@ -150,7 +150,7 @@ function full(
     `${task.key}: ${task.title}`,
     `kind: ${task.kind}`,
     `status: ${task.status}`,
-    ...(task.archivedAt ? [`archived: ${task.archivedAt} (off the board; a status that is not final brings it back)`] : []),
+    ...(task.archivedAt ? [`archived: ${task.archivedAt} (off the board and read-only; the user can restore it in the Paseo app)`] : []),
     `project: ${projectText({ name: task.projectName, key: projectKeyOf(task) })}`,
     ...relations(task, items, access),
     `assigned to: ${assigneeText(task, self)}`,
@@ -231,7 +231,7 @@ export function taskTools(store: TaskStore) {
       name: "task_list",
       title: "List tasks",
       description:
-        'List items on the user\'s Paseo task board, newest change first. Without arguments: the open tasks and epics (backlog, todo, in_progress) of this session\'s project; notes only with kind "note" (open ones by default). mine lists the items assigned to you, in every project. Another project and "all" work only after the user widened this session with /pboard all. Finished items are archived after a while and left out; archived lists those instead.',
+        'List items on the user\'s Paseo task board, newest change first. Without arguments: the open tasks and epics (backlog, todo, in_progress) of this session\'s project; notes only with kind "note" (open ones by default). mine lists the items assigned to you, in every project. Another project and "all" work only after the user widened this session with /pboard all. Archived items are left out: finished ones are archived after a while, and the user can archive any item; archived lists those instead.',
       input: z.object({
         project: z
           .string()
@@ -243,7 +243,7 @@ export function taskTools(store: TaskStore) {
           .boolean()
           .default(false)
           .describe(
-            "List archived items instead: done, cancelled, processed or discarded ones taken off the board, in any of those statuses unless filtered.",
+            "List archived items instead: the ones taken off the board, finished or archived by the user, in any status unless filtered.",
           ),
         ...filters,
       }),
@@ -253,7 +253,7 @@ export function taskTools(store: TaskStore) {
         const scope = input.mine && input.project === "current" ? WHOLE_REACH : await scopeOf(access, store, input.project);
         const kinds = input.kind ? [input.kind] : WORK_KINDS;
         if (input.status) checkStatuses(input.status, kinds);
-        // Archived items are all in a final status, so the open-work default would find none.
+        // An archived item can be in any status, mostly a final one, so the open-work default would hide most.
         const status = input.status ?? (input.archived ? null : defaultStatuses(kinds, input.mine));
         const items = await store.list();
         const tasks = filtered(items, access, scope, kinds, status).filter(

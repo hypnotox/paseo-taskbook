@@ -6,7 +6,7 @@ import { type Assignee, epicOf, KIND_LABEL, sourcesOf, type Task } from "../shar
 import { AttachmentsSection, isImage } from "./attachments";
 import { restoreFrom } from "./drafts";
 import { ImageViewer } from "./image-viewer";
-import { clearDraft, loadDraft, restoreTask, useBoard } from "./store";
+import { archiveTask, clearDraft, deleteTask, loadDraft, restoreTask, useBoard } from "./store";
 import { AssigneeLine, EpicProgress, History, TaskEditor, useItemsAround, when } from "./task-editor";
 import { MoveTo, StatusBadge, useMove } from "./task-row";
 import { Button, Label, type Theme } from "./ui";
@@ -32,12 +32,18 @@ type Mode = { kind: "view" } | { kind: "edit" } | { kind: "image"; id: number };
 
 /**
  * An existing item: shown read-only first, with Edit for the full form and an image viewer for its
- * pictures. Save and Cancel in the form come back here.
+ * pictures. Save and Cancel in the form come back here. An archived item has the view only.
  */
 export function TaskPanel({ theme, projects, task, session, onInsert, editHeading, onClosed, onBack }: PanelProps) {
   const [mode, setMode] = useState<Mode>({ kind: "view" });
   const toView = () => setMode({ kind: "view" });
-  if (mode.kind === "edit") {
+  const archived = task.archivedAt !== null;
+  // An item archived while it was edited goes back to its view, and stays there once restored. The
+  // closing editor keeps its text as a draft.
+  useEffect(() => {
+    if (archived) setMode((current) => (current.kind === "edit" ? { kind: "view" } : current));
+  }, [archived]);
+  if (mode.kind === "edit" && !archived) {
     return (
       <TaskEditor
         key={`task-${task.id}`}
@@ -62,6 +68,7 @@ export function TaskPanel({ theme, projects, task, session, onInsert, editHeadin
       session={session}
       onInsert={onInsert}
       onBack={onBack}
+      onDeleted={onClosed}
       onEdit={() => setMode({ kind: "edit" })}
       onOpenImage={(id) => setMode({ kind: "image", id })}
     />
@@ -98,13 +105,18 @@ function Fact({ theme, label, children }: { theme: Theme; label: string; childre
   );
 }
 
-/** The item read-only, showing only what is filled in; the status changes from its badge. */
+/**
+ * The item read-only, showing only what is filled in; the status changes from its badge, and
+ * Archive takes it off the board. An archived item changes nowhere: its view offers Restore and
+ * Delete only.
+ */
 function TaskView(props: {
   theme: Theme;
   task: Task;
   session?: Assignee | undefined;
   onInsert?: ((task: Task) => void) | undefined;
   onBack?: (() => void) | undefined;
+  onDeleted(): void;
   onEdit(): void;
   onOpenImage(id: number): void;
 }) {
@@ -117,13 +129,35 @@ function TaskView(props: {
   const [showHistory, setShowHistory] = useState(false);
   const [draftPending, discardDraft] = useDraftPending(task);
   const toast = useToast();
-  const [restoring, setRestoring] = useState(false);
+  const archived = task.archivedAt !== null;
+  const [busy, setBusy] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const failed = (what: string) => (err: unknown) =>
+    toast.error(`${what} ${task.key} failed: ${err instanceof Error ? err.message : String(err)}`);
   const restore = () => {
-    setRestoring(true);
+    setBusy(true);
+    setConfirmDelete(false);
     restoreTask(task.id)
       .then((restored) => toast.show(`Restored ${restored.key}`, { variant: "success" }))
-      .catch((err: unknown) => toast.error(`Restoring ${task.key} failed: ${err instanceof Error ? err.message : String(err)}`))
-      .finally(() => setRestoring(false));
+      .catch(failed("Restoring"))
+      .finally(() => setBusy(false));
+  };
+  const archive = () => {
+    setBusy(true);
+    archiveTask(task.id)
+      .then((done) => toast.show(`Archived ${done.key}`, { variant: "success" }))
+      .catch(failed("Archiving"))
+      .finally(() => setBusy(false));
+  };
+  const remove = () => {
+    if (!confirmDelete) return setConfirmDelete(true);
+    // The daemon drops the item's draft with it.
+    deleteTask(task.id)
+      .then(() => {
+        toast.show(`Deleted ${task.key}`);
+        props.onDeleted();
+      })
+      .catch(failed("Deleting"));
   };
 
   const epic = task.kind === "task" ? epicOf(task, items, archivedEpics) : null;
@@ -133,7 +167,7 @@ function TaskView(props: {
 
   return (
     <View style={{ gap: 14 }}>
-      {draftPending ? (
+      {draftPending && !archived ? (
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
           <Text style={{ fontSize: 12, color: colors.foregroundMuted, flexShrink: 1 }}>Unsaved draft</Text>
           <Button theme={theme} icon="Pencil" label="Continue editing" onPress={props.onEdit} />
@@ -143,18 +177,18 @@ function TaskView(props: {
       {task.archivedAt ? (
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
           <Text style={{ fontSize: 12, color: colors.foregroundMuted, flexShrink: 1 }}>
-            {`Archived ${when(task.archivedAt)}. A status that is not final brings it back to the board.`}
+            {`Archived ${when(task.archivedAt)}. It is read-only until you restore it.`}
           </Text>
-          <Button theme={theme} icon="ArchiveRestore" label="Restore" disabled={restoring} onPress={restore} />
+          <Button theme={theme} icon="ArchiveRestore" label="Restore" disabled={busy} onPress={restore} />
         </View>
       ) : null}
 
       <View style={{ gap: 8 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <StatusBadge theme={theme} status={task.status} open={picking} onPress={() => setPicking(!picking)} />
+          <StatusBadge theme={theme} status={task.status} open={picking} onPress={archived ? undefined : () => setPicking(!picking)} />
           <Text style={{ fontSize: 12, color: colors.foregroundMuted }}>{`${task.key} · ${KIND_LABEL[task.kind]}`}</Text>
         </View>
-        {picking ? (
+        {picking && !archived ? (
           <MoveTo
             theme={theme}
             task={task}
@@ -200,14 +234,29 @@ function TaskView(props: {
           </View>
         </View>
       ) : null}
-      {task.assignee || session ? <AssigneeLine theme={theme} task={task} session={session} /> : null}
+      {task.assignee || (session && !archived) ? <AssigneeLine theme={theme} task={task} session={session} readOnly={archived} /> : null}
 
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
-        <Button theme={theme} kind="primary" icon="Pencil" label="Edit" onPress={props.onEdit} />
-        {props.onBack ? <Button theme={theme} label="Close" onPress={props.onBack} /> : null}
-        <View style={{ flex: 1 }} />
-        {onInsert ? <Button theme={theme} icon="TextCursorInput" label="Insert in prompt" onPress={() => onInsert(task)} /> : null}
-      </View>
+      {archived ? (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+          {props.onBack ? <Button theme={theme} label="Close" onPress={props.onBack} /> : null}
+          <View style={{ flex: 1 }} />
+          <Button
+            theme={theme}
+            kind={confirmDelete ? "danger" : "plain"}
+            icon="Trash2"
+            label={confirmDelete ? "Really delete?" : "Delete"}
+            onPress={remove}
+          />
+        </View>
+      ) : (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+          <Button theme={theme} kind="primary" icon="Pencil" label="Edit" onPress={props.onEdit} />
+          {props.onBack ? <Button theme={theme} label="Close" onPress={props.onBack} /> : null}
+          <View style={{ flex: 1 }} />
+          {onInsert ? <Button theme={theme} icon="TextCursorInput" label="Insert in prompt" onPress={() => onInsert(task)} /> : null}
+          <Button theme={theme} icon="Archive" label="Archive" disabled={busy} onPress={archive} />
+        </View>
+      )}
 
       <View>
         <Pressable

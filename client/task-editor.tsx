@@ -71,7 +71,8 @@ function descriptionHeight(text: string, width: number): number {
 
 /**
  * The fields of one task; saving creates or updates it. Remount with a new `key` per task.
- * Unsaved text is kept as a draft on the daemon; the form opens once the draft is read.
+ * Unsaved text is kept as a draft on the daemon; the form opens once the draft is read. Not for an
+ * archived item, which is read-only: `TaskPanel` shows its view instead.
  */
 export function TaskEditor(props: EditorProps) {
   const scope = draftScopeOf(props.target);
@@ -225,11 +226,6 @@ function TaskForm({ theme, projects, target, onDone, onCancel, onInsert, heading
           <Button theme={theme} icon="RotateCcw" label="Discard" onPress={() => showStored(target)} />
         </View>
       ) : null}
-      {existing?.archivedAt ? (
-        <Text style={{ fontSize: 12, color: theme.colors.foregroundMuted }}>
-          {`Archived ${when(existing.archivedAt)}. A status that is not final brings it back to the board.`}
-        </Text>
-      ) : null}
       {kind === "note" ? null : (
         <View style={{ flexDirection: "row", gap: 6 }}>
           <Chip theme={theme} icon="SquareCheckBig" label="Task" selected={kind === "task"} onPress={() => changeKind("task")} />
@@ -322,7 +318,7 @@ function TaskForm({ theme, projects, target, onDone, onCancel, onInsert, heading
 /** A chip label cut to fit a phone's width. */
 const short = (text: string, max = 32) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
-/** A task's epic: none, or one of the unfinished epics in the task's project (plus the current one). */
+/** A task's epic: none, or one of the unfinished epics on the board in the task's project (plus the current one). */
 function EpicPicker(props: {
   theme: Theme;
   items: readonly Task[];
@@ -335,7 +331,12 @@ function EpicPicker(props: {
   const { theme, items, selfId, projectId, value, onChange } = props;
   const epics = items
     .filter(
-      (item) => item.kind === "epic" && item.id !== selfId && item.projectId === projectId && (isUnfinished(item) || item.id === value),
+      (item) =>
+        item.kind === "epic" &&
+        item.id !== selfId &&
+        item.projectId === projectId &&
+        // `items` also holds archived epics the task's history names, which may be unfinished.
+        ((isUnfinished(item) && item.archivedAt === null) || item.id === value),
     )
     .sort((a, b) => a.number - b.number);
   return (
@@ -362,7 +363,7 @@ function EpicPicker(props: {
   );
 }
 
-/** An epic's done tasks out of its tasks that are not cancelled, archived ones included. */
+/** An epic's done tasks out of its tasks, without the cancelled ones and those archived unfinished (`Task.progress`). */
 export function EpicProgress({ theme, epic }: { theme: Theme; epic: Task }) {
   const { done, total } = epic.progress ?? { done: 0, total: 0 };
   return (
@@ -531,8 +532,12 @@ export function History(props: {
   );
 }
 
-/** Who works on the task, with assign and release buttons. Saves at once, apart from the form. */
-export function AssigneeLine({ theme, task, session }: { theme: Theme; task: Task; session?: Assignee | undefined }) {
+/**
+ * Who works on the task, with assign and release buttons. Saves at once, apart from the form.
+ * `readOnly` leaves the buttons out, for an archived item, which no session can take or let go.
+ */
+export function AssigneeLine(props: { theme: Theme; task: Task; session?: Assignee | undefined; readOnly?: boolean }) {
+  const { theme, task, session, readOnly } = props;
   const toast = useToast();
   const title = useAssigneeTitle(task.assignee);
   const mine = !!session && task.assignee?.agentId === session.agentId;
@@ -549,7 +554,7 @@ export function AssigneeLine({ theme, task, session }: { theme: Theme; task: Tas
         <Text style={{ fontSize: 13, color: task.assignee ? theme.colors.foreground : theme.colors.foregroundMuted }}>
           {mine ? "This session" : (title ?? "Nobody")}
         </Text>
-        {session && !mine ? (
+        {session && !mine && !readOnly ? (
           <Button
             theme={theme}
             icon="UserCheck"
@@ -557,7 +562,7 @@ export function AssigneeLine({ theme, task, session }: { theme: Theme; task: Tas
             onPress={() => (held && !confirmTakeover ? setConfirmTakeover(true) : run(session, held))}
           />
         ) : null}
-        {task.assignee ? <Button theme={theme} icon="UserX" label="Unassign" onPress={() => run(null)} /> : null}
+        {task.assignee && !readOnly ? <Button theme={theme} icon="UserX" label="Unassign" onPress={() => run(null)} /> : null}
       </View>
     </View>
   );

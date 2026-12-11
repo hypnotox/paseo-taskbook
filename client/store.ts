@@ -6,6 +6,7 @@ import {
   type Assignee,
   archivedTasksRpc,
   archiveProjectRpc,
+  archiveTaskRpc,
   assignTaskRpc,
   type CreateInput,
   claimTaskRpc,
@@ -41,7 +42,7 @@ import {
 /**
  * The client's copy of the board: the daemon pushes every project and item after each change, so
  * the board, the pills and the dialogs on every device show the same. `tasks` holds tasks, epics
- * and notes, but no archived ones; those load on demand (`archivedTasks`, `relatedTasks`, `getTask`,
+ * and notes, but no archived ones; those are read-only and load on demand (`archivedTasks`, `relatedTasks`, `getTask`,
  * `resolveTask`), apart from the archived epics' keys and titles. The items of archived projects
  * are in neither: only their counts are known here.
  */
@@ -158,6 +159,11 @@ export async function paseoProjects(): Promise<PaseoProject[]> {
 /** The task's history, newest first. */
 export async function taskHistory(id: number): Promise<TaskEvent[]> {
   return (await connected().rpc(taskHistoryRpc, { id })).events;
+}
+
+/** Takes the item off the board in the status it has, releasing it; it is read-only until restored. */
+export function archiveTask(id: number): Promise<Task> {
+  return connected().rpc(archiveTaskRpc, { id });
 }
 
 /** Brings an archived item back to the board with its status unchanged. */
