@@ -37,7 +37,7 @@ A project is the taskbook's own: a name, a key, an id the store mints (`tp_…`)
 - **A project created for a folder is linked in the same transaction.** `createProject` takes an optional Paseo project id and links it as `linkProject` does, moving a link the folder had, so a failure leaves neither the project nor the link.
 - **Names** are trimmed, not empty, unique without regard to case, and never `all`, `own` or `current`, which the agents' tools read as `project` arguments (`nameProblem`).
 - **An item's `projectName` is its project's name when it is read.** It is not stored with the item, so a rename shows on every item at once and writes no event.
-- **A link keeps the Paseo project's last-known name and root path,** so a link to a Paseo project that Paseo no longer lists can still be recognized. `refreshLinks` updates them from Paseo's list and writes only when one differs; `paseoProjects` in `server/projects.ts` calls it on every read of the list.
+- **A link keeps the Paseo project's last-known name and root path,** so a link to a Paseo project that Paseo no longer lists can still be recognized. Whether a Paseo project keeps its id when it is removed and added again, or when its folder moves, is not known from the SDK; a link broken that way is replaced by hand. `refreshLinks` updates them from Paseo's list and writes only when one differs; `paseoProjects` in `server/projects.ts` calls it on every read of the list.
 - **One rule maps a Paseo project to its project:** `projectOfPaseo` in `shared/projects.ts`, which the daemon and the apps both use. Its result names why there is none: the folder is in no Paseo project, its Paseo project has no link, or the linked project is archived.
 - **A project can be archived, never deleted.** [Archived projects](#archived-projects) covers what that does.
 - The apps manage projects through the `taskbook.project.*` RPCs. Projects have no history: events belong to items.
@@ -107,6 +107,8 @@ An item is archived in two ways, and both leave its status and `updatedAt` alone
 - **What the plugin does itself applies to archived items and leaves them archived:** `release` when a session is archived, `inherit` for the session that continues it, the release in `archiveProject`, and an epic's deletion or move taking it from its tasks (`unparentChildren`). These call `commit` directly.
 - Reads are unchanged: `get`, `resolve`, `list`, `archived` and `related` hand out archived items, and a change to another item can name one, as a note's produced item or a task's epic.
 
+The setting is the SDK's plugin settings (`shared/settings.ts`, id `taskbook`, scope `host`): the daemon reads it with `server.registerSettings` and re-checks when `subscribe` reports a change; the apps edit it in a screen added with `addSettingsScreen` and `useSettings`. Invalid settings fall back to 14 days with an error line in the plugin's log. The timer and the RPCs live in `index.server.ts`.
+
 ### Archived projects
 
 Archiving is a state of the project (`boards.archived_at`), not of its items: each item keeps its own `archived_at`, so `restoreProject` brings back what was on the board before. Projects have no history, so neither call writes an event of its own. While a project is archived:
@@ -116,8 +118,6 @@ Archiving is a state of the project (`boards.archived_at`), not of its items: ea
 - **Its held items were released for good.** `archiveProject` clears `assignee` and `released_from` on each of its items, archived ones too, in the same transaction, as one `released` event per item, so `inherit` finds nothing for a session that continues another.
 - **Its links, name and keys stay.** A folder linked to it can be linked to another project, which moves the link as any link moves; restoring returns the project with the links it still has.
 - **The automatic archive skips its items.** Their days keep counting from their own events, so an item that came due meanwhile is archived at the first check after the restore.
-
-The setting is the SDK's plugin settings (`shared/settings.ts`, id `taskbook`, scope `host`): the daemon reads it with `server.registerSettings` and re-checks when `subscribe` reports a change; the apps edit it in a screen added with `addSettingsScreen` and `useSettings`. Invalid settings fall back to 14 days with an error line in the plugin's log. The timer and the RPCs live in `index.server.ts`.
 
 ## Session grants
 

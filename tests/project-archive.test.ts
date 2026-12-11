@@ -125,6 +125,13 @@ describe("archiving a project", () => {
     expect(restored.links.map((link) => link.paseoProjectId)).toEqual(["prj_x"]);
     expect((await store.projects()).find((project) => project.id === beta)?.links).toHaveLength(2);
   });
+
+  it("takes no new link while it is archived, which would leave that folder's sessions without a project", async () => {
+    const { store, alpha, beta } = await temp.board();
+    await store.archiveProject(alpha, USER);
+    await expect(store.linkProject(alpha, paseoId("prj_b"))).rejects.toBeInstanceOf(ArchivedProjectError);
+    expect((await store.projects()).find((project) => project.id === beta)?.links.map((link) => link.paseoProjectId)).toEqual(["prj_b"]);
+  });
 });
 
 describe("an archived project's items", () => {

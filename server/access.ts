@@ -40,7 +40,11 @@ type NoProject = Exclude<ProjectResolution, { kind: "linked" }>;
 /** The reach of the session that makes this call: its project and its grant, both as they are now. */
 export async function accessOf(context: AgentToolContext, store: TaskStore): Promise<Access> {
   const { agent, paseo } = context;
-  return { agentId: agent.id, cwd: agent.cwd, own: await sessionProject(paseo, agent, store), granted: await hasGrant(agent, store) };
+  // Every tool call passes here, so a failing Paseo call fails them all: say what failed.
+  const own = await sessionProject(paseo, agent, store).catch((err: unknown) => {
+    throw new Error(`Could not find this session's project: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+  });
+  return { agentId: agent.id, cwd: agent.cwd, own, granted: await hasGrant(agent, store) };
 }
 
 /**
@@ -48,7 +52,7 @@ export async function accessOf(context: AgentToolContext, store: TaskStore): Pro
  * its predecessor's, but hooks are unordered and a first tool call can come before that one has
  * run, so a session whose grant is not set yet is settled here the same way.
  */
-async function hasGrant(agent: Pick<PluginHookAgent, "id" | "metadata">, store: TaskStore): Promise<boolean> {
+export async function hasGrant(agent: Pick<PluginHookAgent, "id" | "metadata">, store: TaskStore): Promise<boolean> {
   const set = await store.grant(agent.id);
   if (set !== null) return set;
   const predecessor = predecessorOf(agent);
@@ -62,7 +66,7 @@ const WIDEN = "The user can widen this session to every project by typing /pboar
 
 /** What a session with neither a project nor the grant is told, by the cause it has no project. */
 const strandedText = (own: NoProject, cwd: string) =>
-  `${noProjectReason(own, cwd)} Without a project, the task tools reach only the items this session holds; task_list with mine lists them. ${WIDEN}`;
+  `${noProjectReason(own, cwd)} Without a project, the task tools reach only the items this session holds: task_list with mine lists them, and the user can hand one over by typing /ptask KEY. ${WIDEN}`;
 
 /**
  * The one answer every tool gives a session that has neither a project nor the grant; null for
@@ -173,8 +177,10 @@ async function namedBy(access: Access, store: TaskStore, reference: string): Pro
   if (project) return own && project.id !== own.id ? refuse(own, projectText(project)) : { kind: "project", project };
   const other = word(typed.toLowerCase());
   if (other) return other;
-  // The projects the session can name, so it can correct itself.
-  const nameable = own ? [own] : activeProjects(projects);
+  // A confined session can name its own project only; say so, or the one name reads as every project there is.
+  if (own)
+    throw new Error(`No project "${reference}" that this session can name: it works on its own project, ${projectText(own)}. ${WIDEN}`);
+  const nameable = activeProjects(projects);
   const known =
     nameable.length > 0
       ? `Projects: ${nameable.map(projectText).join(", ")}`
@@ -217,4 +223,4 @@ export function shownProjects(access: Access, projects: readonly Project[]): Pro
 }
 
 /** What `task_projects` adds for a session it shows only its own project. */
-export const OTHERS_HIDDEN = `Other projects are not listed: this session works on its own. ${WIDEN}`;
+export const OTHERS_HIDDEN = `Other projects are not listed: this session works on its own project. ${WIDEN}`;

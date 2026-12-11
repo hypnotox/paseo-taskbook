@@ -33,7 +33,7 @@ describe("epics", () => {
     const items = await store.list();
 
     const refused: [Parameters<TaskStore["create"]>[0], RegExp][] = [
-      [{ title: "x", projectId: beta, parentId: epic.id }, /on another board/],
+      [{ title: "x", projectId: beta, parentId: epic.id }, /in another project/],
       [{ title: "x", projectId: alpha, parentId: task.id }, /not an epic/],
       [{ title: "x", projectId: alpha, parentId: note.id }, /not an epic/],
       [{ title: "x", projectId: alpha, parentId: 999 }, /does not exist/],

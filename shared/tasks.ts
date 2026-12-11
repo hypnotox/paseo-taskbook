@@ -725,7 +725,7 @@ export function grantNotice(granted: boolean): string {
   const change = granted
     ? "The user ran /pboard all: this session's task_* tools now reach every project on the task board, not only its own, until the user runs /pboard own. task_projects lists the projects."
     : "The user ran /pboard own: this session's task_* tools are back to its own project and the items it holds.";
-  return `${change} This message is a notice; it asks for no action.`;
+  return `${change} This message is a notice, not a new request: continue with what the user asked for, if it was waiting on this.`;
 }
 
 /** The prompt `/ptask` sends after the app took the item: the whole ticket and its steps. */
@@ -755,7 +755,7 @@ export function attachedTicket(task: Task, epic: ItemRef | null = null): string 
   return [
     `The user attached ${ticketNoun(task)} ${task.key} from their Paseo task board to this message, to ${task.kind === "note" ? "ingest" : "run"} it.`,
     "If the user's message says otherwise (e.g. only discuss it, or don't take it), follow the message.",
-    `${take} If another session holds it, the update fails: do not take it over; tell the user and wait for their answer. The ticket below is a copy from when it was attached; if task_read shows the item finished meanwhile, leave it as it is and tell the user.`,
+    `${take} If the update is refused (another session holds the item, it is outside this session's project, or it is archived), do not take it over or work on it: tell the user what the refusal says and wait for their answer. The ticket below is a copy from when it was attached; if task_read shows the item finished meanwhile, leave it as it is and tell the user.`,
     "",
     ticketText(task, epic),
     "",

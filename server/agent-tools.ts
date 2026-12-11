@@ -231,7 +231,7 @@ export function taskTools(store: TaskStore) {
       name: "task_list",
       title: "List tasks",
       description:
-        'List items on the user\'s Paseo task board, newest change first. Without arguments: the open tasks and epics (backlog, todo, in_progress) of this session\'s project; notes only with kind "note" (open ones by default). mine lists the items assigned to you, in every project. Another project and "all" work only after the user widened this session with /pboard all. Archived items are left out: finished ones are archived after a while, and the user can archive any item; archived lists those instead.',
+        "List items on the user's Paseo task board, newest change first. Without arguments: the open tasks and epics (backlog, todo, in_progress) of this session's project; notes only with kind \"note\" (open ones by default). mine lists the items assigned to you, in every project. Archived items are left out: finished ones are archived after a while, and the user can archive any item; archived lists those instead.",
       input: z.object({
         project: z
           .string()
@@ -319,14 +319,14 @@ export function taskTools(store: TaskStore) {
       name: "task_create",
       title: "Create task",
       description:
-        "Add a task, epic or note to the user's Paseo task board. It goes to this session's project; another project can be named only after the user widened this session with /pboard all. A task can belong to an epic on the same board (parent).",
+        "Add a task, epic or note to the user's Paseo task board. It goes to this session's project unless you name another. A task can belong to an epic in the same project (parent).",
       input: z.object({
         title: z.string().min(1).describe("One line naming the work or idea."),
         description: z.string().default("").describe("Details, context and acceptance criteria; Markdown."),
         kind: z.enum(["task", "epic", "note"]).default("task").describe(`${KIND_HELP}. Default task.`),
         status: itemStatusSchema.optional().describe(`${STATUS_HELP} Default backlog, or open for a note.`),
         project: z.string().default("current").describe(`${PROJECT_HELP}. Default "current".`),
-        parent: z.string().optional().describe("For a task: the key of its epic, on the same board."),
+        parent: z.string().optional().describe("For a task: the key of its epic, in the same project."),
       }),
       execute: guarded(store, async ({ project, parent, ...input }, access, context) => {
         const { id: projectId } = await targetOf(access, store, project);
@@ -347,7 +347,7 @@ export function taskTools(store: TaskStore) {
         status: itemStatusSchema.optional().describe(STATUS_HELP),
         kind: z.enum(["task", "epic"]).optional().describe("Turns a task into an epic or back; a note stays a note."),
         project: z.string().optional().describe(`Moves the item to this project. ${PROJECT_HELP}.`),
-        parent: z.string().optional().describe('For a task: the key of its epic on the same board, or "none" to remove it.'),
+        parent: z.string().optional().describe('For a task: the key of its epic in the same project, or "none" to remove it.'),
         produced: z
           .array(z.string())
           .optional()

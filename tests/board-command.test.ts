@@ -94,7 +94,11 @@ describe("/pboard", () => {
 
 describe("what /pboard tells the agent", () => {
   it("says what changed, who can change it back, and that it asks for nothing", () => {
-    expect(grantNotice(true)).toMatch(/\/pboard all: .*every project.*until the user runs \/pboard own.*asks for no action\.$/);
-    expect(grantNotice(false)).toMatch(/\/pboard own: .*its own project and the items it holds.*asks for no action\.$/);
+    expect(grantNotice(true)).toMatch(
+      /\/pboard all: .*every project.*until the user runs \/pboard own.*not a new request: continue with what the user asked for, if it was waiting on this\.$/,
+    );
+    expect(grantNotice(false)).toMatch(
+      /\/pboard own: .*its own project and the items it holds.*not a new request: continue with what the user asked for, if it was waiting on this\.$/,
+    );
   });
 });

@@ -750,7 +750,8 @@ export class TaskStore {
    */
   async linkProject(id: TaskProjectId, paseoProjectId: PaseoProjectId): Promise<Project> {
     return this.transaction((db) => {
-      projectById(readProjects(db), id);
+      // A folder linked to an archived project would leave its sessions without one.
+      activeProject(readProjects(db), id);
       linkFolder(db, id, paseoProjectId);
       return projectById(readProjects(db), id);
     });
@@ -1206,7 +1207,7 @@ function activeProject(projects: readonly Project[], id: TaskProjectId): Project
 function freeKey(text: string, taken: ReadonlySet<string>): string {
   const key = cleanKey(text);
   if (!key) throw new Error(`"${text}" is not a valid key: use 1 to 10 letters and digits, starting with a letter.`);
-  if (taken.has(key)) throw new Error(`The key ${key} is already used by another board.`);
+  if (taken.has(key)) throw new Error(`The key ${key} is already used by another project.`);
   return key;
 }
 
@@ -1252,7 +1253,7 @@ function parentProblem(state: State, item: Task): string | null {
   // An epic turning into a task still reads as an epic in `state`.
   if (item.parentId === item.id) return `${item.key} cannot be its own epic.`;
   if (parent.projectId !== item.projectId) {
-    return `${parent.key} is on another board; a task's epic must be on the task's own board.`;
+    return `${parent.key} is in another project; a task's epic must be in the task's own project.`;
   }
   return null;
 }

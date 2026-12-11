@@ -111,7 +111,11 @@ describe("tickets", () => {
     expect(run).toContain("Task · Backlog · Project: inbox");
     expect(run).toContain("The user attached ticket T-1 from their Paseo task board to this message, to run it.");
     expect(run).toContain('task_update T-1 with assign "me" and status in_progress');
-    expect(run).toContain("If another session holds it, the update fails: do not take it over");
+    // Every refusal stops the work, not only another session's hold.
+    expect(run).toContain(
+      "If the update is refused (another session holds the item, it is outside this session's project, or it is archived)",
+    );
+    expect(run).toContain("do not take it over or work on it");
     expect(run).toContain("If the user's message says otherwise");
     expect(run).toContain("Attached files (task_read T-1 gives their paths");
     expect(run).toContain("## Run it");

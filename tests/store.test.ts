@@ -72,9 +72,9 @@ describe("projects", () => {
     for (const name of ["all", "Own", " current "]) await expect(store.createProject({ name })).rejects.toThrow(/reserved/);
     for (const name of ["alpha", " ALPHA", "Beta"]) await expect(store.createProject({ name })).rejects.toThrow(/already named/);
     await expect(store.createProject({ name: "delta", key: "1x" })).rejects.toThrow(/is not a valid key/);
-    await expect(store.createProject({ name: "delta", key: "alp" })).rejects.toThrow(/already used by another board/);
+    await expect(store.createProject({ name: "delta", key: "alp" })).rejects.toThrow(/already used by another project/);
     await store.setProjectKey(alpha, "AX");
-    await expect(store.createProject({ name: "delta", key: "ALP" })).rejects.toThrow(/already used by another board/);
+    await expect(store.createProject({ name: "delta", key: "ALP" })).rejects.toThrow(/already used by another project/);
     expect((await store.projects()).map((project) => project.name)).toEqual(before.map((project) => project.name));
   });
 
@@ -284,10 +284,10 @@ describe("changing a project's key", () => {
     const { store, alpha, beta } = await temp.board();
     await store.create({ title: "A", projectId: alpha }, USER);
     await store.create({ title: "B", projectId: beta }, USER);
-    await expect(store.setProjectKey(beta, "ALP")).rejects.toThrow(/already used by another board/);
+    await expect(store.setProjectKey(beta, "ALP")).rejects.toThrow(/already used by another project/);
     await store.setProjectKey(alpha, "AX");
-    await expect(store.setProjectKey(beta, "ALP")).rejects.toThrow(/already used by another board/);
-    await expect(store.setProjectKey(beta, "T")).rejects.toThrow(/already used by another board/);
+    await expect(store.setProjectKey(beta, "ALP")).rejects.toThrow(/already used by another project/);
+    await expect(store.setProjectKey(beta, "T")).rejects.toThrow(/already used by another project/);
     for (const text of ["1AB", "A-B", "ABCDEFGHIJK", ""]) {
       await expect(store.setProjectKey(beta, text)).rejects.toThrow(/is not a valid key/);
     }

@@ -88,8 +88,9 @@ export interface EntryFace {
 export function entryFace(entry: Exclude<FolderEntry, { kind: "hidden" }>, openTasks: number): EntryFace {
   switch (entry.kind) {
     case "project":
-    case "session":
       return { icon: "ListTodo", label: openTasks > 0 ? `Tasks ${openTasks}` : "Tasks", title: "Add or edit this project's tasks" };
+    case "session":
+      return { icon: "ListTodo", label: "Tasks", title: "This folder has no task project; see what this session works on" };
     case "link":
       return { icon: "Link", label: "Link project", title: "Link this folder to a task project" };
     case "archived":

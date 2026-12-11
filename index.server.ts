@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
-import { predecessorOf } from "./server/access.js";
+import { hasGrant, predecessorOf } from "./server/access.js";
 import { taskTools } from "./server/agent-tools.js";
 import { ARCHIVE_CHECK_MS } from "./server/archive.js";
 import { Uploads } from "./server/attachments.js";
@@ -64,14 +64,18 @@ const report = (err: unknown) => console.error("taskbook:", message(err));
  * block is written when the session opens and a link can follow later, so a session without a
  * project is pointed at `task_projects` for the state at the time.
  */
-function guidance(own: ProjectResolution): string {
+function guidance(own: ProjectResolution, granted: boolean): string {
   const where =
     own.kind === "linked"
       ? `This session's project is ${own.project.name}, key ${own.project.key}.`
       : "This session's folder has no task project now; task_projects reports the current state.";
+  // The grant outlives a reopen and a handoff, and the notice that announced it may be out of context by then.
+  const reach = granted
+    ? "The user has widened this session with /pboard all, so the task_* tools work in every project"
+    : "The task_* tools work in this session's project and on the items this session holds in other projects";
   return [
     `The user keeps a task board in Paseo with tasks, epics and notes. Keys look like HL-12 for a task or epic and HL-n3 for a note (board key in capitals, then the number; the n marks a note). ${where}`,
-    "When the user mentions a key, read it with task_read. The task_* tools work in this session's project and on the items this session holds in other projects: they list, search, create and update items; task_list leaves notes out unless asked for kind note. A task can belong to an epic on its board (parent); an epic's progress counts its done tasks. task_read lists an item's attached files (such as screenshots) with paths you can read; task_attach adds a local file to an item. Finished items are archived after a while: task_read and task_search still find them, task_list shows them with archived.",
+    `When the user mentions a key, read it with task_read. ${reach}: they list, search, create and update items; task_list leaves notes out unless asked for kind note. A task can belong to an epic on its board (parent); an epic's progress counts its done tasks. task_read lists an item's attached files (such as screenshots) with paths you can read; task_attach adds a local file to an item. Finished items are archived after a while: task_read and task_search still find them, task_list shows them with archived.`,
     "The user can widen this session to every project by typing `/pboard all`, and take that back with `/pboard own`; you cannot run these commands, and no tool does the same. A user message that consists of `/pboard all` or `/pboard own` means the app could not run the command (it cannot for a session's first message): ask the user to send it again.",
     "Work on a task assigned to you: keep it current; when finished, set it to review (the user sets done). Do not take over an item another session holds unless the user says so.",
     "Notes are ideas the user wrote down quickly. To ingest one, process it to the end: discuss it with the user as far as needed, create the tasks or epics it calls for with task_create, then set the note to processed with task_update, passing their keys in produced; or set it discarded once the user agrees nothing should come of it.",
@@ -242,7 +246,8 @@ export default function contribute(server: PluginServerContext) {
     if (request.purpose !== "interactive") return;
     let note: string[] = [];
     try {
-      note = [guidance(await sessionProject(paseo, request, store))];
+      const agent = { id: request.agentId, metadata: request.metadata };
+      note = [guidance(await sessionProject(paseo, request, store), await hasGrant(agent, store))];
     } catch (err) {
       report(err);
     }

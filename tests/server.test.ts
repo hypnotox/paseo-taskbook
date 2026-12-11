@@ -440,7 +440,8 @@ describe("projects, managed from the apps", () => {
     await expect(call(updateTaskRpc, { id: task.id, patch: { title: "y" } })).rejects.toThrow(/ALP-1 is in the archived project alpha/);
     await expect(call(archiveProjectRpc, { id: shop.id })).rejects.toThrow(/archived already/);
     // A session opening in its folder is told what one without a project is told.
-    const request = { purpose: "interactive", tools: [], cwd: "/work/alpha", workspaceId: null };
+    // As Paseo sends it: the open request names its session and carries the session's metadata.
+    const request = { purpose: "interactive", tools: [], cwd: "/work/alpha", workspaceId: null, agentId: "a1", metadata: {} };
     const opened = (await hooks.get("agent.open.before")?.({ request }, { paseo })) as { appendSystemPrompt: string[] };
     expect(opened.appendSystemPrompt[0]).toContain(
       "This session's folder has no task project now; task_projects reports the current state.",
@@ -521,7 +522,8 @@ describe("the grant from /pboard", () => {
       input: { parse(input: unknown): unknown };
       execute(input: unknown, context: unknown): Promise<{ isError?: boolean }>;
     };
-    const request = { purpose: "interactive", tools: [], cwd: "/work/alpha", workspaceId: null };
+    // As Paseo sends it: the open request names its session and carries the session's metadata.
+    const request = { purpose: "interactive", tools: [], cwd: "/work/alpha", workspaceId: null, agentId: "a1", metadata: {} };
     const opened = (await hooks.get("agent.open.before")?.({ request }, { paseo })) as { tools: Tool[] };
     const tool = opened.tools.find((candidate) => candidate.name === "task_read");
     const read = async () =>
@@ -574,7 +576,8 @@ describe("session hooks", () => {
   it("give interactive sessions the tools and the board's guidance, and history loads nothing", async () => {
     const { call, hooks, paseo } = start(ready(0));
     const open = hooks.get("agent.open.before");
-    const request = { purpose: "interactive", tools: [], cwd: "/work/alpha", workspaceId: null };
+    // As Paseo sends it: the open request names its session and carries the session's metadata.
+    const request = { purpose: "interactive", tools: [], cwd: "/work/alpha", workspaceId: null, agentId: "a1", metadata: {} };
     type Opened = { tools: { name: string }[]; appendSystemPrompt: string[] };
     const opening = async () => (await open?.({ request }, { paseo })) as Opened;
     const guidance = async () => (await opening()).appendSystemPrompt[0];
@@ -594,6 +597,12 @@ describe("session hooks", () => {
     expect(await guidance()).toMatch(/\/pboard all.*you cannot run/);
     expect(await guidance()).toMatch(/consists of `\/pboard all` or `\/pboard own`.*ask the user to send it again/);
     expect(await guidance()).not.toContain("across projects");
+    // A widened session is told so when it opens: the grant outlives the notice that announced it.
+    await call(setGrantRpc, { agentId: "a1", granted: true });
+    expect(await guidance()).toContain("The user has widened this session with /pboard all, so the task_* tools work in every project");
+    expect(await guidance()).not.toContain("in this session's project and on the items this session holds in other projects");
+    await call(setGrantRpc, { agentId: "a1", granted: false });
+    expect(await guidance()).toContain("in this session's project and on the items this session holds in other projects");
     for (const gone of ["Global items", "global", "prj_a", id]) expect(await guidance()).not.toContain(gone);
   });
 

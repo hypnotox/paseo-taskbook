@@ -6,7 +6,7 @@ import { USER } from "../shared/tasks.ts";
 import { paseoId, session, sessionTools, tempStores } from "./helpers.ts";
 
 /*
- * The spec's confinement table, row by row: a session in its own project, a session without a
+ * The confinement table of `docs/topics/agents.md`, row by row: a session in its own project, a session without a
  * project for each cause, and a session with the grant from `/pboard all`. The calling session is
  * `a1` in `/work/alpha` unless a test says otherwise.
  */
@@ -20,7 +20,7 @@ const outside = (key: string) =>
   `The user can hand it to this session by typing /ptask ${key}, or widen this session to every project by typing /pboard all; you cannot run either command.`;
 /** What a session in alpha is told about a project argument that names another project. */
 const otherProject = (named: string) => `This session works on its own project, alpha (ALP), and not on ${named}. ${WIDEN}`;
-const HELD_ONLY = `Without a project, the task tools reach only the items this session holds; task_list with mine lists them. ${WIDEN}`;
+const HELD_ONLY = `Without a project, the task tools reach only the items this session holds: task_list with mine lists them, and the user can hand one over by typing /ptask KEY. ${WIDEN}`;
 
 /**
  * The board every test starts from, written as the user:
@@ -182,7 +182,7 @@ describe("a session in its own project, without the grant", () => {
     const call = sessionTools((await board()).store);
     expect((await call("task_projects")).text.split("\n")).toEqual([
       "alpha (ALP): 1 open task, 1 open note; folders: /work/alpha ← your project",
-      `Other projects are not listed: this session works on its own. ${WIDEN}`,
+      `Other projects are not listed: this session works on its own project. ${WIDEN}`,
     ]);
   });
 
@@ -190,7 +190,7 @@ describe("a session in its own project, without the grant", () => {
     const call = sessionTools((await board()).store);
     expect(await call("task_list", { project: "nowhere" })).toEqual({
       isError: true,
-      text: 'No project "nowhere". Name a project by its key or name. Projects: alpha (ALP).',
+      text: `No project "nowhere" that this session can name: it works on its own project, alpha (ALP). ${WIDEN}`,
     });
   });
 
