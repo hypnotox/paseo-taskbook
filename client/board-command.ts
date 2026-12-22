@@ -5,19 +5,19 @@ import { commandFailed } from "./notices";
 import { setSessionAccess } from "./store";
 
 const USAGE =
-  "Usage: /pboard own (this session's own project only), /pboard all (every project), or /pboard KEY… (its own project plus the projects with those keys).";
+  "Usage: /pboard own (this session's own project only), /pboard default (the project's default access), /pboard all (every project), or /pboard KEY… (its own project plus the projects with those keys).";
 
 /**
- * What `/pboard`'s arguments ask for: `own` or `all` alone, which are words only in lower case, or
- * one or more project keys as typed, which the daemon resolves. Null for no argument, or a word
- * mixed with anything else, which gets the usage.
+ * What `/pboard`'s arguments ask for: `own`, `default` or `all` alone, which are words only in
+ * lower case, or one or more project keys as typed, which the daemon resolves. Null for no
+ * argument, or a word mixed with anything else, which gets the usage.
  */
 export function parseBoardCommand(args: string): AccessRequest | null {
   const words = args.trim().split(/\s+/).filter(Boolean);
   if (words.length === 0) return null;
   const [first] = words;
-  if (words.length === 1 && (first === "own" || first === "all")) return first;
-  if (words.some((word) => word === "own" || word === "all")) return null;
+  if (words.length === 1 && (first === "own" || first === "default" || first === "all")) return first;
+  if (words.some((word) => word === "own" || word === "default" || word === "all")) return null;
   return { keys: words };
 }
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { MIGRATIONS } from "../server/schema.ts";
 import { HeldError, UnknownKeyError } from "../server/store.ts";
-import { taskProjectIdSchema } from "../shared/projects.ts";
+import { OWN_ONLY, taskProjectIdSchema } from "../shared/projects.ts";
 import { describeEvent, SYSTEM, USER } from "../shared/tasks.ts";
 import { agent, createFor, link, paseoId, session, tempStores, unlink } from "./helpers.ts";
 
@@ -56,7 +56,17 @@ describe("projects", () => {
   it("are created with a trimmed name, their own id and a key suggested from the name", async () => {
     const store = temp.open();
     const shop = await store.createProject({ name: "  Web shop " });
-    expect(shop).toEqual({ id: shop.id, name: "Web shop", key: "WS", formerKeys: [], next: 1, nextNote: 1, links: [], archivedAt: null });
+    expect(shop).toEqual({
+      id: shop.id,
+      name: "Web shop",
+      key: "WS",
+      formerKeys: [],
+      next: 1,
+      nextNote: 1,
+      links: [],
+      defaultAccess: OWN_ONLY,
+      archivedAt: null,
+    });
     expect(shop.id).toMatch(/^tp_[0-9a-f]{12}$/);
     // A suggestion another project uses, also as a former key, is made unique.
     await store.setProjectKey(shop.id, "SHOP");

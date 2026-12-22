@@ -695,3 +695,77 @@ describe("the access", () => {
     }
   });
 });
+
+describe("project default access", () => {
+  const noPlaces = { places: new Map(), actor: USER };
+
+  it("grants unset sessions their project's configured default access (selected and all), directed and non-transitive", async () => {
+    const { store, alpha, beta, gamma } = await board();
+    // alpha -> beta and beta -> gamma: alpha reaches beta ONLY (directed & non-transitive).
+    await store.setProjectDefaultAccess(alpha, { all: false, added: [beta] }, noPlaces);
+    await store.setProjectDefaultAccess(beta, { all: false, added: [gamma] }, noPlaces);
+
+    const inAlpha = sessionTools(store, { agentId: "a1", cwd: "/work/alpha" });
+    const inBeta = sessionTools(store, { agentId: "a2", cwd: "/work/beta" });
+    expect((await inAlpha("task_read", { key: "BET-2" })).isError).toBe(false);
+    expect((await inAlpha("task_list", { project: "beta" })).isError).toBe(false);
+    // Non-transitive: alpha cannot reach gamma via beta.
+    expect((await inAlpha("task_read", { key: "GAM-1" })).isError).toBe(true);
+    // Directed: beta cannot reach alpha just because alpha reaches beta.
+    expect((await inBeta("task_read", { key: "ALP-1" })).isError).toBe(true);
+    expect((await inBeta("task_read", { key: "GAM-1" })).isError).toBe(false);
+
+    // Setting alpha's default to all immediately widens unset sessions in alpha to every active project.
+    await store.setProjectDefaultAccess(alpha, { all: true }, noPlaces);
+    expect((await inAlpha("task_read", { key: "GAM-1" })).isError).toBe(false);
+    expect((await inAlpha("task_projects", {})).text).toContain("gamma (GAM)");
+  });
+
+  it("respects explicit /pboard own override and /pboard default reset, and omits archived default targets from refusals", async () => {
+    const { store, alpha, beta } = await board();
+    await store.setProjectDefaultAccess(alpha, { all: false, added: [beta] }, noPlaces);
+    const call = sessionTools(store);
+
+    // Explicit OWN_ONLY override suppresses alpha's default access to beta.
+    await store.setAccess("a1", OWN_ONLY);
+    expect(await call("task_read", { key: "BET-2" })).toEqual({ isError: true, text: outside("BET-2") });
+
+    // Switching back to "default" restores alpha's default access to beta.
+    await store.setAccess("a1", "default");
+    expect((await call("task_read", { key: "BET-2" })).isError).toBe(false);
+    // Refusal for gamma includes active default target BET in the suggested /pboard command.
+    expect((await call("task_read", { key: "GAM-1" })).text).toContain("/pboard BET GAM");
+
+    // Archiving beta omits BET from effectiveAccess so refusals never suggest an archived key that /pboard would reject.
+    await store.archiveProject(beta, USER);
+    const refused = await call("task_read", { key: "GAM-1" });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain("/pboard GAM");
+    expect(refused.text).not.toContain("/pboard BET GAM");
+    expect((await call("task_projects", {})).text).not.toContain("beta (BET)");
+
+    // Restoring beta immediately makes it reachable again for "default" sessions in alpha.
+    await store.restoreProject(beta);
+    expect((await call("task_read", { key: "BET-2" })).isError).toBe(false);
+  });
+
+  it("lets agents assign items to another session whose project default covers that item, and runs the backstop on folder changes", async () => {
+    const { store, alpha, beta } = await board();
+    await store.setProjectDefaultAccess(alpha, { all: false, added: [beta] }, noPlaces);
+    const paseo = fakePaseo({ a1: { title: "first", cwd: "/work/alpha" }, a2: { title: "second", cwd: "/work/alpha" } });
+    const call = sessionTools(store, { agentId: "a1", cwd: "/work/alpha", paseo });
+    // a2 is in alpha with "default" access -> reaches beta via alpha's default, so a1 can assign BET-2 to a2.
+    expect((await call("task_update", { key: "BET-2", assign: "a2" })).isError).toBe(false);
+    expect((await store.resolve("BET-2"))?.assignee?.agentId).toBe("a2");
+
+    // If a2 moves to gamma (whose default does not cover beta), its next tool call backstop revokes BET-2.
+    const moved = sessionTools(store, {
+      agentId: "a2",
+      cwd: "/work/gamma",
+      paseo: fakePaseo({ a2: { title: "second", cwd: "/work/gamma" } }),
+    });
+    const list = await moved("task_list", {});
+    expect(list.text).toContain(RELEASED("BET-2"));
+    expect((await store.resolve("BET-2"))?.assignee).toBeNull();
+  });
+});

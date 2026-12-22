@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   accessChoice,
-  accessIn,
   accessOfChoice,
   accessRequest,
   accessUntoldText,
@@ -9,22 +8,29 @@ import {
   addedProjects,
   assignBlock,
   doneText,
+  effectiveAccessIn,
   isWidened,
   listedProjects,
   newItemProject,
+  projectDefaultSummary,
+  requestAfterRemove,
+  requestOfSessionChoice,
+  sessionAccessChoice,
+  showDefaultChoice,
+  storedAccessIn,
   untoldText,
   withAdded,
   withoutAdded,
 } from "../client/access.ts";
-import { OWN_ONLY, type Project, type SessionAccess, taskProjectIdSchema } from "../shared/projects.ts";
+import { effectiveAccess, OWN_ONLY, type Project, type SessionAccess, taskProjectIdSchema } from "../shared/projects.ts";
 
 /*
- * The app's decisions about a session's access (`client/access.ts`): the Tasks dialog's Access row,
- * what the dialog lists and where it creates, which assign buttons are off, and the texts of a
- * change that released items.
+ * The app's decisions about a session's access and a project's default access (`client/access.ts`):
+ * the Tasks dialog's Access row, what the dialog lists and where it creates, which assign buttons
+ * are off, and what a change that released items says.
  */
 
-const project = (name: string, archivedAt: string | null = null): Project => ({
+const project = (name: string, archivedAt: string | null = null, defaultAccess: SessionAccess = OWN_ONLY): Project => ({
   id: taskProjectIdSchema.parse(`tp_${name}`),
   name,
   key: name.slice(0, 3).toUpperCase(),
@@ -32,6 +38,7 @@ const project = (name: string, archivedAt: string | null = null): Project => ({
   next: 1,
   nextNote: 1,
   links: [],
+  defaultAccess,
   archivedAt,
 });
 
@@ -54,9 +61,19 @@ describe("whether a session's access is widened", () => {
     expect(isWidened(added(alpha), null)).toBe(true);
   });
 
-  it("is read from the pushed board, which leaves out sessions with their own project only", () => {
-    expect(accessIn({ a1: { all: true } }, "a1")).toEqual({ all: true });
-    expect(accessIn({ a1: { all: true } }, "a2")).toEqual(OWN_ONLY);
+  it("is read from the pushed board, resolving default sessions through their own project's defaultAccess", () => {
+    const alphaWithBeta = project("alpha", null, added(beta, old));
+    const alphaWithAll = project("alpha", null, { all: true });
+    expect(storedAccessIn({ a1: { all: true }, a2: OWN_ONLY }, "a1")).toEqual({ all: true });
+    expect(storedAccessIn({ a1: { all: true }, a2: OWN_ONLY }, "a2")).toEqual(OWN_ONLY);
+    expect(storedAccessIn({ a1: { all: true } }, "a3")).toBe("default");
+    // Unoverridden session gets its own project's active default targets (archived targets omitted).
+    expect(effectiveAccessIn({}, "a3", alphaWithBeta.id, [alphaWithBeta, beta, gamma, old])).toEqual(added(beta));
+    expect(effectiveAccessIn({}, "a3", alphaWithAll.id, [alphaWithAll, beta, gamma])).toEqual({ all: true });
+    // Explicit OWN_ONLY override suppresses the project's default access.
+    expect(effectiveAccessIn({ a2: OWN_ONLY }, "a2", alphaWithBeta.id, [alphaWithBeta, beta, gamma, old])).toEqual(OWN_ONLY);
+    // Without an own project, "default" resolves to OWN_ONLY.
+    expect(effectiveAccess("default", { kind: "none" }, [alphaWithBeta, beta])).toEqual(OWN_ONLY);
   });
 });
 
@@ -68,6 +85,46 @@ describe("the Access row", () => {
     expect(accessChoice(added(alpha), alpha.id, false)).toBe("own");
     expect(accessChoice(OWN_ONLY, alpha.id, true)).toBe("selected");
     expect(accessChoice({ all: true }, alpha.id, true)).toBe("selected");
+  });
+
+  it("shows the Project default chip only when the own project has a widened default or the session is pinned to own-only", () => {
+    const widenedAlpha = project("alpha", null, added(beta));
+    expect(showDefaultChoice("default", alpha)).toBe(false);
+    expect(showDefaultChoice({ all: true }, alpha)).toBe(false);
+    expect(showDefaultChoice(added(beta), alpha)).toBe(false);
+    // An explicit OWN_ONLY override on a plain project still exposes Project default so it can be unpinned.
+    expect(showDefaultChoice(OWN_ONLY, alpha)).toBe(true);
+    // A project with widened default always shows Project default.
+    expect(showDefaultChoice("default", widenedAlpha)).toBe(true);
+    expect(showDefaultChoice(OWN_ONLY, widenedAlpha)).toBe(true);
+    expect(showDefaultChoice({ all: true }, widenedAlpha)).toBe(true);
+    // Without an own project there is no Project default chip.
+    expect(showDefaultChoice("default", null)).toBe(false);
+    expect(showDefaultChoice(OWN_ONLY, null)).toBe(false);
+
+    expect(sessionAccessChoice("default", alpha, false)).toBe("own");
+    expect(sessionAccessChoice("default", widenedAlpha, false)).toBe("default");
+    expect(sessionAccessChoice(OWN_ONLY, widenedAlpha, false)).toBe("own");
+    expect(sessionAccessChoice("default", widenedAlpha, true)).toBe("selected");
+  });
+
+  it("maps choices and last-chip removal according to whether the Project default chip is shown", () => {
+    expect(requestOfSessionChoice("default", true)).toBe("default");
+    expect(requestOfSessionChoice("own", true)).toBe("own");
+    // In 3-chip mode, Own project returns to "default" so the session keeps following future project defaults.
+    expect(requestOfSessionChoice("own", false)).toBe("default");
+    expect(requestOfSessionChoice("all", false)).toBe("all");
+    expect(requestOfSessionChoice("selected", true)).toBeNull();
+    // Removing the last chip stays "own" in 4-chip mode (never widens back to default) and returns to "default" in 3-chip mode.
+    expect(requestAfterRemove(added(beta), beta.id, alpha.id, true)).toBe("own");
+    expect(requestAfterRemove(added(beta), beta.id, alpha.id, false)).toBe("default");
+    expect(requestAfterRemove(added(beta, gamma), beta.id, alpha.id, true)).toEqual({ projectIds: [gamma.id] });
+  });
+
+  it("summarizes a project's configured default access, noting archived targets", () => {
+    expect(projectDefaultSummary(alpha, projects)).toBeNull();
+    expect(projectDefaultSummary(project("alpha", null, { all: true }), projects)).toBe("every project");
+    expect(projectDefaultSummary(project("alpha", null, added(beta, old)), projects)).toBe("beta (BET), old (OLD, archived)");
   });
 
   it("sets own and all at once, and Selected only once a project is picked", () => {
@@ -102,6 +159,7 @@ describe("the Access row", () => {
   });
 
   it("asks the daemon for exactly the access it shows", () => {
+    expect(accessRequest("default")).toBe("default");
     expect(accessRequest(OWN_ONLY)).toBe("own");
     expect(accessRequest({ all: true })).toBe("all");
     expect(accessRequest(added(beta, old))).toEqual({ projectIds: [beta.id, old.id] });

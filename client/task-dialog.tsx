@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { OWN_ONLY, type Project } from "../shared/projects";
 import { type Assignee, type ItemStatus, isUnfinished, type Task } from "../shared/tasks";
-import { accessIn, listedProjects, newItemProject } from "./access";
+import { effectiveAccessIn, listedProjects, newItemProject } from "./access";
 import { AccessRow } from "./access-row";
 import { type LinkableFolder, LinkFolder } from "./project-forms";
 import { useBoard } from "./store";
@@ -59,7 +59,7 @@ export function TaskDialog({ theme, open, onOpenChange, project, folder, onInser
   const projectId = project?.id ?? null;
   const dialogSession = useMemo(() => (session ? { ...session, ownProjectId: projectId } : undefined), [session, projectId]);
   // A session's dialog lists the open items of its added projects too, and creates in the first of them without an own project.
-  const access = session ? accessIn(board.sessionAccess, session.agentId) : OWN_ONLY;
+  const access = session ? effectiveAccessIn(board.sessionAccess, session.agentId, projectId, board.projects) : OWN_ONLY;
   const listed = useMemo(() => listedProjects(access, project, board.projects), [access, project, board.projects]);
   const newIn = newItemProject(access, project, board.projects);
   const assigned = useMemo(

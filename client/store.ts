@@ -36,6 +36,7 @@ import {
   restoreProjectRpc,
   restoreTaskRpc,
   setAccessRpc,
+  setProjectDefaultAccessRpc,
   setProjectKeyRpc,
   type Task,
   type TaskEvent,
@@ -63,7 +64,7 @@ export interface BoardState {
   archivedEpics: readonly ItemRef[];
   /** How many items each archived project holds. */
   archivedProjects: readonly ArchivedProjectCounts[];
-  /** By agent id, the access of every session whose access is `all` or has added projects. */
+  /** By agent id, the explicit access override of every session not following its project's default. */
   sessionAccess: Readonly<Record<string, SessionAccess>>;
 }
 
@@ -150,8 +151,17 @@ export function unlinkProject(paseoProjectId: PaseoProjectId): Promise<ProjectCh
   return connected().rpc(unlinkProjectRpc, { paseoProjectId });
 }
 
-/** Takes the project and its items off the board and out of every session's reach, and releases the items sessions hold in it. */
-export function archiveProject(id: TaskProjectId): Promise<Project> {
+/** Sets a project's default board access for `"default"` sessions in it; narrowing can release items. */
+export function setProjectDefaultAccess(id: TaskProjectId, access: SessionAccess): Promise<ProjectChange> {
+  return connected().rpc(setProjectDefaultAccessRpc, { id, access });
+}
+
+/**
+ * Takes the project and its items off the board and out of every session's reach, releases items
+ * held in it, and when it had widened default access and linked folders, releases cross-project
+ * items held by `"default"` sessions in those folders.
+ */
+export function archiveProject(id: TaskProjectId): Promise<ProjectChange> {
   return connected().rpc(archiveProjectRpc, { id });
 }
 

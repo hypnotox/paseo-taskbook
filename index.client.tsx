@@ -37,8 +37,9 @@ export default function contribute(client: PluginClientContext) {
     client.addSlashCommand({
       name: "pboard",
       context: "agent",
-      description: "Set which projects this session's agent works on: its own (own), every project (all), or its own plus those keys",
-      argumentHint: "<own | all | KEY…>",
+      description:
+        "Set which projects this session's agent works on: its own (own), the project's default (default), every project (all), or its own plus those keys",
+      argumentHint: "<own | default | all | KEY…>",
       onSubmit: runBoardCommand,
     }),
     client.addCommandCenterItem({

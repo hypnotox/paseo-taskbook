@@ -34,6 +34,7 @@ import {
   restoreProjectRpc,
   restoreTaskRpc,
   setAccessRpc,
+  setProjectDefaultAccessRpc,
   setProjectKeyRpc,
   type Task,
   type TaskEvent,
@@ -419,7 +420,7 @@ describe("projects, managed from the apps", () => {
     const holder = { agentId: "a1", title: "first session" };
     expect(await call(claimTaskRpc, { ref: task.key, assignee: holder, takeover: false })).toMatchObject({ ok: true });
 
-    const archived = await call<Project>(archiveProjectRpc, { id: shop.id });
+    const archived = (await call<ProjectChange>(archiveProjectRpc, { id: shop.id })).project;
     expect(archived.archivedAt).not.toBeNull();
     expect(archived.links.map((link) => link.paseoProjectId)).toEqual(["prj_a"]);
     await settle();
@@ -561,6 +562,8 @@ describe("/pboard's access", () => {
     expect(await set("all")).toEqual({ ok: true, reach: "every project", released: [] });
     expect(await accessOf()).toEqual({ all: true });
     expect(await set("own")).toEqual({ ok: true, reach: "this session's project alpha (ALP) only", released: [] });
+    expect(await accessOf()).toEqual({ all: false, added: [] });
+    expect(await set("default")).toEqual({ ok: true, reach: "this session's project alpha (ALP) only", released: [] });
     expect(await accessOf()).toBeUndefined();
   });
 
@@ -569,6 +572,11 @@ describe("/pboard's access", () => {
     expect(await set({ keys: ["BET"] })).toEqual({
       ok: true,
       reach: "this session's project and the project its access adds, beta (BET)",
+      released: [],
+    });
+    expect(await set("default")).toEqual({
+      ok: true,
+      reach: "this session's project default (use task_projects for the current reach)",
       released: [],
     });
   });
@@ -1131,6 +1139,111 @@ describe("session hooks", () => {
     await call(setAccessRpc, { agentId: "a1", access: "own" });
     expect(await reach()).toBe("no project for now (task_projects says why and what the user can do)");
     for (const gone of ["Global items", "global", "prj_a", id, beta.id]) expect(await guidance()).not.toContain(gone);
+  });
+
+  it("reflect project default access in guidance, RPC previews, releases, notices, archiving and handoffs", async () => {
+    const sent: [string, string, unknown][] = [];
+    const basePaseo = fakePaseo({
+      a1: { title: "alpha default", cwd: "/work/alpha" },
+      a2: { title: "alpha pinned", cwd: "/work/alpha" },
+      a3: { title: "gamma default", cwd: "/work/gamma" },
+      old: { title: "overridden old", cwd: "/work/alpha" },
+      next: { title: "successor", cwd: "/work/alpha" },
+    });
+    const paseo = {
+      ...basePaseo,
+      agents: {
+        ref: (id: string) => ({
+          ...basePaseo.agents.ref(id),
+          send: async (text: string, options: unknown) => {
+            sent.push([id, text, options]);
+          },
+        }),
+      },
+    };
+    const { call, hooks, watch } = start(ready(0), paseo as unknown as typeof basePaseo);
+    const pushed = watch();
+    const alpha = (await call<ProjectChange>(createProjectRpc, { name: "alpha", key: "ALP", paseoProjectId: "prj_a" })).project;
+    const beta = (await call<ProjectChange>(createProjectRpc, { name: "beta", key: "BET", paseoProjectId: "prj_b" })).project;
+    const gamma = (await call<ProjectChange>(createProjectRpc, { name: "gamma", key: "GAM", paseoProjectId: "prj_c" })).project;
+    const bet1 = await call<Task>(createTaskRpc, { title: "b1", projectId: beta.id });
+    const bet2 = await call<Task>(createTaskRpc, { title: "b2", projectId: beta.id });
+    const bet3 = await call<Task>(createTaskRpc, { title: "b3", projectId: beta.id });
+    const gam1 = await call<Task>(createTaskRpc, { title: "g1", projectId: gamma.id });
+
+    // Configure alpha -> [beta] and gamma -> [beta]. Widening needs no Paseo calls and releases nothing.
+    expect(await call<ProjectChange>(setProjectDefaultAccessRpc, { id: alpha.id, access: { all: false, added: [beta.id] } })).toMatchObject(
+      { project: { defaultAccess: { all: false, added: [beta.id] } }, released: [], untold: [] },
+    );
+    await call(setProjectDefaultAccessRpc, { id: gamma.id, access: { all: false, added: [beta.id] } });
+
+    // Guidance for a1 in alpha includes beta via alpha's default and mentions `/pboard default`.
+    const open = hooks.get("agent.open.before");
+    const opened = (await open?.(
+      { request: { purpose: "interactive", tools: [], cwd: "/work/alpha", workspaceId: null, agentId: "a1", metadata: {} } },
+      { paseo },
+    )) as { appendSystemPrompt: string[] };
+    expect(opened.appendSystemPrompt[0]).toContain("this session's project alpha (ALP) and the project its access adds, beta (BET)");
+    expect(opened.appendSystemPrompt[0]).toContain("`/pboard default`");
+
+    // Assign BET-1 to a1 (allowed via alpha's default!), BET-2 to explicitly overridden a2, BET-3 to a3 (in gamma).
+    await call(assignTaskRpc, { id: bet1.id, assignee: { agentId: "a1", title: "alpha default" } });
+    await call(setAccessRpc, { agentId: "a2", access: { projectIds: [beta.id] } });
+    await call(assignTaskRpc, { id: bet2.id, assignee: { agentId: "a2", title: "alpha pinned" } });
+    await call(assignTaskRpc, { id: bet3.id, assignee: { agentId: "a3", title: "gamma default" } });
+
+    // Preview narrowing alpha's default back to own-only lists only a1's BET-1.
+    const preview = await call<{ ok: true; released: ReleasedItem[] }>(previewReleaseRpc, {
+      kind: "project-default-access",
+      id: alpha.id,
+      access: { all: false, added: [] },
+    });
+    expect(preview).toEqual({
+      ok: true,
+      released: [{ key: "BET-1", title: "b1", assignee: { agentId: "a1", title: "alpha default" } }],
+    });
+
+    // Narrowing alpha's default releases BET-1 and sends one queued notice to a1 only.
+    const narrowed = await call<ProjectChange>(setProjectDefaultAccessRpc, { id: alpha.id, access: { all: false, added: [] } });
+    expect(narrowed.released.map((item) => item.key)).toEqual(["BET-1"]);
+    expect(narrowed.untold).toEqual([]);
+    expect(sent).toEqual([
+      ["a1", releaseNotice("The user changed the default access of project alpha (ALP).", ["BET-1"]), { activeTurnBehavior: "queue" }],
+    ]);
+    // a2 (overridden) and a3 (in gamma) keep their items.
+    expect((await call<{ task: Task }>(getTaskRpc, { id: bet2.id })).task.assignee?.agentId).toBe("a2");
+    expect((await call<{ task: Task }>(getTaskRpc, { id: bet3.id })).task.assignee?.agentId).toBe("a3");
+
+    // Archiving gamma (which has defaultAccess -> [beta]) previews and releases a3's BET-3 and notifies a3.
+    sent.length = 0;
+    const archivePreview = await call<{ ok: true; released: ReleasedItem[] }>(previewReleaseRpc, {
+      kind: "archive-project",
+      id: gamma.id,
+    });
+    expect(archivePreview.released.map((item) => item.key)).toEqual(["BET-3"]);
+    const archived = await call<ProjectChange>(archiveProjectRpc, { id: gamma.id });
+    expect(archived.released.map((item) => item.key)).toEqual(["BET-3"]);
+    expect(sent).toEqual([
+      [
+        "a3",
+        releaseNotice("The user archived project gamma (GAM), so this session's folder has no task project now.", ["BET-3"]),
+        { activeTurnBehavior: "queue" },
+      ],
+    ]);
+
+    // Handoff (`agent.create.after`): overridden predecessor `old` (access = [gamma] after restoring gamma) in alpha (default = [beta])
+    // hands off GAM-1 to `next` without leaking beta from alpha's default.
+    await call(restoreProjectRpc, { id: gamma.id });
+    await call(setProjectDefaultAccessRpc, { id: alpha.id, access: { all: false, added: [beta.id] } });
+    await call(setAccessRpc, { agentId: "old", access: { projectIds: [gamma.id] } });
+    await call(assignTaskRpc, { id: gam1.id, assignee: { agentId: "old", title: "overridden old" } });
+    await hooks.get("agent.create.after")?.(
+      { agent: { ...hookAgent("next", { "paseo-continuity.predecessor": "old" }), cwd: "/work/alpha" } },
+      { paseo },
+    );
+    await settle();
+    expect(pushed.at(-1)?.sessionAccess.next).toEqual({ all: false, added: [gamma.id] });
+    expect((await call<{ task: Task }>(getTaskRpc, { id: gam1.id })).task.assignee?.agentId).toBe("next");
   });
 
   it("approve the plugin's own tools", async () => {

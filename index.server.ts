@@ -8,8 +8,10 @@ import { Uploads } from "./server/attachments.js";
 import { attachmentReadApproval, ownToolApproval } from "./server/permissions.js";
 import { holderPlace, paseoProjects, sessionProject } from "./server/projects.js";
 import {
+  archiveFolderProject,
   changeAccess,
   changedReach,
+  changeProjectDefaultAccess,
   createForFolder,
   linkFolder,
   previewRelease,
@@ -30,7 +32,7 @@ import {
   uploadChunkRpc,
   uploadFinishRpc,
 } from "./shared/attachments.js";
-import { accessReach, type Project, type ProjectResolution, type SessionAccess } from "./shared/projects.js";
+import { accessReach, effectiveAccess, type Project, type ProjectResolution, type SessionAccess } from "./shared/projects.js";
 import { DEFAULT_SETTINGS, taskbookSettings } from "./shared/settings.js";
 import {
   archivedTasksRpc,
@@ -55,6 +57,7 @@ import {
   restoreProjectRpc,
   restoreTaskRpc,
   setAccessRpc,
+  setProjectDefaultAccessRpc,
   setProjectKeyRpc,
   taskHistoryRpc,
   USER,
@@ -91,7 +94,7 @@ function guidance(own: ProjectResolution, access: SessionAccess, projects: reado
   return [
     `The user keeps a task board in Paseo with tasks, epics and notes. Keys look like HL-12 for a task or epic and HL-n3 for a note (board key in capitals, then the number; the n marks a note). ${where}`,
     `When the user mentions a key, read it with task_read. The task_* tools list, search, create and update items in ${reach}; task_list leaves notes out unless asked for kind note. A task can belong to an epic on its board (parent); an epic's progress counts its done tasks. task_read lists an item's attached files (such as screenshots) with paths you can read; task_attach adds a local file to an item. Finished items are archived after a while: task_read and task_search still find them, task_list shows them with archived.`,
-    "The user sets which projects this session reaches by typing `/pboard KEY…` (its own project plus exactly those keys; each command replaces the whole access), `/pboard all` (every project) or `/pboard own` (its own project only). When a tool refuses, give the user the command it names; you cannot run these commands, and no tool does the same. A user message that consists of a `/pboard` command means the app could not run it (it cannot for a session's first message): ask the user to send it again.",
+    "The user sets which projects this session reaches by typing `/pboard KEY…` (its own project plus exactly those keys; each command replaces the whole access), `/pboard all` (every project), `/pboard own` (its own project only) or `/pboard default` (the project's default access). When a tool refuses, give the user the command it names; you cannot run these commands, and no tool does the same. A user message that consists of a `/pboard` command means the app could not run it (it cannot for a session's first message): ask the user to send it again.",
     "Work on a task assigned to you: keep it current; when finished, set it to review (the user sets done). Do not take over an item another session holds unless the user says so.",
     "Notes are ideas the user wrote down quickly. To ingest one, process it to the end: discuss it with the user as far as needed, create the tasks or epics it calls for with task_create, then set the note to processed with task_update, passing their keys in produced; or set it discarded once the user agrees nothing should come of it.",
     "A user message that starts with `/ptask KEY` (optionally `--take` and instructions) hands you that item: take it with task_update (assign \"me\", and for a task or epic status in_progress; takeover only with --take), read it with task_read, then run it (a task or epic: orient yourself, ask if anything is unclear, otherwise start) or ingest it (a note). The app usually does the taking and sends the ticket itself; it cannot for a session's first message. If that update is refused, tell the user what the refusal says; a `/ptask` sent again now runs in the app, which also adds the item's project.",
@@ -139,7 +142,14 @@ export default function contribute(server: PluginServerContext) {
   server.handle(unlinkProjectRpc, async ({ paseoProjectId }, { paseo }) =>
     linkChanged(paseo, await unlinkFolder(store, paseo, paseoProjectId, false)),
   );
-  server.handle(archiveProjectRpc, ({ id }) => store.archiveProject(id, USER));
+  server.handle(setProjectDefaultAccessRpc, async ({ id, access }, { paseo }) => {
+    const changed = await changeProjectDefaultAccess(store, paseo, id, access, false);
+    return { project: changed.result, released: changed.listed, untold: await tellReleased(paseo, changed) };
+  });
+  server.handle(archiveProjectRpc, async ({ id }, { paseo }) => {
+    const changed = await archiveFolderProject(store, paseo, id, false);
+    return { project: changed.result, released: changed.listed, untold: await tellReleased(paseo, changed) };
+  });
   server.handle(restoreProjectRpc, ({ id }) => store.restoreProject(id));
   // `/pboard` and the Access row: only the user sets a session's access; agents have no tool for it.
   server.handle(setAccessRpc, async ({ agentId, access }, { paseo }) => {
@@ -223,8 +233,10 @@ export default function contribute(server: PluginServerContext) {
   server.handle(thumbnailRpc, async ({ attachmentId }) => ({ url: await store.thumbnail(attachmentId) }));
   server.handle(readAttachmentRpc, ({ attachmentId, offset }) => store.imageChunk(attachmentId, offset));
   server.handle(claimTaskRpc, async ({ ref, assignee, takeover }, { paseo }) => {
-    // Where the session is tells whether the item is outside its access. A failed Paseo call does
-    // not stop /ptask: the claim then adds the item's project unless the access has it.
+    // Where the session is tells whether the item is outside its access. A failed Paseo call still
+    // allows claiming for an explicit override (or when no active linked project has widened
+    // default access), whereas `store.claim` refuses a `"default"` session with widened defaults
+    // present so it never silently strips an unknown project default.
     const place = await holderPlace(paseo, assignee.agentId).catch((err: unknown) => {
       report(err);
       return null;
@@ -292,7 +304,9 @@ export default function contribute(server: PluginServerContext) {
     try {
       const agent = { id: request.agentId, metadata: request.metadata };
       const own = await sessionProject(paseo, request, store);
-      note = [guidance(own, await settledAccess(agent, store), await store.projects())];
+      const projects = await store.projects();
+      const effective = effectiveAccess(await settledAccess(agent, store), own, projects);
+      note = [guidance(own, effective, projects)];
     } catch (err) {
       report(err);
     }
@@ -316,10 +330,12 @@ export default function contribute(server: PluginServerContext) {
     await store.release(agent.id).catch(report);
   });
 
-  // A session continuing another after a handoff takes over its tasks and its access, archived or not yet.
+  // A session continuing another after a handoff takes over its access and its tasks, archived or not yet.
+  // `inheritAccess` runs before `inherit` so an explicit override is never polluted by the successor's project default.
   const removeCreate = server.addHook("agent.create.after", async ({ agent }, { paseo }) => {
     const predecessor = predecessorOf(agent);
     if (predecessor === null) return;
+    await store.inheritAccess(predecessor, agent.id).catch(report);
     if (await store.handsOver(predecessor).catch(report)) {
       // Where the successor is tells which of its items' projects its access lacks. A failed Paseo
       // call does not stop the handoff: each project is then added unless the access has it.
@@ -329,7 +345,6 @@ export default function contribute(server: PluginServerContext) {
       });
       await store.inherit(predecessor, { agentId: agent.id, title: agent.title }, place).catch(report);
     }
-    await store.inheritAccess(predecessor, agent.id).catch(report);
   });
 
   return () => {

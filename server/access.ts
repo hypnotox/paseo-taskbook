@@ -3,12 +3,14 @@ import {
   accessCovers,
   accessReach,
   activeProjects,
+  effectiveAccess,
   type HolderPlace,
   type Project,
   type ProjectResolution,
   projectOfPaseo,
   projectText,
   type SessionAccess,
+  type StoredSessionAccess,
   sameName,
   type TaskProjectId,
 } from "../shared/projects.js";
@@ -58,26 +60,28 @@ export interface Access {
 
 type NoProject = Exclude<ProjectResolution, { kind: "linked" }>;
 
-/** The reach of the session that makes this call: its project and its access, both as they are now. */
+/** The reach of the session that makes this call: its project and its effective access, both as they are now. */
 export async function accessOf(context: AgentToolContext, store: TaskStore): Promise<Access> {
   const { agent, paseo } = context;
   // Every tool call passes here, so a failing Paseo call fails them all: say what failed.
   const { own, place } = await sessionLocation(paseo, agent, store).catch((err: unknown) => {
     throw new Error(`Could not find this session's project: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
   });
-  const session = await settledAccess(agent, store);
-  return { agentId: agent.id, cwd: agent.cwd, own, session, projects: await store.projects(), place };
+  const stored = await settledAccess(agent, store);
+  const projects = await store.projects();
+  return { agentId: agent.id, cwd: agent.cwd, own, session: effectiveAccess(stored, own, projects), projects, place };
 }
 
 /**
- * The session's access from `/pboard`. `agent.create.after` settles a handoff successor's access
- * from its predecessor's, but hooks are unordered and a first tool call can come before that one
- * has run, so a session whose access is not set yet is settled here the same way.
+ * The session's stored access choice (`"default"` or explicit override). `agent.create.after`
+ * settles a handoff successor's access from its predecessor's, but hooks are unordered and a first
+ * tool call can come before that one has run, so a session whose access is not set yet is settled
+ * here the same way.
  */
 export async function settledAccess(
   agent: { id: string; metadata?: Readonly<Record<string, unknown>> | null | undefined },
   store: TaskStore,
-): Promise<SessionAccess> {
+): Promise<StoredSessionAccess> {
   const { access, set } = await store.access(agent.id);
   const predecessor = predecessorOf(agent);
   return set || predecessor === null ? access : store.inheritAccess(predecessor, agent.id);
@@ -290,9 +294,9 @@ const sessionText = (assignee: Assignee) => `${assignee.title ?? "untitled sessi
 async function otherSession(access: Access, store: TaskStore, paseo: Paseo, agentId: string): Promise<OtherSession | null> {
   const found = await sessionPlace(paseo, agentId);
   if (!found) return null;
-  const session = await settledAccess({ id: agentId, metadata: found.session.metadata }, store);
+  const stored = await settledAccess({ id: agentId, metadata: found.session.metadata }, store);
   const own = projectOfPaseo(access.projects, found.paseoProjectId);
-  return { assignee: { agentId, title: found.session.title ?? null }, own, session };
+  return { assignee: { agentId, title: found.session.title ?? null }, own, session: effectiveAccess(stored, own, access.projects) };
 }
 
 /**
@@ -368,7 +372,7 @@ export async function assignWithAccess(
   const fast = await store
     .assign(id, assignee, takeover, actor, ({ task, projects, access }) => {
       const project = projects.find((candidate) => candidate.id === task.projectId);
-      if (!project || !access || !accessCovers(access, { kind: "none" }, project)) throw new NeedsSessionPlace();
+      if (!project || !access || access === "default" || !accessCovers(access, { kind: "none" }, project)) throw new NeedsSessionPlace();
     })
     .catch((err: unknown) => {
       if (err instanceof NeedsSessionPlace) return null;
@@ -387,12 +391,13 @@ export async function assignWithAccess(
   return store.assign(id, assignee, takeover, actor, ({ task, projects, access }) => {
     const project = projects.find((candidate) => candidate.id === task.projectId);
     if (!project) throw new Error(`Project ${task.projectId} does not exist.`);
-    if (access && accessCovers(access, projectOfPaseo(projects, found.paseoProjectId), project)) return;
-    const session = access ?? { all: false, added: [] };
+    const own = projectOfPaseo(projects, found.paseoProjectId);
+    const effective = effectiveAccess(access ?? "default", own, projects);
+    if (accessCovers(effective, own, project)) return;
     const name = `“${found.session.title ?? assignee.agentId}”`;
     throw new Error(
       `${task.key} is in the project ${projectText(project)}, which is outside the access of ${name}. ` +
-        `Add ${project.key} under Access in that session's Tasks dialog, or type ${widenCommand(session, projects, project.key)} or /ptask ${task.key} in that session.`,
+        `Add ${project.key} under Access in that session's Tasks dialog, or type ${widenCommand(effective, projects, project.key)} or /ptask ${task.key} in that session.`,
     );
   });
 }

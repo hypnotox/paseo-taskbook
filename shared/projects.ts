@@ -31,6 +31,28 @@ const projectLinkSchema = z.object({
 });
 
 /**
+ * A session's access from `/pboard`, or a project's default access: every project that is not
+ * archived (`all`), or its own project plus the projects in `added`, by id. The own project is not
+ * stored here: for a session it is the session's folder's project, resolved when it is needed. An
+ * added project stays while it is archived and covers nothing until it is restored.
+ */
+export const sessionAccessSchema = z.discriminatedUnion("all", [
+  z.object({ all: z.literal(true) }),
+  z.object({ all: z.literal(false), added: z.array(taskProjectIdSchema) }),
+]);
+export type SessionAccess = z.infer<typeof sessionAccessSchema>;
+
+/** The access of a session or project that reaches its own project only. */
+export const OWN_ONLY: SessionAccess = { all: false, added: [] };
+
+/**
+ * A session's stored access setting: `"default"` follows its own project's `defaultAccess` live;
+ * otherwise an explicit `SessionAccess` override (`own`, `all`, or `selected`). Kept distinct from
+ * `SessionAccess` so callers must resolve it through `effectiveAccess` before checking reach.
+ */
+export type StoredSessionAccess = "default" | SessionAccess;
+
+/**
  * A task project: the taskbook's own, created by the user. Its board is its items, keyed
  * `<key>-<number>`. Any number of Paseo projects link to it; a Paseo project links to at most one.
  */
@@ -47,6 +69,11 @@ export const projectSchema = z.object({
   nextNote: z.number().int().positive(),
   /** In the order they were linked. */
   links: z.array(projectLinkSchema),
+  /**
+   * Default board access for sessions whose own project is this one and whose access is `"default"`.
+   * Directed and non-transitive; archived targets stay here until restored or removed.
+   */
+  defaultAccess: sessionAccessSchema,
   /**
    * When the user archived the project; null for one on the board. An archived project's items are
    * shown nowhere and cannot change until it is restored; each keeps its own archive state.
@@ -102,23 +129,23 @@ export function projectOfPaseo(projects: readonly Project[], paseoProjectId: Pas
   return project.archivedAt === null ? { kind: "linked", project } : { kind: "archived", project, paseoProjectId };
 }
 
-/**
- * A session's access from `/pboard`: every project that is not archived (`all`), or its own project
- * plus the projects in `added`, by id. The own project is not stored here: it is the session's
- * folder's project, resolved when it is needed. An added project stays while it is archived and
- * covers nothing until it is restored.
- */
-export const sessionAccessSchema = z.discriminatedUnion("all", [
-  z.object({ all: z.literal(true) }),
-  z.object({ all: z.literal(false), added: z.array(taskProjectIdSchema) }),
-]);
-export type SessionAccess = z.infer<typeof sessionAccessSchema>;
-
-/** The access of a session that nobody widened: its own project only. */
-export const OWN_ONLY: SessionAccess = { all: false, added: [] };
-
-/** Whether an access reaches beyond the session's own project. */
+/** Whether an access reaches beyond the own project. */
 export const isWidened = (access: SessionAccess): boolean => access.all || access.added.length > 0;
+
+/**
+ * Resolves a session's effective `SessionAccess` from its stored choice and its own project:
+ * an explicit override applies as-is; `"default"` takes the own project's `defaultAccess` (with
+ * archived default targets omitted, so refusals, `/ptask` and the Access row never inherit dead
+ * archived targets), or `OWN_ONLY` when the session has no active own project.
+ */
+export function effectiveAccess(stored: StoredSessionAccess, own: ProjectResolution, projects: readonly Project[]): SessionAccess {
+  if (stored !== "default") return stored;
+  if (own.kind !== "linked") return OWN_ONLY;
+  const defaults = own.project.defaultAccess;
+  if (defaults.all) return defaults;
+  const active = new Set(activeProjects(projects).map((project) => project.id));
+  return { all: false, added: defaults.added.filter((id) => id !== own.project.id && active.has(id)) };
+}
 
 /**
  * Whether a session with this access and this own project covers `project`: never an archived

@@ -2,6 +2,7 @@ import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import {
   accessCovers,
   accessReach,
+  effectiveAccess,
   type HolderPlace,
   OWN_ONLY,
   type PaseoProjectId,
@@ -9,6 +10,7 @@ import {
   projectOfPaseo,
   projectText,
   type SessionAccess,
+  type StoredSessionAccess,
   type TaskProjectId,
 } from "../shared/projects.js";
 import {
@@ -25,7 +27,7 @@ import {
   USER,
 } from "../shared/tasks.js";
 import { holderPlace, holderPlaces } from "./projects.js";
-import { ArchivedProjectError, type HolderPlaces, type Release, type Releasing, type TaskStore } from "./store.js";
+import { ArchivedProjectError, type HolderPlaces, NeedsHolderPlaces, type Release, type Releasing, type TaskStore } from "./store.js";
 
 /*
  * The user's changes in the apps that can release items for lost access: setting a session's
@@ -43,7 +45,8 @@ type Paseo = PluginHandlerContext["paseo"];
 const NO_PLACES: HolderPlaces = new Map();
 
 /** The access an Access row or `/pboard` asks for, with keys resolved through current and former keys in any case; why not instead. */
-function requestedAccess(request: AccessRequest, projects: readonly Project[]): SessionAccess | { refused: string } {
+function requestedAccess(request: AccessRequest, projects: readonly Project[]): StoredSessionAccess | { refused: string } {
+  if (request === "default") return "default";
   if (request === "all") return { all: true };
   if (request === "own") return OWN_ONLY;
   const found =
@@ -65,7 +68,7 @@ function requestedAccess(request: AccessRequest, projects: readonly Project[]): 
  * when the change needed to know; or why it was not made.
  */
 export type AccessChange =
-  | { ok: true; access: SessionAccess; projects: readonly Project[]; released: Task[]; place: HolderPlace | null }
+  | { ok: true; access: StoredSessionAccess; projects: readonly Project[]; released: Task[]; place: HolderPlace | null }
   | { ok: false; message: string };
 
 /**
@@ -82,7 +85,7 @@ export async function changeAccess(
 ): Promise<AccessChange> {
   const projects = await store.projects();
   const wanted = requestedAccess(request, projects);
-  if ("refused" in wanted) return { ok: false, message: wanted.refused };
+  if (typeof wanted === "object" && "refused" in wanted) return { ok: false, message: wanted.refused };
   const places = (await store.holders()).includes(agentId) ? await holderPlaces(paseo, [agentId]) : NO_PLACES;
   try {
     const released = await store.setAccess(agentId, wanted, { places, actor: USER, dryRun });
@@ -103,7 +106,9 @@ export async function changeAccess(
 export async function changedReach(paseo: Paseo, agentId: string, changed: Extract<AccessChange, { ok: true }>): Promise<string> {
   const place = changed.place ?? (await holderPlace(paseo, agentId).catch(() => null));
   const own = place?.kind === "folder" ? projectOfPaseo(changed.projects, place.paseoProjectId) : null;
-  return accessReach(own, changed.access, changed.projects);
+  if (changed.access === "default" && own === null) return "this session's project default (use task_projects for the current reach)";
+  const effective = effectiveAccess(changed.access, own ?? { kind: "none" }, changed.projects);
+  return accessReach(own, effective, changed.projects);
 }
 
 /**
@@ -170,17 +175,83 @@ function linkChangeText(changed: PaseoProjectId, linked: Project | null, places:
 }
 
 /**
+ * Runs a project change that only needs Paseo places for `"default"` holders when it narrows or
+ * archives a widened project; if the store signals `NeedsHolderPlaces`, fetches those places from
+ * Paseo and retries inside a fresh transaction (preventing TOCTOU races).
+ */
+async function withNeededPlaces<T>(
+  paseo: Paseo,
+  run: (places: HolderPlaces) => Promise<Releasing<T>>,
+): Promise<{ outcome: Releasing<T>; places: HolderPlaces }> {
+  const MAX_ATTEMPTS = 4;
+  let places: HolderPlaces = NO_PLACES;
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    try {
+      return { outcome: await run(places), places };
+    } catch (err) {
+      if (!(err instanceof NeedsHolderPlaces)) throw err;
+      if (attempt === MAX_ATTEMPTS - 1) throw new Error("Held items changed while checking sessions; try again.", { cause: err });
+      const resolved = await holderPlaces(paseo, err.holders);
+      places = new Map([...places, ...resolved]);
+    }
+  }
+  throw new Error("Held items changed while checking sessions; try again.");
+}
+
+/**
+ * Sets a project's default access, releasing items held outside it by `"default"` sessions in that
+ * project when narrowing; skips Paseo completely when widening or when no `"default"` holder could
+ * lose items.
+ */
+export async function changeProjectDefaultAccess(
+  store: TaskStore,
+  paseo: Paseo,
+  id: TaskProjectId,
+  access: SessionAccess,
+  dryRun: boolean,
+): Promise<Released<Project>> {
+  const { outcome, places } = await withNeededPlaces(paseo, (resolved) =>
+    store.setProjectDefaultAccess(id, access, { places: resolved, actor: USER, dryRun }),
+  );
+  return {
+    result: outcome.result,
+    released: outcome.released,
+    listed: releasedItems(outcome.released),
+    places,
+    says: () => `The user changed the default access of project ${projectText(outcome.result)}.`,
+  };
+}
+
+/**
+ * Archives a project, releasing its own items as `released` events and any cross-project items held
+ * by `"default"` sessions in its linked folders as `revoked` events; skips Paseo when the project
+ * has no widened default access or no linked folders.
+ */
+export async function archiveFolderProject(store: TaskStore, paseo: Paseo, id: TaskProjectId, dryRun: boolean): Promise<Released<Project>> {
+  const { outcome, places } = await withNeededPlaces(paseo, (resolved) =>
+    store.archiveProjectReleasing(id, { places: resolved, actor: USER, dryRun }),
+  );
+  return {
+    result: outcome.result,
+    released: outcome.released,
+    listed: releasedItems(outcome.released),
+    places,
+    says: () => `The user archived project ${projectText(outcome.result)}, so this session's folder has no task project now.`,
+  };
+}
+
+/**
  * Where the holder of `before` is, when the user's change `patch` moves it to a project its
  * holder's access might not cover; null when the change cannot release anything: the item is not
- * held, does not move, or moves to a project the holder has added or reaches with `all`, which no
- * own project changes. Throws as `holderPlaces` does.
+ * held, does not move, or moves to a project the holder explicitly added or reaches with `all`,
+ * which no own project changes. Throws as `holderPlaces` does.
  */
 async function placesForMove(store: TaskStore, paseo: Paseo, before: Task, patch: UpdatePatch): Promise<HolderPlaces | null> {
   const holder = before.assignee?.agentId;
   if (holder === undefined || patch.projectId === undefined || patch.projectId === before.projectId) return null;
   const target = (await store.projects()).find((project) => project.id === patch.projectId);
   const { access } = await store.access(holder);
-  if (target && accessCovers(access, { kind: "none" }, target)) return null;
+  if (access !== "default" && target && accessCovers(access, { kind: "none" }, target)) return null;
   return holderPlaces(paseo, [holder]);
 }
 
@@ -257,6 +328,10 @@ export async function previewRelease(
     }
     case "update":
       return (await updateItem(store, paseo, change.id, change.patch, true)).listed;
+    case "project-default-access":
+      return (await changeProjectDefaultAccess(store, paseo, change.id, change.access, true)).listed;
+    case "archive-project":
+      return (await archiveFolderProject(store, paseo, change.id, true)).listed;
     default:
       // A new change must say here how it is previewed.
       return change satisfies never;

@@ -5,21 +5,23 @@ import { onNotice } from "../client/notices.ts";
 import { accessNotice, releaseNotice, setAccessRpc } from "../shared/tasks.ts";
 
 describe("/pboard's arguments", () => {
-  it("are own or all alone, in lower case, with space around", () => {
+  it("are own, default or all alone, in lower case, with space around", () => {
     for (const args of ["own", "  own", "own\n"]) expect(parseBoardCommand(args)).toBe("own");
+    for (const args of ["default", " default\t"]) expect(parseBoardCommand(args)).toBe("default");
     for (const args of ["all", " all "]) expect(parseBoardCommand(args)).toBe("all");
   });
 
-  it("are otherwise project keys as typed, in any case, the words own and all only in lower case", () => {
+  it("are otherwise project keys as typed, in any case, the reserved words only in lower case", () => {
     expect(parseBoardCommand("HL")).toEqual({ keys: ["HL"] });
     expect(parseBoardCommand(" hl  Pe\tHL ")).toEqual({ keys: ["hl", "Pe", "HL"] });
-    // In capitals these are keys: /pboard ALL names the project with the key ALL.
+    // In capitals these are keys: /pboard ALL or DEFAULT names the project with that key.
     expect(parseBoardCommand("ALL")).toEqual({ keys: ["ALL"] });
+    expect(parseBoardCommand("DEFAULT")).toEqual({ keys: ["DEFAULT"] });
     expect(parseBoardCommand("Own")).toEqual({ keys: ["Own"] });
   });
 
-  it("are nothing without an argument, or with own or all mixed with anything else", () => {
-    for (const args of ["", "   ", "own HL", "HL all", "all own", "own own", "all please"]) {
+  it("are nothing without an argument, or with own, default or all mixed with anything else", () => {
+    for (const args of ["", "   ", "own HL", "default HL", "HL default", "HL all", "all own", "own default", "own own", "all please"]) {
       expect(parseBoardCommand(args)).toBeNull();
     }
   });
@@ -69,8 +71,8 @@ describe("/pboard", () => {
     expect([done.putBack, done.notices]).toEqual([[], []]);
   });
 
-  it("sends own and all as words", async () => {
-    for (const word of ["own", "all"] as const) {
+  it("sends own, default and all as words", async () => {
+    for (const word of ["own", "default", "all"] as const) {
       const reach = word === "all" ? "every project" : OWN;
       const { done, context } = command(word, { ok: true, reach, released: [] });
       await runBoardCommand(context);
@@ -80,12 +82,14 @@ describe("/pboard", () => {
   });
 
   it("shows the usage for arguments it cannot read, with the command put back, and asks the daemon nothing", async () => {
-    for (const args of ["", "own HL"]) {
+    for (const args of ["", "own HL", "default HL"]) {
       const { done, context } = command(args);
       await runBoardCommand(context);
       expect([done.requests, done.sent]).toEqual([[], []]);
       expect(done.putBack).toEqual([`a1: /pboard ${args.trim()}`]);
-      expect(done.notices).toEqual([["a1", expect.stringMatching(/^Usage: \/pboard own .*\/pboard all .*\/pboard KEY/)]]);
+      expect(done.notices).toEqual([
+        ["a1", expect.stringMatching(/^Usage: \/pboard own .*\/pboard default .*\/pboard all .*\/pboard KEY/)],
+      ]);
     }
   });
 

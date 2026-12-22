@@ -1,8 +1,8 @@
 import type { AgentToolContext } from "@getpaseo/plugin/server";
 import { describe, expect, it } from "vitest";
 import { holderPlace, holderPlaces } from "../server/projects.ts";
-import type { HolderPlaces, Snapshot, TaskStore } from "../server/store.ts";
-import { type HolderPlace, OWN_ONLY, type SessionAccess, type TaskProjectId } from "../shared/projects.ts";
+import { type HolderPlaces, NeedsHolderPlaces, type Snapshot, type TaskStore } from "../server/store.ts";
+import { type HolderPlace, OWN_ONLY, type SessionAccess, type StoredSessionAccess, type TaskProjectId } from "../shared/projects.ts";
 import { describeEvent, SYSTEM, type Task, USER } from "../shared/tasks.ts";
 import { fakePaseo, paseoId, session, tempStores } from "./helpers.ts";
 
@@ -17,7 +17,7 @@ const GONE: HolderPlace = { kind: "gone" };
 const places = (entries: Record<string, HolderPlace>): HolderPlaces => new Map(Object.entries(entries));
 const keys = (items: readonly Task[]) => items.map((item) => item.key).sort();
 /** The added projects, in any order. */
-const addedSet = (access: SessionAccess) => (access.all ? "all" : [...access.added].sort());
+const addedSet = (access: StoredSessionAccess) => (access === "default" ? "default" : access.all ? "all" : [...access.added].sort());
 
 /** A task in `projectId` held by `agentId`. */
 async function heldItem(store: TaskStore, projectId: TaskProjectId, agentId: string, title = "held"): Promise<Task> {
@@ -26,9 +26,9 @@ async function heldItem(store: TaskStore, projectId: TaskProjectId, agentId: str
 }
 
 describe("a session's access from /pboard", () => {
-  it("is own only and not set for a session nobody set, and set exactly to all, own, or own plus added projects", async () => {
+  it("is default and not set for a session nobody set, and set exactly to default, all, own, or own plus added projects", async () => {
     const { store, beta, gamma } = await temp.board();
-    expect(await store.access("a1")).toEqual({ set: false, access: OWN_ONLY });
+    expect(await store.access("a1")).toEqual({ set: false, access: "default" });
     await store.setAccess("a1", { all: true });
     expect(await store.access("a1")).toEqual({ set: true, access: { all: true } });
     // Duplicates count once, in the order named.
@@ -39,10 +39,12 @@ describe("a session's access from /pboard", () => {
     expect(await store.access("a1")).toEqual({ set: true, access: added(beta) });
     await store.setAccess("a1", OWN_ONLY);
     expect(await store.access("a1")).toEqual({ set: true, access: OWN_ONLY });
-    expect(await store.access("a2")).toEqual({ set: false, access: OWN_ONLY });
+    await store.setAccess("a1", "default");
+    expect(await store.access("a1")).toEqual({ set: true, access: "default" });
+    expect(await store.access("a2")).toEqual({ set: false, access: "default" });
   });
 
-  it("keeps no added projects with all or own", async () => {
+  it("keeps no added projects with default, all or own", async () => {
     const { store, beta } = await temp.board();
     const stored = () => temp.sqlite().prepare("SELECT count(*) AS n FROM session_added_projects WHERE agent_id = 'a1'").get()?.n;
     await store.setAccess("a1", added(beta));
@@ -51,6 +53,9 @@ describe("a session's access from /pboard", () => {
     expect(stored()).toBe(0);
     await store.setAccess("a1", added(beta));
     await store.setAccess("a1", OWN_ONLY);
+    expect(stored()).toBe(0);
+    await store.setAccess("a1", added(beta));
+    await store.setAccess("a1", "default");
     expect(stored()).toBe(0);
   });
 
@@ -62,7 +67,9 @@ describe("a session's access from /pboard", () => {
     await store.setAccess("a1", added(beta, alpha));
     await store.setAccess("a2", OWN_ONLY);
     await store.setAccess("a2", OWN_ONLY);
-    expect(pushed).toHaveLength(1);
+    await store.setAccess("a3", "default");
+    await store.setAccess("a3", "default");
+    expect(pushed).toHaveLength(2);
   });
 
   it("refuses a project that does not exist, and an archived one it does not have already, changing nothing", async () => {
@@ -85,23 +92,27 @@ describe("a session's access from /pboard", () => {
     await first.setAccess("a1", { all: true });
     await first.setAccess("a2", OWN_ONLY);
     await first.setAccess("a3", added(beta));
+    await first.setAccess("a4", "default");
     first.close();
     const second = temp.open();
     expect(await second.access("a1")).toEqual({ set: true, access: { all: true } });
     expect(await second.access("a2")).toEqual({ set: true, access: OWN_ONLY });
-    expect((await second.snapshot()).sessionAccess).toEqual({ a1: { all: true }, a3: added(beta) });
+    expect(await second.access("a4")).toEqual({ set: true, access: "default" });
+    expect((await second.snapshot()).sessionAccess).toEqual({ a1: { all: true }, a2: OWN_ONLY, a3: added(beta) });
   });
 
-  it("is pushed to the apps with the board, for the sessions whose access reaches beyond their own project", async () => {
+  it("is pushed to the apps with the board for every overridden session, omitting default sessions", async () => {
     const { store, beta } = await temp.board();
     const pushed: Snapshot[] = [];
     store.onChange((snapshot) => pushed.push(snapshot));
     await store.setAccess("a2", { all: true });
     await store.setAccess("a1", added(beta));
     await store.setAccess("a2", OWN_ONLY);
+    await store.setAccess("a2", "default");
     expect(pushed.map((snapshot) => snapshot.sessionAccess)).toEqual([
       { a2: { all: true } },
       { a1: added(beta), a2: { all: true } },
+      { a1: added(beta), a2: OWN_ONLY },
       { a1: added(beta) },
     ]);
   });
@@ -123,8 +134,8 @@ describe("a handoff successor's access", () => {
     expect(await store.access("new")).toEqual({ set: true, access: { all: true } });
     await store.setAccess("old2", added(beta));
     expect(await store.inheritAccess("old2", "new2")).toEqual(added(beta));
-    expect(await store.inheritAccess("plain", "next")).toEqual(OWN_ONLY);
-    expect(await store.access("next")).toEqual({ set: true, access: OWN_ONLY });
+    expect(await store.inheritAccess("plain", "next")).toBe("default");
+    expect(await store.access("next")).toEqual({ set: true, access: "default" });
     // The predecessor keeps its own.
     expect((await store.access("old")).access).toEqual({ all: true });
     expect((await store.access("plain")).set).toBe(false);
@@ -134,7 +145,7 @@ describe("a handoff successor's access", () => {
     const { store, beta } = await temp.board();
     await store.inheritAccess("old", "new");
     await store.setAccess("old", { all: true });
-    expect(await store.inheritAccess("old", "new")).toEqual(OWN_ONLY);
+    expect(await store.inheritAccess("old", "new")).toBe("default");
 
     await store.setAccess("old2", { all: true });
     await store.inheritAccess("old2", "new2");
@@ -149,15 +160,15 @@ describe("a handoff successor's access", () => {
     const store = temp.open();
     await store.setAccess("old", { all: true });
     await store.inheritAccess("old", "new");
-    const rows = temp.sqlite().prepare("SELECT agent_id, granted, inherited_from FROM session_grants ORDER BY agent_id").all();
+    const rows = temp.sqlite().prepare("SELECT agent_id, mode, inherited_from FROM session_grants ORDER BY agent_id").all();
     expect(rows).toEqual([
-      { agent_id: "new", granted: 1, inherited_from: "old" },
-      { agent_id: "old", granted: 1, inherited_from: null },
+      { agent_id: "new", mode: "all", inherited_from: "old" },
+      { agent_id: "old", mode: "all", inherited_from: null },
     ]);
     // The user's own setting replaces where it came from, also when it sets what the session inherited.
     await store.setAccess("new", { all: true });
-    expect(temp.sqlite().prepare("SELECT granted, inherited_from FROM session_grants WHERE agent_id = 'new'").get()).toEqual({
-      granted: 1,
+    expect(temp.sqlite().prepare("SELECT mode, inherited_from FROM session_grants WHERE agent_id = 'new'").get()).toEqual({
+      mode: "all",
       inherited_from: null,
     });
   });
@@ -406,11 +417,34 @@ describe("/ptask's claim", () => {
     await heldItem(store, beta, "a2");
     await expect(store.claim("BET-1", session("a1"), false, USER, inFolder("prj_a"))).rejects.toThrow(/assigned to another session/);
     await expect(store.claim("BET-9", session("a1"), false, USER, inFolder("prj_a"))).rejects.toThrow(/No item BET-9/);
-    expect((await store.access("a1")).access).toEqual(OWN_ONLY);
+    expect((await store.access("a1")).access).toBe("default");
     await store.setAccess("a1", { all: true });
     await store.create({ title: "other", projectId: gamma }, USER);
     expect((await store.claim("GAM-1", session("a1"), false, USER, inFolder("prj_a"))).added).toBeNull();
     expect((await store.access("a1")).access).toEqual({ all: true });
+  });
+
+  it("respects a project's default access: stays default when covered, materializes active defaults when widening, and refuses null place when widened defaults exist", async () => {
+    const { store, alpha, beta, gamma, inbox } = await temp.board();
+    await store.setProjectDefaultAccess(alpha, added(beta, inbox), { places: places({}), actor: USER });
+    await store.archiveProject(inbox, USER);
+    await store.create({ title: "in beta", projectId: beta }, USER);
+    await store.create({ title: "in gamma", projectId: gamma }, USER);
+
+    // Item covered by alpha's default leaves session in "default" mode without adding anything.
+    expect((await store.claim("BET-1", session("a1"), false, USER, inFolder("prj_a"))).added).toBeNull();
+    expect((await store.access("a1")).access).toBe("default");
+
+    // Item outside alpha's default materializes active default targets (omitting archived inbox) + target.
+    await store.setAccess("a1", "default");
+    expect((await store.claim("GAM-1", session("a1"), false, USER, inFolder("prj_a"))).added?.id).toBe(gamma);
+    expect(await store.access("a1")).toEqual({ set: true, access: added(beta, gamma) });
+    // DB never has mode='default' alongside session_added_projects.
+    expect(temp.sqlite().prepare("SELECT mode FROM session_grants WHERE agent_id = 'a1'").get()).toEqual({ mode: "custom" });
+
+    // When Paseo fails to resolve place on a "default" session and any active linked project has widened defaults, refuse instead of stripping.
+    await expect(store.claim("GAM-1", session("a2"), true, USER, null)).rejects.toThrow(/Could not verify this session's project/);
+    expect((await store.access("a2")).access).toBe("default");
   });
 
   it("adds the item's project unless the access has it when the session's place is not known", async () => {
@@ -477,5 +511,147 @@ describe("resolving where a holder is", () => {
     await expect(holderPlace(brokenWorkspace, "a1")).rejects.toThrow(/session a1.*workspace lookup failed/);
     await expect(holderPlaces(brokenWorkspace, ["a2", "a1"])).rejects.toThrow(/session a1/);
     await expect(holderPlace(paseoWith(agents, {}, { agent: "a2" }), "a2")).rejects.toThrow(/session a2.*connection lost/);
+  });
+});
+
+describe("project default access", () => {
+  const noPlaces = { places: places({}), actor: USER };
+
+  it("persists own, selected (preserving order) and all, rejects invalid targets, and survives reopen and archive/restore", async () => {
+    const { store, alpha, beta, gamma } = await temp.board();
+    // Self, missing project, and newly added archived project are refused.
+    await expect(store.setProjectDefaultAccess(alpha, added(alpha), noPlaces)).rejects.toThrow(/already includes itself/);
+    await expect(store.setProjectDefaultAccess(alpha, added("tp_missing" as TaskProjectId), noPlaces)).rejects.toThrow(/does not exist/);
+    await store.archiveProject(gamma, USER);
+    await expect(store.setProjectDefaultAccess(alpha, added(gamma), noPlaces)).rejects.toThrow(/gamma is archived/);
+    await store.restoreProject(gamma);
+
+    // Selected targets persist in order, deduplicated; unchanged writes nothing.
+    const pushed: Snapshot[] = [];
+    store.onChange((snapshot) => pushed.push(snapshot));
+    await store.setProjectDefaultAccess(alpha, added(gamma, beta, gamma), noPlaces);
+    await store.setProjectDefaultAccess(alpha, added(beta, gamma), noPlaces);
+    expect(pushed).toHaveLength(1);
+    expect((await store.projects()).find((p) => p.id === alpha)?.defaultAccess).toEqual(added(gamma, beta));
+
+    // Archiving a target keeps it in defaultAccess and allows keeping it when editing other targets.
+    await store.archiveProject(gamma, USER);
+    await store.setProjectDefaultAccess(alpha, added(gamma), noPlaces);
+    expect((await store.projects()).find((p) => p.id === alpha)?.defaultAccess).toEqual(added(gamma));
+    await store.restoreProject(gamma);
+
+    // Archiving the source project preserves defaultAccess across restore, and refuses edits while archived.
+    await store.setProjectDefaultAccess(alpha, { all: true }, noPlaces);
+    await store.archiveProject(alpha, USER);
+    await expect(store.setProjectDefaultAccess(alpha, OWN_ONLY, noPlaces)).rejects.toThrow(/alpha is archived/);
+    await store.restoreProject(alpha);
+    expect((await store.projects()).find((p) => p.id === alpha)?.defaultAccess).toEqual({ all: true });
+
+    // Survives reopening the database.
+    store.close();
+    const reopened = temp.open();
+    expect((await reopened.projects()).find((p) => p.id === alpha)?.defaultAccess).toEqual({ all: true });
+  });
+
+  it("needs no places when widening, and when narrowing releases only default sessions in that project", async () => {
+    const { store, alpha, beta, gamma } = await temp.board();
+    await store.setProjectDefaultAccess(alpha, added(beta, gamma), noPlaces);
+    await store.setProjectDefaultAccess(gamma, added(beta), noPlaces);
+    // a1 is a "default" session in alpha holding BET-1 and GAM-1; a2 is an explicit override in alpha holding BET-2;
+    // a3 is a "default" session in gamma holding BET-3 (unrelated to alpha's default).
+    const bet1 = await heldItem(store, beta, "a1", "b1");
+    const gam1 = await heldItem(store, gamma, "a1", "g1");
+    await store.setAccess("a2", added(beta));
+    const bet2 = await heldItem(store, beta, "a2", "b2");
+    const bet3 = await heldItem(store, beta, "a3", "b3");
+
+    // Narrowing from a selected list only requests places for holders of dropped targets, not unrelated projects.
+    const gam2 = await heldItem(store, gamma, "a4", "unrelated gamma own");
+    // alpha currently has [beta, gamma]; narrowing to [gamma] drops only beta, so a4 (holding GAM-2) is not requested.
+    try {
+      await store.setProjectDefaultAccess(alpha, added(gamma), { places: places({}), actor: USER, dryRun: true });
+      expect.unreachable("should have thrown NeedsHolderPlaces");
+    } catch (err) {
+      expect(err).toBeInstanceOf(NeedsHolderPlaces);
+      expect((err as NeedsHolderPlaces).holders).toEqual(["a1", "a3"]);
+    }
+    expect((await store.get(gam2.id))?.assignee?.agentId).toBe("a4");
+
+    // Widening alpha to all needs no places and releases nothing.
+    expect((await store.setProjectDefaultAccess(alpha, { all: true }, noPlaces)).released).toEqual([]);
+
+    // Narrowing from all to [gamma]: dry run previews only a1's BET-1.
+    const where = places({ a1: inFolder("prj_a"), a3: inFolder("prj_c") });
+    const preview = await store.setProjectDefaultAccess(alpha, added(gamma), { places: where, actor: USER, dryRun: true });
+    expect(keys(preview.released)).toEqual(["BET-1"]);
+    expect((await store.get(bet1.id))?.assignee?.agentId).toBe("a1");
+
+    // Real narrowing releases only a1's BET-1; a1 keeps GAM-1, overridden a2 keeps BET-2, and gamma's a3 keeps BET-3.
+    const real = await store.setProjectDefaultAccess(alpha, added(gamma), { places: where, actor: USER });
+    expect(keys(real.released)).toEqual(["BET-1"]);
+    expect((await store.get(bet1.id))?.assignee).toBeNull();
+    expect((await store.history(bet1.id))[0]).toMatchObject({ type: "revoked", actor: USER });
+    expect((await store.get(gam1.id))?.assignee?.agentId).toBe("a1");
+    expect((await store.get(bet2.id))?.assignee?.agentId).toBe("a2");
+    expect((await store.get(bet3.id))?.assignee?.agentId).toBe("a3");
+  });
+
+  it("releases cross-project items held via default access when the source project is archived", async () => {
+    const { store, alpha, beta } = await temp.board();
+    await store.setProjectDefaultAccess(alpha, added(beta), noPlaces);
+    const ownItem = await heldItem(store, alpha, "a1", "own");
+    const viaDefault = await heldItem(store, beta, "a1", "via default");
+    await store.setAccess("a2", added(beta));
+    const viaOverride = await heldItem(store, beta, "a2", "via override");
+
+    // Without places, archiveProject signals NeedsHolderPlaces for a1.
+    await expect(store.archiveProject(alpha, USER)).rejects.toThrow(NeedsHolderPlaces);
+
+    const where = places({ a1: inFolder("prj_a") });
+    const preview = await store.archiveProjectReleasing(alpha, { places: where, actor: USER, dryRun: true });
+    expect(keys(preview.released)).toEqual(["BET-1"]);
+    expect((await store.get(viaDefault.id))?.assignee?.agentId).toBe("a1");
+
+    const done = await store.archiveProjectReleasing(alpha, { places: where, actor: USER });
+    expect(done.result.archivedAt).not.toBeNull();
+    expect(keys(done.released)).toEqual(["BET-1"]);
+    // Cross-project item revoked; overridden a2 keeps its item; alpha's own item released on archive.
+    expect((await store.get(viaDefault.id))?.assignee).toBeNull();
+    expect((await store.history(viaDefault.id))[0]).toMatchObject({ type: "revoked", actor: USER });
+    expect((await store.get(viaOverride.id))?.assignee?.agentId).toBe("a2");
+    await store.restoreProject(alpha);
+    expect((await store.get(ownItem.id))?.assignee).toBeNull();
+    expect((await store.history(ownItem.id))[0]).toMatchObject({ type: "released", actor: USER });
+  });
+
+  it("relinking or unlinking a folder updates a default session's effective access and releases lost items", async () => {
+    const { store, alpha, beta, gamma } = await temp.board();
+    await store.setProjectDefaultAccess(alpha, added(beta), noPlaces);
+    const bet1 = await heldItem(store, beta, "a1", "b1");
+    // Unlinking alpha's folder drops a1's default access to beta and revokes BET-1.
+    const where = places({ a1: inFolder("prj_a") });
+    const unlinked = await store.unlinkProjectReleasing(paseoId("prj_a"), { places: where, actor: USER });
+    expect(keys(unlinked.released)).toEqual(["BET-1"]);
+    expect((await store.get(bet1.id))?.assignee).toBeNull();
+
+    // Linking prj_a to gamma (which also defaults to beta) lets a1 keep a newly held BET-2 when moved from alpha to gamma.
+    await store.linkProjectReleasing(alpha, paseoId("prj_a"), { places: places({}), actor: USER });
+    await store.setProjectDefaultAccess(gamma, added(beta), noPlaces);
+    const bet2 = await heldItem(store, beta, "a1", "b2");
+    const moved = await store.linkProjectReleasing(gamma, paseoId("prj_a"), { places: where, actor: USER });
+    expect(moved.released).toEqual([]);
+    expect((await store.get(bet2.id))?.assignee?.agentId).toBe("a1");
+  });
+
+  it("keeps explicit overrides isolated from successor project defaults when inheritAccess runs before inherit", async () => {
+    const { store, alpha, beta, gamma } = await temp.board();
+    await store.setProjectDefaultAccess(alpha, added(beta), noPlaces);
+    // Predecessor explicitly overrode to gamma only (excluding alpha's default beta) and holds GAM-1.
+    await store.setAccess("old", added(gamma));
+    await heldItem(store, gamma, "old");
+    await store.inheritAccess("old", "new");
+    await store.inherit("old", session("new"), inFolder("prj_a"));
+    // Successor inherits gamma only, never leaking beta from alpha's default.
+    expect(await store.access("new")).toEqual({ set: true, access: added(gamma) });
   });
 });

@@ -15,6 +15,7 @@ import {
 import { noProjectReason, paseoProjectAt, sessionProject } from "../server/projects.ts";
 import {
   nameProblem,
+  OWN_ONLY,
   type PaseoProject,
   type PaseoProjectId,
   type Project,
@@ -35,6 +36,7 @@ const project = (name: string, links: string[] = []): Project => ({
   next: 1,
   nextNote: 1,
   links: links.map((id) => ({ paseoProjectId: paseoId(id), name: null, rootPath: null })),
+  defaultAccess: OWN_ONLY,
   archivedAt: null,
 });
 

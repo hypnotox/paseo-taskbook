@@ -327,6 +327,50 @@ INSERT INTO session_added_projects (agent_id, board_id)
 `;
 
 /**
+ * Version 9: per-project default access for sessions whose own project is that project and whose
+ * access was not overridden (`mode = 'default'`).
+ *
+ * - `boards.default_access_all`: 1 when the project's default access is every active project.
+ * - `board_default_projects`: specific other projects included in a project's default access, in
+ *   insertion order (`rowid`). `CHECK (board_id <> target_board_id)` keeps a project from listing
+ *   itself.
+ * - `session_grants` is rebuilt with a single 3-state `mode` (`'default'`, `'custom'`, `'all'`)
+ *   instead of boolean `granted`, making conflicting states unrepresentable. Existing `granted = 1`
+ *   rows become `'all'`, `granted = 0` rows with `session_added_projects` become `'custom'`, and
+ *   un-widened `granted = 0` rows become `'default'` so those sessions follow project defaults.
+ */
+const SCHEMA_V9 = `
+ALTER TABLE boards ADD COLUMN default_access_all INTEGER NOT NULL DEFAULT 0 CHECK (default_access_all IN (0, 1));
+
+CREATE TABLE board_default_projects (
+  board_id TEXT NOT NULL REFERENCES boards(id),
+  target_board_id TEXT NOT NULL REFERENCES boards(id),
+  PRIMARY KEY (board_id, target_board_id),
+  CHECK (board_id <> target_board_id)
+) STRICT;
+CREATE INDEX board_default_projects_target ON board_default_projects(target_board_id);
+
+CREATE TABLE session_grants_v9 (
+  agent_id TEXT PRIMARY KEY,
+  mode TEXT NOT NULL CHECK (mode IN ('default', 'custom', 'all')),
+  inherited_from TEXT,
+  set_at TEXT NOT NULL
+) STRICT;
+INSERT INTO session_grants_v9 (agent_id, mode, inherited_from, set_at)
+  SELECT agent_id,
+    CASE
+      WHEN granted = 1 THEN 'all'
+      WHEN EXISTS (SELECT 1 FROM session_added_projects WHERE agent_id = session_grants.agent_id) THEN 'custom'
+      ELSE 'default'
+    END,
+    inherited_from,
+    set_at
+  FROM session_grants;
+DROP TABLE session_grants;
+ALTER TABLE session_grants_v9 RENAME TO session_grants;
+`;
+
+/**
  * Schema migrations in order; the database's `PRAGMA user_version` counts how many have run.
  * Append new ones, never edit or reorder applied ones.
  */
@@ -339,6 +383,7 @@ export const MIGRATIONS: readonly ((db: DatabaseSync) => void)[] = [
   (db) => db.exec(SCHEMA_V6),
   (db) => db.exec(SCHEMA_V7),
   (db) => db.exec(SCHEMA_V8),
+  (db) => db.exec(SCHEMA_V9),
 ];
 
 /** How many migrations the database has had: its `PRAGMA user_version`. */

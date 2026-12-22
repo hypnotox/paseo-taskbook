@@ -19,7 +19,7 @@ import {
   type Task,
   type TaskEvent,
 } from "../shared/tasks";
-import { accessIn, assignBlock, assigneeOf, type DialogSession } from "./access";
+import { assignBlock, assigneeOf, type DialogSession, effectiveAccessIn } from "./access";
 import { AttachmentsSection } from "./attachments";
 import { type DraftSink, DraftWriter, draftScopeOf, formOf, isTask, type NewTask, restoreFrom } from "./drafts";
 import { ReleaseConfirm, useReleaseConfirmation } from "./release-confirm";
@@ -574,7 +574,14 @@ export function AssigneeLine(props: { theme: Theme; task: Task; session?: Dialog
   const mine = !!session && task.assignee?.agentId === session.agentId;
   // The session can take only items its access covers; the daemon checks again and its refusal shows.
   const blocked =
-    session && !mine ? assignBlock(task, accessIn(board.sessionAccess, session.agentId), session.ownProjectId, board.projects) : null;
+    session && !mine
+      ? assignBlock(
+          task,
+          effectiveAccessIn(board.sessionAccess, session.agentId, session.ownProjectId, board.projects),
+          session.ownProjectId,
+          board.projects,
+        )
+      : null;
   const [confirmTakeover, setConfirmTakeover] = useState(false);
   const run = (assignee: Assignee | null, takeover = false) =>
     assignTask(task.id, assignee, takeover)

@@ -1,8 +1,22 @@
 import { Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { nameProblem, type PaseoProject, type Project, type TaskProjectId } from "../shared/projects";
-import { type ArchivedProjectCounts, formatKey, type Task } from "../shared/tasks";
+import { isWidened, nameProblem, type PaseoProject, type Project, type SessionAccess, type TaskProjectId } from "../shared/projects";
+import { type ArchivedProjectCounts, formatKey, type ReleasedItem, type Task } from "../shared/tasks";
+import {
+  type AccessChoice,
+  accessChoice,
+  accessOfChoice,
+  addableProjects,
+  addedProjects,
+  doneText,
+  projectDefaultSummary,
+  releasedLine,
+  untoldText,
+  withAdded,
+  withoutAdded,
+} from "./access";
+import { AddedChip } from "./access-row";
 import {
   type ArchivedProjectRow,
   existingProject,
@@ -14,8 +28,18 @@ import {
   projectsList,
 } from "./projects";
 import { ReleaseConfirm, useReleaseConfirmation } from "./release-confirm";
-import { archiveProject, linkProject, paseoProjects, renameProject, restoreProject, setProjectKey, unlinkProject } from "./store";
-import { Button, inputStyle, Label, type Theme } from "./ui";
+import {
+  archiveProject,
+  linkProject,
+  paseoProjects,
+  previewRelease,
+  renameProject,
+  restoreProject,
+  setProjectDefaultAccess,
+  setProjectKey,
+  unlinkProject,
+} from "./store";
+import { Button, Chip, inputStyle, Label, type Theme } from "./ui";
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
@@ -99,7 +123,7 @@ export function ProjectsView({ theme, projects, tasks, archivedProjects, query, 
           key={project.id}
           theme={theme}
           project={project}
-          otherNames={projects.filter((other) => other.id !== project.id).map((other) => other.name)}
+          projects={projects}
           links={linkRows(project, paseo.folders)}
           items={tasks.filter((task) => task.projectId === project.id).length}
           onLink={() => {
@@ -113,7 +137,7 @@ export function ProjectsView({ theme, projects, tasks, archivedProjects, query, 
         <View style={{ gap: 10, marginTop: 6 }}>
           <Label theme={theme}>{`Archived projects · ${list.archived.length}`}</Label>
           {list.archived.map((row) => (
-            <ArchivedProjectCard key={row.project.id} theme={theme} row={row} />
+            <ArchivedProjectCard key={row.project.id} theme={theme} row={row} projects={projects} />
           ))}
         </View>
       ) : null}
@@ -137,8 +161,8 @@ export function ProjectsView({ theme, projects, tasks, archivedProjects, query, 
 interface CardProps {
   theme: Theme;
   project: Project;
-  /** The names of every other project, which this one cannot take. */
-  otherNames: readonly string[];
+  /** Every project, archived ones too, for name validation and default-access pickers. */
+  projects: readonly Project[];
   links: readonly LinkRow[];
   /** How many of its items are on the board. */
   items: number;
@@ -146,16 +170,31 @@ interface CardProps {
   onOpenBoard(): void;
 }
 
-function ProjectCard({ theme, project, otherNames, links, items, onLink, onOpenBoard }: CardProps) {
+function ProjectCard({ theme, project, projects, links, items, onLink, onOpenBoard }: CardProps) {
   const { colors } = theme;
   const toast = useToast();
   const confirmation = useReleaseConfirmation();
   const [editing, setEditing] = useState<"name" | "key" | null>(null);
   const [confirmArchive, setConfirmArchive] = useState(false);
+  const [archiveBusy, setArchiveBusy] = useState(false);
+  const [archiveReleased, setArchiveReleased] = useState<readonly ReleasedItem[]>([]);
+  const otherNames = projects.filter((other) => other.id !== project.id).map((other) => other.name);
   const muted = { fontSize: 12, color: colors.foregroundMuted };
   const former = project.formerKeys.length > 0 ? ` · formerly ${project.formerKeys.join(", ")}` : "";
   const numbering = `Next ${formatKey(project.key, "task", project.next)}, note ${formatKey(project.key, "note", project.nextNote)}${former}`;
   const count = items === 0 ? "No items on the board" : `${items} item${items === 1 ? "" : "s"} on the board`;
+  const archiveRevision = JSON.stringify({ defaultAccess: project.defaultAccess, links: project.links });
+  const archiveGen = useRef(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset archive confirmation and invalidate any in-flight preview when links or default access change.
+  useEffect(() => {
+    archiveGen.current += 1;
+    setConfirmArchive(false);
+    setArchiveBusy(false);
+    setArchiveReleased([]);
+    return () => {
+      archiveGen.current += 1;
+    };
+  }, [archiveRevision]);
 
   // The folder's sessions lose their own project, which can release items they hold.
   const unlink = (link: LinkRow) =>
@@ -166,14 +205,49 @@ function ProjectCard({ theme, project, otherNames, links, items, onLink, onOpenB
       );
     });
 
-  // Archiving takes the items from the sessions that hold them, so it asks once more.
+  // Archiving takes the items from the sessions that hold them, and when default access is widened
+  // also releases cross-project items held by `"default"` sessions in this project's linked folders.
   const archive = () => {
-    if (!confirmArchive) return setConfirmArchive(true);
+    if (archiveBusy) return;
+    if (!confirmArchive) {
+      if (project.links.length === 0 || !isWidened(project.defaultAccess)) {
+        setArchiveReleased([]);
+        return setConfirmArchive(true);
+      }
+      const gen = archiveGen.current;
+      setArchiveBusy(true);
+      previewRelease({ kind: "archive-project", id: project.id })
+        .then((result) => {
+          if (archiveGen.current !== gen) return;
+          if (!result.ok) throw new Error(result.message);
+          setArchiveReleased(result.released);
+          setConfirmArchive(true);
+        })
+        .catch((err: unknown) => {
+          if (archiveGen.current === gen) toast.error(errorText(err));
+        })
+        .finally(() => {
+          if (archiveGen.current === gen) setArchiveBusy(false);
+        });
+      return;
+    }
+    const gen = archiveGen.current;
+    setArchiveBusy(true);
     archiveProject(project.id)
-      .then(() => toast.show(`Archived ${project.name}`))
+      .then((outcome) => {
+        toast.show(doneText(`Archived ${project.name}`, outcome.released), { variant: "success" });
+        const untold = untoldText(outcome.untold);
+        if (untold) toast.error(untold);
+      })
       .catch((err: unknown) => {
         toast.error(errorText(err));
-        setConfirmArchive(false);
+        if (archiveGen.current === gen) {
+          setConfirmArchive(false);
+          setArchiveReleased([]);
+        }
+      })
+      .finally(() => {
+        if (archiveGen.current === gen) setArchiveBusy(false);
       });
   };
 
@@ -232,6 +306,7 @@ function ProjectCard({ theme, project, otherNames, links, items, onLink, onOpenB
         ))}
         <ReleaseConfirm theme={theme} confirmation={confirmation} />
       </View>
+      <DefaultAccessSection theme={theme} project={project} projects={projects} />
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         <Button theme={theme} icon="Link" label="Link a folder" onPress={onLink} />
         <Button theme={theme} icon="Pencil" label="Rename" onPress={() => setEditing("name")} />
@@ -242,15 +317,141 @@ function ProjectCard({ theme, project, otherNames, links, items, onLink, onOpenB
           kind={confirmArchive ? "danger" : "plain"}
           icon="Archive"
           label={confirmArchive ? "Really archive?" : "Archive"}
+          disabled={archiveBusy}
           onPress={archive}
         />
       </View>
       {confirmArchive ? (
-        <Text style={muted}>
-          Archiving takes the project and its items off the board and out of every session's reach, and releases the items sessions hold in
-          it. Restore brings it back as it was.
-        </Text>
+        <View style={{ gap: 4 }}>
+          <Text style={muted}>
+            Archiving takes the project and its items off the board and out of every session's reach, and releases the items sessions hold
+            in it. Restore brings it back as it was.
+          </Text>
+          {archiveReleased.length > 0 ? (
+            <View style={{ gap: 2 }}>
+              <Text style={{ fontSize: 12, color: colors.statusWarning }}>
+                Also releases these items in other projects held via {project.name}'s default access:
+              </Text>
+              {archiveReleased.map((item) => (
+                <Text key={item.key} style={{ fontSize: 12, color: colors.foreground }}>
+                  {`· ${releasedLine(item)}`}
+                </Text>
+              ))}
+            </View>
+          ) : null}
+        </View>
       ) : null}
+    </View>
+  );
+}
+
+const DEFAULT_CHOICES: readonly { choice: AccessChoice; label: string }[] = [
+  { choice: "own", label: "Own project" },
+  { choice: "all", label: "All projects" },
+  { choice: "selected", label: "Selected" },
+];
+
+/**
+ * A project's default board access for sessions whose own project is this one and whose access was
+ * not overridden. Uses its own release confirmation so it never collides with Linked folders.
+ */
+function DefaultAccessSection({ theme, project, projects }: { theme: Theme; project: Project; projects: readonly Project[] }) {
+  const { colors } = theme;
+  const revision = JSON.stringify({ id: project.id, defaultAccess: project.defaultAccess, links: project.links });
+  const [selectingAt, setSelectingAt] = useState<string | null>(null);
+  const [addingAt, setAddingAt] = useState<string | null>(null);
+  const selecting = selectingAt === revision;
+  const adding = addingAt === revision;
+  const confirmation = useReleaseConfirmation(revision);
+  const savedChoice = accessChoice(project.defaultAccess, project.id, false);
+  const choice = accessChoice(project.defaultAccess, project.id, selecting);
+  const chips = addedProjects(project.defaultAccess, project.id, projects);
+  const addable = addableProjects(project.defaultAccess, project.id, projects);
+  const muted = { fontSize: 12, color: colors.foregroundMuted };
+  const showPicker = adding || chips.length === 0;
+
+  const change = (next: SessionAccess) => {
+    if (confirmation.busy) return;
+    void confirmation.request({ kind: "project-default-access", id: project.id, access: next }, "change default access", async () => {
+      const outcome = await setProjectDefaultAccess(project.id, next);
+      confirmation.report(`Updated default access for ${project.name}`, outcome);
+      setSelectingAt(null);
+      setAddingAt(null);
+    });
+  };
+
+  const choose = (picked: AccessChoice) => {
+    if (confirmation.busy) return;
+    const next = accessOfChoice(picked);
+    if (next === null) {
+      confirmation.cancel();
+      setAddingAt(revision);
+      if (savedChoice !== "selected") setSelectingAt(revision);
+      return;
+    }
+    setSelectingAt(null);
+    setAddingAt(null);
+    if (picked !== savedChoice) change(next);
+    else confirmation.cancel();
+  };
+
+  return (
+    <View style={{ gap: 6 }}>
+      <Label theme={theme}>Default access</Label>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+        {DEFAULT_CHOICES.map((entry) => (
+          <Chip
+            key={entry.choice}
+            theme={theme}
+            label={entry.label}
+            selected={choice === entry.choice}
+            onPress={() => choose(entry.choice)}
+          />
+        ))}
+      </View>
+      {choice === "all" ? <Text style={muted}>Sessions in {project.name} reach every project by default.</Text> : null}
+      {choice === "selected" ? (
+        <View style={{ gap: 6 }}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+            {chips.map((target) => (
+              <AddedChip
+                key={target.id}
+                theme={theme}
+                project={target}
+                removeLabel={`Remove ${target.name} from ${project.name}'s default access`}
+                onRemove={() => change(withoutAdded(project.defaultAccess, target.id, project.id))}
+              />
+            ))}
+            {chips.length > 0 && addable.length > 0 ? (
+              <Chip
+                theme={theme}
+                icon={showPicker ? "ChevronUp" : "Plus"}
+                label={showPicker ? "Hide" : "Add"}
+                onPress={() => setAddingAt(showPicker ? null : revision)}
+              />
+            ) : null}
+          </View>
+          {addable.length === 0 ? (
+            <Text style={muted}>{chips.length === 0 ? "There is no other project to add." : "Every other project is added."}</Text>
+          ) : showPicker ? (
+            <View style={{ gap: 4 }}>
+              <Text style={muted}>{`Add a project sessions in ${project.name} can reach by default:`}</Text>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                {addable.map((target) => (
+                  <Chip
+                    key={target.id}
+                    theme={theme}
+                    icon="Plus"
+                    label={`${target.name} · ${target.key}`}
+                    onPress={() => change(withAdded(project.defaultAccess, target.id))}
+                  />
+                ))}
+              </View>
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+      <ReleaseConfirm theme={theme} confirmation={confirmation} />
     </View>
   );
 }
@@ -258,7 +459,7 @@ function ProjectCard({ theme, project, otherNames, links, items, onLink, onOpenB
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
 /** An archived project: its name, key, item counts and the folders still linked to it, with Restore. */
-function ArchivedProjectCard({ theme, row }: { theme: Theme; row: ArchivedProjectRow }) {
+function ArchivedProjectCard({ theme, row, projects }: { theme: Theme; row: ArchivedProjectRow; projects: readonly Project[] }) {
   const { colors } = theme;
   const toast = useToast();
   const [restoring, setRestoring] = useState(false);
@@ -266,6 +467,7 @@ function ArchivedProjectCard({ theme, row }: { theme: Theme; row: ArchivedProjec
   const muted = { fontSize: 12, color: colors.foregroundMuted };
   const counts = onBoard + archived === 0 ? "No items" : `${plural(onBoard, "item")} on its board · ${archived} archived`;
   const folders = project.links.map((link) => link.rootPath ?? link.name ?? "a folder Paseo no longer lists");
+  const defaultSummary = projectDefaultSummary(project, projects);
 
   const restore = () => {
     if (restoring) return;
@@ -290,6 +492,7 @@ function ArchivedProjectCard({ theme, row }: { theme: Theme; row: ArchivedProjec
         <Text style={muted}>
           {folders.length === 0 ? "No folder linked." : `Linked folders, whose sessions have no project now: ${folders.join(", ")}`}
         </Text>
+        {defaultSummary ? <Text style={muted}>{`Default access (restores with project): ${defaultSummary}.`}</Text> : null}
       </View>
       <View style={{ flexDirection: "row" }}>
         <Button theme={theme} icon="ArchiveRestore" label="Restore" disabled={restoring} onPress={restore} />

@@ -387,14 +387,28 @@ export const unlinkProjectRpc = defineRpc({
 });
 
 /**
+ * Sets a project's default board access for sessions whose own project is this one and whose access
+ * is `"default"`. Narrowing releases items held outside the new access by `"default"` sessions in
+ * this project in the same write and tells their agents. Throws, changing nothing, when Paseo
+ * cannot say where a `"default"` holder is.
+ */
+export const setProjectDefaultAccessRpc = defineRpc({
+  name: "taskbook.project.default-access",
+  input: z.object({ id: taskProjectIdSchema, access: sessionAccessSchema }),
+  output: projectChange,
+});
+
+/**
  * Archives a project: it and its items are out of reach until it is restored, and every item a
- * session holds in it is released. Its items keep their own archive state, and it keeps its links.
- * Fails for a project that is archived.
+ * session holds in it is released. If the project had widened default access and linked folders,
+ * items in other projects held by `"default"` sessions in those folders are released in the same
+ * write and their agents are told. Its items keep their own archive state, and it keeps its links
+ * and default access. Fails for a project that is archived.
  */
 export const archiveProjectRpc = defineRpc({
   name: "taskbook.project.archive",
   input: z.object({ id: taskProjectIdSchema }),
-  output: projectSchema,
+  output: projectChange,
 });
 
 /** Brings an archived project back with its items as they were and the links it still has; fails for one that is not archived. */
@@ -424,11 +438,13 @@ export const claimTaskRpc = defineRpc({
 });
 
 /**
- * An access as `/pboard` and the Tasks dialog's Access row ask for it: the session's own project
- * only, every project, or its own project plus the projects with these keys, current or former, in
- * any case, as typed (`/pboard`), or with these ids (the Access row).
+ * An access as `/pboard` and the Tasks dialog's Access row ask for it: the own project's default
+ * access (`default`), the session's own project only (`own`), every project (`all`), or its own
+ * project plus the projects with these keys, current or former, in any case, as typed (`/pboard`),
+ * or with these ids (the Access row).
  */
 const accessRequestSchema = z.union([
+  z.literal("default"),
   z.literal("own"),
   z.literal("all"),
   z.object({ keys: z.array(z.string().min(1)).min(1) }),
@@ -460,6 +476,8 @@ const releasingChangeSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("unlink"), paseoProjectId: paseoProjectIdSchema }),
   z.object({ kind: z.literal("create"), project: newProject }),
   z.object({ kind: z.literal("update"), id: z.number().int(), patch: updatePatch }),
+  z.object({ kind: z.literal("project-default-access"), id: taskProjectIdSchema, access: sessionAccessSchema }),
+  z.object({ kind: z.literal("archive-project"), id: taskProjectIdSchema }),
 ]);
 export type ReleasingChange = z.input<typeof releasingChangeSchema>;
 
@@ -576,11 +594,12 @@ const archivedProjectCountsSchema = z.object({
 export type ArchivedProjectCounts = z.infer<typeof archivedProjectCountsSchema>;
 
 /**
- * Every project with its links, archived ones too, and every item except archived ones and those
- * of archived projects, sent on subscribe and again after each change. `archivedEpics` names the
- * archived epics that tasks on the board still belong to, so their rows and tickets can show them.
- * `archivedProjects` counts the items of each archived project. `sessionAccess` holds, by agent id,
- * the access of every session whose access reaches beyond its own project, so its pill can show it.
+ * Every project with its links and default access, archived ones too, and every item except
+ * archived ones and those of archived projects, sent on subscribe and again after each change.
+ * `archivedEpics` names the archived epics that tasks on the board still belong to, so their rows
+ * and tickets can show them. `archivedProjects` counts the items of each archived project.
+ * `sessionAccess` holds, by agent id, the explicit access override of every session that does not
+ * follow its own project's default (`default`), including explicit own-only overrides.
  */
 export const watchTasks = defineSubscription({
   name: "taskbook.watch",
