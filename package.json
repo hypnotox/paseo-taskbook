@@ -1,6 +1,6 @@
 {
   "name": "paseo-taskbook",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "description": "A task board per project: capture tasks, epics and notes from any session, manage them on a board, and let agents list, create and update them.",
   "license": "AGPL-3.0-only",
