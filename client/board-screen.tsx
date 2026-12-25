@@ -1,14 +1,14 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, Modal, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { errorMessage } from "paseo-plugin-core";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { type TaskProjectId, taskProjectIdSchema } from "../shared/projects";
 import { type ItemStatus, isUnfinished, KIND_LABEL, matchesText, STATUS_LABEL, type Task } from "../shared/tasks";
 import { type ArchivedItems, useArchived } from "./archived";
+import { boardFilter, projectHierarchy, useBetterProjects } from "./better-projects";
 import { openItemFate } from "./item-archive";
 import { NewItemEditor } from "./new-item";
-import { NewProjectForm } from "./project-forms";
 import { existingProject } from "./projects";
 import { ProjectsView } from "./projects-view";
 import { getTask, useBoard } from "./store";
@@ -53,8 +53,11 @@ const CHEVRON = 22;
 
 const byStatusOrder = (a: Task, b: Task) => TASK_SECTIONS.indexOf(a.status) - TASK_SECTIONS.indexOf(b.status);
 
-export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
+export function BoardScreen({ theme, host, layout, params }: PluginScreenProps) {
   const board = useBoard();
+  const tree = useBetterProjects(host.id);
+  const hierarchy = useMemo(() => projectHierarchy(tree, board.projects), [tree, board.projects]);
+  const [includeFor, setIncludeFor] = useState<TaskProjectId | null>(null);
   // The project asked for, by param or chip. The filter is `filtered`: an id that names no project filters nothing.
   const [wanted, setWanted] = useState<TaskProjectId | null>(projectParam(params.project));
   const [view, setView] = useState<BoardView>(params.view === "notes" ? "notes" : "tasks");
@@ -67,7 +70,11 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
   const toast = useToast();
   const { colors } = theme;
 
-  useEffect(() => setWanted(projectParam(params.project)), [params.project]);
+  const selectProject = useCallback((id: TaskProjectId | null) => {
+    setWanted(id);
+    setIncludeFor(null);
+  }, []);
+  useEffect(() => selectProject(projectParam(params.project)), [params.project, selectProject]);
   useEffect(() => {
     if (params.view === "notes" || params.view === "tasks") setView(params.view);
   }, [params.view]);
@@ -82,13 +89,14 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
   const project = filtered?.id ?? null;
   const archived = useArchived(view === "archived", query, project, board.tasks);
 
-  // Projects that have items in this view, plus the filtered one, so the filter row stays short.
-  const projectChips = useMemo(() => {
-    const ids = new Set(view === "archived" ? archived.projectIds : board.tasks.map((t) => t.projectId));
-    return board.projects.filter((p) => ids.has(p.id) || p.id === project);
-  }, [view, archived.projectIds, board.tasks, board.projects, project]);
-
-  const inProject = useMemo(() => board.tasks.filter((t) => project === null || t.projectId === project), [board.tasks, project]);
+  const combined = project !== null && includeFor === project;
+  const { choices, ids, descendantCount } = useMemo(
+    () => boardFilter(board.projects, hierarchy, new Set(board.tasks.map((t) => t.projectId)), project, combined),
+    [board.tasks, board.projects, hierarchy, project, combined],
+  );
+  // Archive pages use their own single-project filter. The Notes badge always reflects the active board.
+  const projectChips = view === "archived" ? board.projects.filter((p) => p.id === project || archived.projectIds.includes(p.id)) : choices;
+  const inProject = useMemo(() => (ids ? board.tasks.filter((t) => ids.has(t.projectId)) : board.tasks), [board.tasks, ids]);
   const ofView = useMemo(() => inProject.filter((t) => (view === "notes" ? t.kind === "note" : t.kind !== "note")), [inProject, view]);
   const shown = useMemo(() => ofView.filter((t) => matchesText(t, query)), [ofView, query]);
   const openNotes = inProject.filter((t) => t.kind === "note" && isUnfinished(t)).length;
@@ -135,7 +143,7 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
   const rowProps = (task: Task) => ({
     theme,
     task,
-    project: project === null ? task.projectName : null,
+    project: !ids || (view !== "archived" && ids.size > 1) ? task.projectName : null,
     onOpen: () => setEditing(task),
   });
 
@@ -236,12 +244,23 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
           </View>
           {view === "projects" ? null : (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-              <Chip theme={theme} label="All projects" selected={project === null} onPress={() => setWanted(null)} />
+              <Chip theme={theme} label="All projects" selected={project === null} onPress={() => selectProject(null)} />
               {projectChips.map((p) => (
-                <Chip key={p.id} theme={theme} label={p.name} selected={project === p.id} onPress={() => setWanted(p.id)} />
+                <Chip key={p.id} theme={theme} label={p.name} selected={project === p.id} onPress={() => selectProject(p.id)} />
               ))}
             </ScrollView>
           )}
+          {(view === "tasks" || view === "notes") && descendantCount > 0 ? (
+            <View style={{ flexDirection: "row" }}>
+              <Chip
+                theme={theme}
+                icon="Network"
+                label={`Include descendants (${descendantCount})`}
+                selected={combined}
+                onPress={() => setIncludeFor(combined ? null : project)}
+              />
+            </View>
+          ) : null}
           {board.status === "error" ? <Text style={{ color: colors.statusDanger }}>{board.error}</Text> : null}
           {board.status === "loading" ? <Text style={{ color: colors.foregroundMuted }}>Loading tasks…</Text> : null}
 
@@ -249,12 +268,17 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
             board.status === "loading" ? null : (
               <ProjectsView
                 theme={theme}
+                tree={tree}
+                hierarchy={hierarchy}
+                creating={creatingProject}
+                onCreatingChange={setCreatingProject}
                 projects={board.projects}
                 tasks={board.tasks}
                 archivedProjects={board.archivedProjects}
                 query={query}
                 onOpenBoard={(opened) => {
-                  setWanted(opened.id);
+                  selectProject(opened.id);
+                  setQuery("");
                   setView("tasks");
                 }}
               />
@@ -296,18 +320,6 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
               note={newItem.note}
               onDone={() => setEditing(null)}
               onCancel={() => setEditing(null)}
-            />
-          ) : null}
-        </Modal.Content>
-      </Modal>
-      <Modal title="New project" open={creatingProject} onOpenChange={setCreatingProject}>
-        <Modal.Content>
-          {creatingProject ? (
-            <NewProjectForm
-              theme={theme}
-              projects={board.projects}
-              onCreated={() => setCreatingProject(false)}
-              onCancel={() => setCreatingProject(false)}
             />
           ) : null}
         </Modal.Content>

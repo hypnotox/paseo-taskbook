@@ -56,6 +56,15 @@ In a folder that is a Paseo project without a link, the session's pill reads **L
 
 A folder linked to an archived project keeps its link, but its sessions have no project. There the pill and the New workspace field name the archived project and offer **Restore**, or linking the folder to another project. That moves the link, and restoring the archived project later does not bring it back.
 
+#### With Better Projects
+
+When [Better Projects](https://github.com/hypnotox/paseo-better-projects) also runs in this app on the same host, Taskbook can use its project keys and tree. Both plugins still work independently.
+
+- In **Projects → New project**, choose an unlinked folder with an available key to fill in the name and key. You can edit both before **Create and link**. Creating a project from a folder’s **Link project** dialog uses the same suggestion. An incompatible or reserved key falls back to the usual name-based suggestion.
+- **Link project** highlights an existing board matching the folder’s key, including a former key. **Link a folder** puts matches first. You choose what to link. Changing a key later leaves the other plugin’s key and existing links alone.
+- **Projects** shows the nearest linked parent and children through virtual folders and projects with no active board. Select a parent in **Tasks** or **Notes** and turn on **Include descendants** to see all linked descendants, each board once. Rows show their project and new items still start in the parent. **Archived** keeps its own single-project or all-projects filter.
+- For agent access, open the source board’s **Default access → Selected** and add the parent or individual children. **Add direct children** adds the remaining direct children together when there are several. These are one-time selections. Moving a project or linking a new child leaves those selections alone. Set the other direction separately if needed.
+
 ### Epics and notes
 
 - **Epics:** **New task**, then **Epic**; **Task** and **Epic** turn an item into the other while it has no tasks. Put a task in an epic of the same board under **Epic** in its editor. Progress counts done tasks out of all but cancelled ones (`Epic · 3/7`); [archived tasks](#archive) count when they are done. A task moved to another board leaves its epic, and an epic that moves or is deleted leaves its tasks without one.

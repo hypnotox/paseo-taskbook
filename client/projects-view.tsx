@@ -18,6 +18,8 @@ import {
   withoutAdded,
 } from "./access";
 import { AddedChip } from "./access-row";
+import { creationFolders, type Hierarchy, keyHint, type ProjectTree } from "./better-projects";
+import { NewProjectForm } from "./project-forms";
 import {
   type ArchivedProjectRow,
   existingProject,
@@ -83,6 +85,10 @@ function usePaseoFolders(): PaseoFolders {
 
 interface ProjectsViewProps {
   theme: Theme;
+  tree: ProjectTree | null;
+  hierarchy: Hierarchy;
+  creating: boolean;
+  onCreatingChange(open: boolean): void;
   projects: readonly Project[];
   /** The items on the board, for each project's count. */
   tasks: readonly Task[];
@@ -99,7 +105,18 @@ interface ProjectsViewProps {
  * a project is renamed, re-keyed, linked, unlinked, archived and restored. Archived projects are
  * listed apart, below the others. Creating one is the board's New project.
  */
-export function ProjectsView({ theme, projects, tasks, archivedProjects, query, onOpenBoard }: ProjectsViewProps) {
+export function ProjectsView({
+  theme,
+  tree,
+  hierarchy,
+  creating,
+  onCreatingChange,
+  projects,
+  tasks,
+  archivedProjects,
+  query,
+  onOpenBoard,
+}: ProjectsViewProps) {
   const { colors } = theme;
   const paseo = usePaseoFolders();
   const [linking, setLinking] = useState<TaskProjectId | null>(null);
@@ -124,6 +141,8 @@ export function ProjectsView({ theme, projects, tasks, archivedProjects, query, 
           project={project}
           projects={projects}
           links={linkRows(project, paseo.folders)}
+          parents={projects.filter((p) => hierarchy.get(project.id)?.parents.has(p.id))}
+          childrenBoards={projects.filter((p) => hierarchy.get(project.id)?.children.has(p.id))}
           items={tasks.filter((task) => task.projectId === project.id).length}
           onLink={() => {
             paseo.reload();
@@ -140,6 +159,19 @@ export function ProjectsView({ theme, projects, tasks, archivedProjects, query, 
           ))}
         </View>
       ) : null}
+      <Modal title="New project" open={creating} onOpenChange={onCreatingChange}>
+        <Modal.Content>
+          {creating ? (
+            <NewProjectForm
+              theme={theme}
+              projects={projects}
+              sources={creationFolders(tree, paseo.folders ?? [], projects)}
+              onCreated={() => onCreatingChange(false)}
+              onCancel={() => onCreatingChange(false)}
+            />
+          ) : null}
+        </Modal.Content>
+      </Modal>
       <Modal
         title={target ? `Link a folder to ${target.name}` : "Link a folder"}
         open={target !== null}
@@ -149,7 +181,7 @@ export function ProjectsView({ theme, projects, tasks, archivedProjects, query, 
       >
         <Modal.Content>
           {target ? (
-            <FolderPicker theme={theme} project={target} projects={projects} paseo={paseo} onDone={() => setLinking(null)} />
+            <FolderPicker theme={theme} project={target} projects={projects} tree={tree} paseo={paseo} onDone={() => setLinking(null)} />
           ) : null}
         </Modal.Content>
       </Modal>
@@ -157,11 +189,16 @@ export function ProjectsView({ theme, projects, tasks, archivedProjects, query, 
   );
 }
 
-interface CardProps {
+interface AccessProps {
   theme: Theme;
   project: Project;
   /** Every project, archived ones too, for name validation and default-access pickers. */
   projects: readonly Project[];
+  parents: readonly Project[];
+  childrenBoards: readonly Project[];
+}
+
+interface CardProps extends AccessProps {
   links: readonly LinkRow[];
   /** How many of its items are on the board. */
   items: number;
@@ -169,7 +206,7 @@ interface CardProps {
   onOpenBoard(): void;
 }
 
-function ProjectCard({ theme, project, projects, links, items, onLink, onOpenBoard }: CardProps) {
+function ProjectCard({ theme, project, projects, parents, childrenBoards, links, items, onLink, onOpenBoard }: CardProps) {
   const { colors } = theme;
   const toast = useToast();
   const confirmation = useReleaseConfirmation();
@@ -258,6 +295,8 @@ function ProjectCard({ theme, project, projects, links, items, onLink, onOpenBoa
           <Text style={{ fontSize: 12, fontWeight: "700", color: colors.foregroundMuted }}>{project.key}</Text>
         </View>
         <Text style={muted}>{`${numbering} · ${count}`}</Text>
+        {parents.length ? <Text style={muted}>{`Under ${parents.map((p) => p.name).join(", ")}`}</Text> : null}
+        {childrenBoards.length ? <Text style={muted}>{`Children · ${childrenBoards.map((p) => p.key).join(", ")}`}</Text> : null}
       </View>
       {editing === "name" ? (
         <InlineEdit
@@ -305,7 +344,7 @@ function ProjectCard({ theme, project, projects, links, items, onLink, onOpenBoa
         ))}
         <ReleaseConfirm theme={theme} confirmation={confirmation} />
       </View>
-      <DefaultAccessSection theme={theme} project={project} projects={projects} />
+      <DefaultAccessSection theme={theme} project={project} projects={projects} parents={parents} childrenBoards={childrenBoards} />
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         <Button theme={theme} icon="Link" label="Link a folder" onPress={onLink} />
         <Button theme={theme} icon="Pencil" label="Rename" onPress={() => setEditing("name")} />
@@ -354,9 +393,14 @@ const DEFAULT_CHOICES: readonly { choice: AccessChoice; label: string }[] = [
  * A project's default board access for sessions whose own project is this one and whose access was
  * not overridden. Uses its own release confirmation so it never collides with Linked folders.
  */
-function DefaultAccessSection({ theme, project, projects }: { theme: Theme; project: Project; projects: readonly Project[] }) {
+function DefaultAccessSection({ theme, project, projects, parents, childrenBoards }: AccessProps) {
   const { colors } = theme;
-  const revision = JSON.stringify({ id: project.id, defaultAccess: project.defaultAccess, links: project.links });
+  const revision = JSON.stringify({
+    id: project.id,
+    defaultAccess: project.defaultAccess,
+    links: project.links,
+    children: childrenBoards.map((child) => child.id),
+  });
   const [selectingAt, setSelectingAt] = useState<string | null>(null);
   const [addingAt, setAddingAt] = useState<string | null>(null);
   const selecting = selectingAt === revision;
@@ -368,6 +412,7 @@ function DefaultAccessSection({ theme, project, projects }: { theme: Theme; proj
   const addable = addableProjects(project.defaultAccess, project.id, projects);
   const muted = { fontSize: 12, color: colors.foregroundMuted };
   const showPicker = adding || chips.length === 0;
+  const childrenToAdd = childrenBoards.filter((child) => addable.includes(child));
 
   const change = (next: SessionAccess) => {
     if (confirmation.busy) return;
@@ -434,14 +479,25 @@ function DefaultAccessSection({ theme, project, projects }: { theme: Theme; proj
             <Text style={muted}>{chips.length === 0 ? "There is no other project to add." : "Every other project is added."}</Text>
           ) : showPicker ? (
             <View style={{ gap: 4 }}>
-              <Text style={muted}>{`Add a project sessions in ${project.name} can reach by default:`}</Text>
+              <Text style={muted}>{`Choose which other projects agents in ${project.name} can access by default.`}</Text>
+              {parents.length || childrenBoards.length ? (
+                <Text style={muted}>Moving projects in Better Projects won’t change access.</Text>
+              ) : null}
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                {childrenToAdd.length > 1 ? (
+                  <Chip
+                    theme={theme}
+                    icon="Plus"
+                    label={`Add direct children (${childrenToAdd.length})`}
+                    onPress={() => change(childrenToAdd.reduce((access, child) => withAdded(access, child.id), project.defaultAccess))}
+                  />
+                ) : null}
                 {addable.map((target) => (
                   <Chip
                     key={target.id}
                     theme={theme}
                     icon="Plus"
-                    label={`${target.name} · ${target.key}`}
+                    label={`${parents.includes(target) ? "Parent · " : childrenBoards.includes(target) ? "Child · " : ""}${target.name} · ${target.key}`}
                     onPress={() => change(withAdded(project.defaultAccess, target.id))}
                   />
                 ))}
@@ -556,6 +612,7 @@ function InlineEdit({ theme, label, initial, asKey, problem, save, onClose }: In
 
 interface PickerProps {
   theme: Theme;
+  tree: ProjectTree | null;
   /** The project the picked folder is linked to. */
   project: Project;
   projects: readonly Project[];
@@ -568,12 +625,19 @@ interface PickerProps {
  * to another project says so, also when that project is archived, and picking it moves its link
  * here without asking.
  */
-function FolderPicker({ theme, project, projects, paseo, onDone }: PickerProps) {
+function FolderPicker({ theme, project, projects, tree, paseo, onDone }: PickerProps) {
   const { colors } = theme;
   const confirmation = useReleaseConfirmation();
   const linking = confirmation.busy;
   const muted = { fontSize: 12, color: colors.foregroundMuted };
   const rows = paseo.folders ? folderRows(paseo.folders, projects, project.id) : [];
+  const matches = new Map(
+    rows.flatMap(({ folder }) => {
+      const hint = keyHint(tree, folder.id, projects);
+      return hint?.owner?.id === project.id ? [[folder.id, hint.key] as const] : [];
+    }),
+  );
+  rows.sort((a, b) => Number(matches.has(b.folder.id)) - Number(matches.has(a.folder.id)));
 
   const notes = new Map(rows.map((row) => [row.folder.id, moveNote(row)]));
 
@@ -635,6 +699,9 @@ function FolderPicker({ theme, project, projects, paseo, onDone }: PickerProps) 
           <Icon name="Folder" size={14} color={colors.foregroundMuted} />
           <View style={{ flex: 1, gap: 1 }}>
             <Text style={{ fontSize: 14, color: colors.foreground }}>{row.folder.name}</Text>
+            {matches.has(row.folder.id) ? (
+              <Text style={{ fontSize: 12, color: colors.accent }}>{`Matches Better Projects ${matches.get(row.folder.id)}`}</Text>
+            ) : null}
             <Text style={muted}>{row.folder.rootPath}</Text>
             {notes.get(row.folder.id) ? (
               <Text style={{ fontSize: 12, color: colors.statusWarning }}>{notes.get(row.folder.id)}</Text>

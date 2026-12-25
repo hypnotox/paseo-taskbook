@@ -91,7 +91,7 @@ function dialogTarget(entry: ShownEntry, name: string, rootPath: string | null):
  * offers Restore; a folder in no Paseo project gets none, unless the session holds an item or its
  * access reaches beyond its own project (`all`, or added projects), which every pill marks.
  */
-export function TasksPill({ workspaceId, agentId, theme, openScreen }: PluginComposerPillItemProps) {
+export function TasksPill({ workspaceId, agentId, theme, host, openScreen }: PluginComposerPillItemProps) {
   const paseoProjectId = useWorkspace(workspaceId, (w) => w.projectId);
   const folderName = useWorkspace(workspaceId, (w) => w.projectDisplayName);
   const rootPath = useWorkspace(workspaceId, (w) => w.projectRootPath);
@@ -125,6 +125,7 @@ export function TasksPill({ workspaceId, agentId, theme, openScreen }: PluginCom
       <ComposerPill icon={face.icon} label={face.label} title={face.title} onPress={() => setOpen(true)} />
       <TaskDialog
         theme={theme}
+        hostId={host.id}
         open={open}
         onOpenChange={setOpen}
         project={project}
@@ -143,7 +144,7 @@ export function TasksPill({ workspaceId, agentId, theme, openScreen }: PluginCom
  * linked to one. Hidden while no Paseo project is chosen.
  */
 export function NewWorkspaceTasks({ theme }: PluginNewWorkspaceItemProps) {
-  const chosen = useNewWorkspace().project;
+  const { project: chosen, host } = useNewWorkspace();
   const board = useBoard();
   const [open, setOpen] = useState(false);
   const entry = folderEntry(projectOfPaseo(board.projects, paseoProjectIdOf(chosen?.id)), 0, board.status === "ready");
@@ -154,7 +155,7 @@ export function NewWorkspaceTasks({ theme }: PluginNewWorkspaceItemProps) {
   return (
     <>
       <Action title={face.label} icon={face.icon} onPress={() => setOpen(true)} />
-      <TaskDialog theme={theme} open={open} onOpenChange={setOpen} project={project} folder={folder} />
+      <TaskDialog theme={theme} hostId={host.id} open={open} onOpenChange={setOpen} project={project} folder={folder} />
     </>
   );
 }

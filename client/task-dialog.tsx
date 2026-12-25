@@ -14,6 +14,7 @@ import { Button, Chip, Label, type Theme } from "./ui";
 
 interface DialogProps {
   theme: Theme;
+  hostId: string;
   open: boolean;
   onOpenChange(open: boolean): void;
   /**
@@ -45,7 +46,7 @@ const byUrgency = (a: Task, b: Task) => URGENCY.indexOf(a.status) - URGENCY.inde
  * tasks and epics and those of the projects the session's access adds. Pressing one of them shows
  * it instead, with Edit for the form.
  */
-export function TaskDialog({ theme, open, onOpenChange, project, folder, onInsert, onOpenBoard, session }: DialogProps) {
+export function TaskDialog({ theme, hostId, open, onOpenChange, project, folder, onInsert, onOpenBoard, session }: DialogProps) {
   const board = useBoard();
   const [editing, setEditing] = useState<number | null>(null);
   const [note, setNote] = useState(false);
@@ -145,7 +146,7 @@ export function TaskDialog({ theme, open, onOpenChange, project, folder, onInser
           );
         })}
         {project ? null : folder ? (
-          <LinkFolder theme={theme} projects={board.projects} folder={folder} />
+          <LinkFolder key={folder.paseoProjectId} hostId={hostId} theme={theme} projects={board.projects} folder={folder} />
         ) : listed.length === 0 ? (
           <Text style={{ fontSize: 12, color: theme.colors.foregroundMuted }}>This session's folder has no task project.</Text>
         ) : null}
