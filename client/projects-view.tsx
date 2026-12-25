@@ -1,5 +1,6 @@
 import { Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { errorMessage } from "paseo-plugin-core";
+import type { ProjectTree } from "paseo-plugin-core/contracts/better-projects";
 import { useEffect, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { isWidened, nameProblem, type PaseoProject, type Project, type SessionAccess, type TaskProjectId } from "../shared/projects";
@@ -18,7 +19,7 @@ import {
   withoutAdded,
 } from "./access";
 import { AddedChip } from "./access-row";
-import { creationFolders, type Hierarchy, keyHint, type ProjectTree } from "./better-projects";
+import { creationFolders, type Hierarchy, keyHint } from "./better-projects";
 import { ChoiceSearch, FolderChoice, NewProjectForm } from "./project-forms";
 import {
   type ArchivedProjectRow,

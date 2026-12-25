@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { PluginServerContext, PluginServerContribution } from "@getpaseo/plugin/server";
+import { PREDECESSOR_KEY } from "paseo-plugin-core/contracts/continuity";
 import { connectRuntime } from "paseo-plugin-core/runtime";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { attachSearchRpc } from "../shared/attach.ts";
@@ -1030,12 +1031,12 @@ describe("session hooks", () => {
     const created = hooks.get("agent.create.after");
     await call(setAccessRpc, { agentId: "old1", access: "all" });
     await call(setAccessRpc, { agentId: "old2", access: "all" });
-    await created?.({ agent: hookAgent("new1", { "paseo-continuity.predecessor": "old1" }) }, { paseo });
+    await created?.({ agent: hookAgent("new1", { [PREDECESSOR_KEY]: "old1" }) }, { paseo });
     await hooks.get("agent.archive.after")?.({ agent: hookAgent("old2"), archivedAt: "" }, {});
-    await created?.({ agent: hookAgent("new2", { "paseo-continuity.predecessor": "old2" }) }, { paseo });
+    await created?.({ agent: hookAgent("new2", { [PREDECESSOR_KEY]: "old2" }) }, { paseo });
     // A session a granted one created through Paseo is its child, not its successor.
     await created?.({ agent: { ...hookAgent("child"), parentAgentId: "old1" } }, { paseo });
-    await created?.({ agent: hookAgent("plain", { "paseo-continuity.predecessor": "never-granted" }) }, { paseo });
+    await created?.({ agent: hookAgent("plain", { [PREDECESSOR_KEY]: "never-granted" }) }, { paseo });
     const all = { all: true };
     expect(pushed.at(-1)?.sessionAccess).toEqual({ new1: all, new2: all, old1: all, old2: all });
   });
@@ -1050,7 +1051,7 @@ describe("session hooks", () => {
 
     // Metadata from an older plugin's session start is ignored.
     await hooks.get("agent.create.after")?.({ agent: hookAgent("other", { taskbook: { taskId: task.id } }) }, { paseo });
-    await hooks.get("agent.create.after")?.({ agent: hookAgent("new", { "paseo-continuity.predecessor": "old" }) }, { paseo });
+    await hooks.get("agent.create.after")?.({ agent: hookAgent("new", { [PREDECESSOR_KEY]: "old" }) }, { paseo });
     expect((await call<{ task: Task }>(getTaskRpc, { id: task.id })).task.assignee).toEqual({ agentId: "new", title: "session new" });
   });
 
@@ -1067,7 +1068,7 @@ describe("session hooks", () => {
     const task = await call<Task>(createTaskRpc, { title: "t", projectId: ws.id });
     const claimed = await call(claimTaskRpc, { ref: task.key, assignee: { agentId: "old", title: null }, takeover: false });
     expect(claimed).toMatchObject({ ok: true, added: null });
-    const metadata = { "paseo-continuity.predecessor": "old" };
+    const metadata = { [PREDECESSOR_KEY]: "old" };
     await hooks.get("agent.create.after")?.({ agent: { ...hookAgent("new", metadata), ...successor } }, { paseo });
     const request = { purpose: "interactive", tools: [], cwd: "/work/alpha", workspaceId: "w1", agentId: "new", metadata };
     const opened = (await hooks.get("agent.open.before")?.({ request }, { paseo })) as { appendSystemPrompt: string[] };
@@ -1101,7 +1102,7 @@ describe("session hooks", () => {
     const { call, hooks, watch } = start(ready(0), paseo);
     const pushed = watch();
     await call(setAccessRpc, { agentId: "old", access: "all" });
-    const metadata = { "paseo-continuity.predecessor": "old" };
+    const metadata = { [PREDECESSOR_KEY]: "old" };
     await hooks.get("agent.create.after")?.({ agent: { ...hookAgent("new", metadata), ...successor } }, { paseo });
     await settle();
     expect(pushed.at(-1)?.sessionAccess.new).toEqual({ all: true });
@@ -1264,7 +1265,7 @@ describe("session hooks", () => {
     await call(setAccessRpc, { agentId: "old", access: { projectIds: [gamma.id] } });
     await call(assignTaskRpc, { id: gam1.id, assignee: { agentId: "old", title: "overridden old" } });
     await hooks.get("agent.create.after")?.(
-      { agent: { ...hookAgent("next", { "paseo-continuity.predecessor": "old" }), cwd: "/work/alpha" } },
+      { agent: { ...hookAgent("next", { [PREDECESSOR_KEY]: "old" }), cwd: "/work/alpha" } },
       { paseo },
     );
     await settle();

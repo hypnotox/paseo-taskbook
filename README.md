@@ -31,7 +31,7 @@ Run `paseo plugin ls` to confirm `hypnotox-taskbook` is `running`. **Each app as
 - **Update:** `paseo plugin update hypnotox-taskbook`. A reload restarts the plugin in every app and closes an open item; the editor's text is kept as a draft.
 - **Remove:** `paseo plugin remove hypnotox-taskbook`. The database and attached files stay (see [Your data](#your-data)).
 
-Taskbook works independently. When an agent opens, its bundled core joins the [shared runtime](https://github.com/hypnotox/paseo-plugin-core/blob/v0.3.0/runtime.md) and can host other plugins’ modules. Taskbook keeps all board operations, agent tools and access decisions inside the plugin. It sends no Taskbook data through shared hooks or runtime checkpoints.
+Taskbook works independently. When an agent opens, its bundled core joins the [shared runtime](https://github.com/hypnotox/paseo-plugin-core/blob/v0.4.0/runtime.md) and can host other plugins’ modules. Taskbook keeps all board operations, agent tools and access decisions inside the plugin. It sends no Taskbook data through shared hooks or runtime checkpoints.
 
 ## Using the board
 

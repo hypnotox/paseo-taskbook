@@ -1,5 +1,6 @@
+import { readTree } from "paseo-plugin-core/contracts/better-projects";
 import { describe, expect, it } from "vitest";
-import { boardFilter, creationFolders, keyHint, projectHierarchy, projectKeyInput, readTree } from "../client/better-projects";
+import { boardFilter, creationFolders, keyHint, projectHierarchy, projectKeyInput } from "../client/better-projects";
 import { OWN_ONLY } from "../shared/projects.ts";
 import { link, paseoId, tempStores } from "./helpers.ts";
 

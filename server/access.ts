@@ -1,5 +1,6 @@
 import type { AgentToolContext } from "@getpaseo/plugin/server";
-import { errorMessage, predecessorOf } from "paseo-plugin-core";
+import { errorMessage } from "paseo-plugin-core";
+import { predecessorOf } from "paseo-plugin-core/contracts/continuity";
 import {
   accessCovers,
   accessReach,

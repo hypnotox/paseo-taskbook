@@ -1,5 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { PREDECESSOR_KEY } from "paseo-plugin-core/contracts/continuity";
 import { describe, expect, it } from "vitest";
 import type { TaskStore } from "../server/store.ts";
 import { OWN_ONLY, type TaskProjectId } from "../shared/projects.ts";
@@ -655,7 +656,7 @@ describe("the access", () => {
   it("reaches a handoff successor on its first call, before the session hook has run", async () => {
     const { store } = await board();
     await store.setAccess("old", { all: true });
-    const successor = sessionTools(store, { agentId: "new", metadata: { "paseo-continuity.predecessor": "old" } });
+    const successor = sessionTools(store, { agentId: "new", metadata: { [PREDECESSOR_KEY]: "old" } });
     expect((await successor("task_read", { key: "BET-2" })).isError).toBe(false);
     // Settled for the successor, which keeps it when the predecessor loses it.
     await store.setAccess("old", OWN_ONLY);
@@ -667,7 +668,7 @@ describe("the access", () => {
     const { store, beta } = await board();
     await add(store, "old", beta);
     await store.release("old");
-    const successor = sessionTools(store, { agentId: "new", metadata: { "paseo-continuity.predecessor": "old" } });
+    const successor = sessionTools(store, { agentId: "new", metadata: { [PREDECESSOR_KEY]: "old" } });
     expect((await successor("task_list", { project: "beta" })).isError).toBe(false);
     expect((await successor("task_list", { project: "gamma" })).isError).toBe(true);
   });
@@ -675,7 +676,7 @@ describe("the access", () => {
   it("stays narrow for a successor the user narrowed, whatever its predecessor has", async () => {
     const { store } = await board();
     await store.setAccess("old", { all: true });
-    const successor = sessionTools(store, { agentId: "new", metadata: { "paseo-continuity.predecessor": "old" } });
+    const successor = sessionTools(store, { agentId: "new", metadata: { [PREDECESSOR_KEY]: "old" } });
     expect((await successor("task_read", { key: "BET-2" })).isError).toBe(false);
     await store.setAccess("new", OWN_ONLY);
     expect((await successor("task_read", { key: "BET-2" })).isError).toBe(true);
@@ -686,7 +687,7 @@ describe("the access", () => {
     await store.setAccess("old", { all: true });
     const sessions: [string, Record<string, string>][] = [
       ["created", {}],
-      ["continues-another", { "paseo-continuity.predecessor": "someone-else" }],
+      ["continues-another", { [PREDECESSOR_KEY]: "someone-else" }],
       ["names-it-otherwise", { parent: "old" }],
     ];
     for (const [agentId, metadata] of sessions) {

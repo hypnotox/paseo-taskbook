@@ -1,7 +1,8 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
-import { errorMessage, predecessorOf, subscription } from "paseo-plugin-core";
+import { errorMessage, subscription } from "paseo-plugin-core";
+import { predecessorOf } from "paseo-plugin-core/contracts/continuity";
 import { createAdapter } from "paseo-plugin-core/runtime";
 import { appendSessionTools } from "paseo-plugin-core/sdk";
 import { assignWithAccess, reachesNothing, settledAccess } from "./server/access.js";

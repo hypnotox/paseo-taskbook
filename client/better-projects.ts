@@ -1,5 +1,5 @@
+import { PROJECT_TREE_KEY, type ProjectTree, type ProjectTreeDirectory, readTree } from "paseo-plugin-core/contracts/better-projects";
 import { useMemo, useSyncExternalStore } from "react";
-import { z } from "zod";
 import {
   activeProjects,
   type PaseoProject,
@@ -11,30 +11,12 @@ import {
 import { cleanKey, projectOfKey } from "../shared/tasks";
 
 // Better Projects publishes immutable snapshots in this app, keyed by Paseo server ID.
-// Only consume the presentation fields used here. An unavailable peer can retain stale data.
-const directoryKey = Symbol.for("paseo.better-projects.tree.v1");
-interface Directory {
-  read(): ReadonlyMap<string, unknown>;
-  subscribe(listener: () => void): () => void;
-}
-const scope: typeof globalThis & { [directoryKey]?: Directory } = globalThis;
+const scope: typeof globalThis & { [PROJECT_TREE_KEY]?: ProjectTreeDirectory } = globalThis;
 const disconnected = () => () => {};
 const noHosts = () => undefined;
-const node = z.object({ parent: z.string().optional() });
-const tree = z.object({
-  projects: z.record(z.string(), node.extend({ key: z.string().optional() })),
-  folders: z.record(z.string(), node),
-});
-export type ProjectTree = z.infer<typeof tree>;
-const peer = z.object({ unavailable: z.literal(false), org: tree });
-
-export function readTree(hosts: ReadonlyMap<string, unknown> | undefined, hostId: string): ProjectTree | null {
-  const parsed = peer.safeParse(hosts?.get(hostId));
-  return parsed.success ? parsed.data.org : null;
-}
 
 export function useBetterProjects(hostId: string): ProjectTree | null {
-  const candidate = scope[directoryKey];
+  const candidate = scope[PROJECT_TREE_KEY];
   const directory = typeof candidate?.read === "function" && typeof candidate.subscribe === "function" ? candidate : undefined;
   const hosts = useSyncExternalStore(directory?.subscribe ?? disconnected, directory?.read ?? noHosts);
   return useMemo(() => readTree(hosts, hostId), [hosts, hostId]);
