@@ -1,4 +1,5 @@
 import type { PluginHandlerContext, PluginHookAgent } from "@getpaseo/plugin/server";
+import { errorMessage } from "paseo-plugin-core";
 import {
   type HolderPlace,
   type PaseoProject,
@@ -123,7 +124,7 @@ export async function sessionPlace(
     }
     return { session: found.agent, paseoProjectId: paseoProjectAt(await listPaseoProjects(paseo), cwd)?.id ?? null };
   } catch (err) {
-    throw new Error(`Could not find where the session ${agentId} is: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+    throw new Error(`Could not find where the session ${agentId} is: ${errorMessage(err)}`, { cause: err });
   }
 }
 

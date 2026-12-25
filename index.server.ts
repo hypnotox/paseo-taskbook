@@ -1,7 +1,9 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
-import { assignWithAccess, predecessorOf, reachesNothing, settledAccess } from "./server/access.js";
+import { errorMessage, predecessorOf, subscription } from "paseo-plugin-core";
+import { appendSessionTools } from "paseo-plugin-core/sdk";
+import { assignWithAccess, reachesNothing, settledAccess } from "./server/access.js";
 import { taskTools } from "./server/agent-tools.js";
 import { ARCHIVE_CHECK_MS } from "./server/archive.js";
 import { Uploads } from "./server/attachments.js";
@@ -21,7 +23,7 @@ import {
   unlinkFolder,
   updateItem,
 } from "./server/releases.js";
-import { ArchivedItemError, ArchivedProjectError, HeldError, message, TaskStore, UnknownKeyError } from "./server/store.js";
+import { ArchivedItemError, ArchivedProjectError, HeldError, TaskStore, UnknownKeyError } from "./server/store.js";
 import { attachSearchRpc, searchAttachments } from "./shared/attach.js";
 import {
   readAttachmentRpc,
@@ -74,7 +76,7 @@ const FILES = {
   attachments: join(DATA_DIR, "attachments"),
 };
 
-const report = (err: unknown) => console.error("taskbook:", message(err));
+const report = (err: unknown) => console.error("taskbook:", errorMessage(err));
 
 /**
  * The lines every session gets, so a bare `HL-12` or `HL-n3` from the user leads to the board. The
@@ -274,27 +276,15 @@ export default function contribute(server: PluginServerContext) {
 
   // The promise stays pending while the client listens: settling it would close the subscription.
   // An unreadable database rejects it, which reports the error to the client.
-  server.handle(
-    watchTasks,
-    (_input, { push, signal }) =>
-      new Promise<void>((resolve, reject) => {
-        const stop = store.onChange((snapshot) => void push(snapshot));
-        signal.addEventListener(
-          "abort",
-          () => {
-            stop();
-            resolve();
-          },
-          { once: true },
-        );
-        store
-          .snapshot()
-          .then((snapshot) => push(snapshot))
-          .catch((err: unknown) => {
-            stop();
-            reject(err);
-          });
-      }),
+  server.handle(watchTasks, (_input, { push, signal }) =>
+    subscription(signal, (fail) => {
+      const stop = store.onChange((snapshot) => void push(snapshot));
+      store
+        .snapshot()
+        .then((snapshot) => push(snapshot))
+        .catch(fail);
+      return stop;
+    }),
   );
 
   // Every interactive session gets the task tools and a short note on the board; history loads need none.
@@ -310,11 +300,7 @@ export default function contribute(server: PluginServerContext) {
     } catch (err) {
       report(err);
     }
-    return {
-      ...request,
-      tools: [...request.tools, ...tools],
-      appendSystemPrompt: [...(request.appendSystemPrompt ?? []), ...note],
-    };
+    return appendSessionTools(request, tools, note);
   });
 
   // Several harness modes prompt for plugin tools: `/ptask` asks for updates that would wait on the user.

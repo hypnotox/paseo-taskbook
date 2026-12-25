@@ -1,12 +1,11 @@
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
+import { errorMessage } from "paseo-plugin-core";
 import { useEffect, useState } from "react";
 import { Image, Pressable, Text, useWindowDimensions, View } from "react-native";
 import { DOWNLOAD_CHUNK_BYTES, readAttachmentRpc, sizeText } from "../shared/attachments";
 import type { Attachment } from "../shared/tasks";
 import { connected } from "./store";
 import { Button, type Theme } from "./ui";
-
-const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 /** Full images already loaded, by attachment id, newest last; an attachment never changes. */
 const loaded = new Map<number, string>();
@@ -38,9 +37,7 @@ async function loadImage(attachment: Attachment, onProgress: (bytes: number) => 
 }
 
 type Shown =
-  | { state: "loading"; bytes: number }
-  | { state: "ready"; url: string; width: number; height: number }
-  | { state: "failed"; error: string };
+  { state: "loading"; bytes: number } | { state: "ready"; url: string; width: number; height: number } | { state: "failed"; error: string };
 
 function useFullImage(attachment: Attachment): Shown {
   const [shown, setShown] = useState<Shown>({ state: "loading", bytes: 0 });
@@ -57,7 +54,7 @@ function useFullImage(attachment: Attachment): Shown {
             Image.getSize(
               url,
               (width, height) => resolve({ state: "ready", url, width, height }),
-              (err: unknown) => resolve({ state: "failed", error: `This image cannot be shown here (${errorText(err)}).` }),
+              (err: unknown) => resolve({ state: "failed", error: `This image cannot be shown here (${errorMessage(err)}).` }),
             ),
           ),
       )
@@ -65,7 +62,7 @@ function useFullImage(attachment: Attachment): Shown {
         if (live) setShown(next);
       })
       .catch((err: unknown) => {
-        if (live) setShown({ state: "failed", error: `Loading ${attachment.name} failed: ${errorText(err)}` });
+        if (live) setShown({ state: "failed", error: `Loading ${attachment.name} failed: ${errorMessage(err)}` });
       });
     return () => {
       live = false;

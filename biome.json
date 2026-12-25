@@ -16,41 +16,9 @@
       "!!**/.awf"
     ]
   },
-  "formatter": {
-    "enabled": true,
-    "indentStyle": "space",
-    "indentWidth": 2,
-    "lineWidth": 140
-  },
-  "linter": {
-    "enabled": true,
-    "rules": {
-      "preset": "recommended",
-      "nursery": {
-        "noFloatingPromises": "error"
-      },
-      "suspicious": {
-        "noDuplicateTestHooks": "off",
-        "noExplicitAny": "error",
-        "noImportCycles": "error"
-      },
-      "correctness": {
-        "noReactNativeRawText": {
-          "level": "error",
-          "options": {
-            "skip": ["Label", "Fact"]
-          }
-        }
-      }
-    }
-  },
-  "assist": {
-    "actions": {
-      "source": {
-        "organizeImports": "on"
-      }
-    }
-  },
+  "extends": ["paseo-plugin-core/config/biome-base.json"],
+  "formatter": { "lineWidth": 140 },
+  "linter": { "rules": { "correctness": { "noReactNativeRawText": { "level": "error", "options": { "skip": ["Label", "Fact"] } } } } },
   "overrides": [
     {
       "includes": ["index.server.ts", "index.client.tsx", "server/**", "client/**", "shared/**"],
@@ -63,7 +31,7 @@
                 "patterns": [
                   {
                     "group": ["@getpaseo/client", "@getpaseo/client/*", "@getpaseo/protocol", "@getpaseo/protocol/*"],
-                    "message": "Paseo's plugin bundler resolves only @getpaseo/plugin/* and zod from a Git install; use the SDK's exported types."
+                    "message": "Use the plugin SDK for this entry point. The paseo-plugin-core/sdk module is server-only."
                   }
                 ]
               }
@@ -87,7 +55,7 @@
                   },
                   {
                     "group": ["@getpaseo/client", "@getpaseo/client/*", "@getpaseo/protocol", "@getpaseo/protocol/*"],
-                    "message": "Paseo's plugin bundler resolves only @getpaseo/plugin/* and zod from a Git install; use the SDK's exported types."
+                    "message": "Use the plugin SDK for this entry point. The paseo-plugin-core/sdk module is server-only."
                   }
                 ]
               }

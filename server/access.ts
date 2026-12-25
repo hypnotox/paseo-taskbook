@@ -1,4 +1,5 @@
 import type { AgentToolContext } from "@getpaseo/plugin/server";
+import { errorMessage, predecessorOf } from "paseo-plugin-core";
 import {
   accessCovers,
   accessReach,
@@ -35,15 +36,6 @@ type Paseo = AgentToolContext["paseo"];
  * here only `findProject` adds to it.
  */
 
-/** Metadata paseo-continuity puts on the session that continues another after a handoff. */
-const PREDECESSOR_KEY = "paseo-continuity.predecessor";
-
-/** The session this one continues after a handoff; null for every other session. */
-export function predecessorOf(agent: { metadata?: Readonly<Record<string, unknown>> | null | undefined }): string | null {
-  const predecessor = agent.metadata?.[PREDECESSOR_KEY];
-  return typeof predecessor === "string" ? predecessor : null;
-}
-
 /** What one tool call may reach. */
 export interface Access {
   agentId: string;
@@ -65,7 +57,7 @@ export async function accessOf(context: AgentToolContext, store: TaskStore): Pro
   const { agent, paseo } = context;
   // Every tool call passes here, so a failing Paseo call fails them all: say what failed.
   const { own, place } = await sessionLocation(paseo, agent, store).catch((err: unknown) => {
-    throw new Error(`Could not find this session's project: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+    throw new Error(`Could not find this session's project: ${errorMessage(err)}`, { cause: err });
   });
   const stored = await settledAccess(agent, store);
   const projects = await store.projects();

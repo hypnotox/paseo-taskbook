@@ -1,4 +1,5 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
+import { errorMessage } from "paseo-plugin-core";
 import { useSyncExternalStore } from "react";
 import type { PaseoProject, PaseoProjectId, Project, SessionAccess, TaskProjectId } from "../shared/projects";
 import {
@@ -101,8 +102,6 @@ export function useBoard(): BoardState {
 
 /** The board as this client has it now, for code outside components such as `/ptask`. */
 export const currentBoard = (): BoardState => state;
-
-const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 /** The running plugin's client, for RPCs; throws while the plugin is stopped. */
 export function connected(): PluginClientContext {
@@ -225,7 +224,7 @@ export async function loadDraft(scope: DraftScope): Promise<Draft | null> {
       .then(({ draft }) => draft);
     return await Promise.race([read, timeout]);
   } catch (err) {
-    console.warn(`[taskbook] reading the draft failed: ${message(err)}`);
+    console.warn(`[taskbook] reading the draft failed: ${errorMessage(err)}`);
     return null;
   } finally {
     clearTimeout(timer);
@@ -237,7 +236,7 @@ async function quietly(what: string, run: () => Promise<unknown>): Promise<void>
   try {
     await run();
   } catch (err) {
-    console.warn(`[taskbook] ${what} failed: ${message(err)}`);
+    console.warn(`[taskbook] ${what} failed: ${errorMessage(err)}`);
   }
 }
 
@@ -276,7 +275,7 @@ export async function setSessionAccess(
     await context.paseo.agents.ref(agentId).send(accessNotice(result.reach, result.released), { activeTurnBehavior: "queue" });
     return { ...result, untold: null };
   } catch (err) {
-    return { ...result, untold: message(err) };
+    return { ...result, untold: errorMessage(err) };
   }
 }
 
@@ -294,7 +293,7 @@ export function startStore(context: PluginClientContext): () => void {
       set({ status: "ready", error: null, tasks, projects, archivedEpics, archivedProjects, sessionAccess }),
     { onClosed: ({ error }) => set({ status: "error", error: error ? error.message : "The task board closed" }) },
   );
-  handle.ready.catch((err: unknown) => set({ status: "error", error: message(err) }));
+  handle.ready.catch((err: unknown) => set({ status: "error", error: errorMessage(err) }));
   return () => {
     handle();
     client = null;

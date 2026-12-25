@@ -1,5 +1,6 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, Modal, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { errorMessage } from "paseo-plugin-core";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { type TaskProjectId, taskProjectIdSchema } from "../shared/projects";
@@ -124,7 +125,7 @@ export function BoardScreen({ theme, layout, params }: PluginScreenProps) {
         toast.show(`${left.key} was deleted, or its project archived`);
         setEditing(null);
       })
-      .catch((err: unknown) => console.warn(`[taskbook] reading ${left.key} failed: ${err instanceof Error ? err.message : String(err)}`));
+      .catch((err: unknown) => console.warn(`[taskbook] reading ${left.key} failed: ${errorMessage(err)}`));
     return () => {
       live = false;
     };

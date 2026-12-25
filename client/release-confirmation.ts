@@ -1,6 +1,5 @@
+import { errorMessage } from "paseo-plugin-core";
 import type { ReleasedItem, ReleasingChange } from "../shared/tasks";
-
-const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 /** A change waiting for the user to confirm the items it would release. */
 export interface PendingRelease {
@@ -79,7 +78,7 @@ export class ReleaseConfirmationController {
     try {
       preview = await this.preview(change);
     } catch (err) {
-      if (this.generation === gen) this.onError(errorText(err));
+      if (this.generation === gen) this.onError(errorMessage(err));
       this.finishPreview(runId);
       return;
     }
@@ -152,7 +151,7 @@ export class ReleaseConfirmationController {
     try {
       await commit();
     } catch (err) {
-      this.onError(errorText(err));
+      this.onError(errorMessage(err));
     } finally {
       if (this.activeRun === runId) {
         this.busy = false;

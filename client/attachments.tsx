@@ -1,4 +1,5 @@
 import { HtmlFrame, type HtmlFrameErrorEvent, type HtmlFrameHandle, Icon, useToast } from "@getpaseo/plugin/client/ui";
+import { errorMessage } from "paseo-plugin-core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Image, Pressable, Text, View } from "react-native";
 import { z } from "zod";
@@ -15,8 +16,6 @@ import type { Attachment, Task } from "../shared/tasks";
 import { connected } from "./store";
 import { Button, Label, type Theme } from "./ui";
 import { uploadPage } from "./upload-page";
-
-const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 /** What the upload page posts; see `upload-page.ts`. */
 const frameMessage = z.discriminatedUnion("taskbook", [
@@ -66,7 +65,7 @@ function UploadFrame({ theme, taskId }: { theme: Theme; taskId: number }) {
         frame.current?.postMessage({ taskbook: "reply", req: message.req, ...body });
       forward(taskId, message).then(
         (result) => reply({ ok: true, result }),
-        (err: unknown) => reply({ ok: false, error: errorText(err) }),
+        (err: unknown) => reply({ ok: false, error: errorMessage(err) }),
       );
     },
     [taskId, toast],
@@ -95,7 +94,7 @@ function usePreview(attachment: Attachment): string | null {
         if (previews.size > PREVIEWS_KEPT) previews.delete(previews.keys().next().value as number);
         if (live) setUrl(fetched);
       })
-      .catch((err: unknown) => console.warn(`[taskbook] preview of ${attachment.name} failed: ${errorText(err)}`));
+      .catch((err: unknown) => console.warn(`[taskbook] preview of ${attachment.name} failed: ${errorMessage(err)}`));
     return () => {
       live = false;
     };
@@ -208,7 +207,7 @@ export function AttachmentsSection({
     connected()
       .rpc(removeAttachmentRpc, { taskId: task.id, attachmentId: attachment.id })
       .then(() => toast.show(`Removed ${attachment.name}`))
-      .catch((err: unknown) => toast.error(`Removing failed: ${errorText(err)}`));
+      .catch((err: unknown) => toast.error(`Removing failed: ${errorMessage(err)}`));
   };
   const viewing = !!onOpenImage;
   const rowProps = (attachment: Attachment): TileProps => ({

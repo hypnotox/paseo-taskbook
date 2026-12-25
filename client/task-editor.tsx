@@ -1,4 +1,5 @@
 import { Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { errorMessage } from "paseo-plugin-core";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { activeProjects, type Project, type TaskProjectId } from "../shared/projects";
@@ -110,9 +111,7 @@ export function useItemsAround(item: Task | null): readonly Task[] {
       .then((list) => {
         if (live) setRelated(list);
       })
-      .catch((err: unknown) =>
-        console.warn(`[taskbook] reading related items failed: ${err instanceof Error ? err.message : String(err)}`),
-      );
+      .catch((err: unknown) => console.warn(`[taskbook] reading related items failed: ${errorMessage(err)}`));
     return () => {
       live = false;
     };
@@ -208,7 +207,7 @@ function TaskForm({ theme, projects, target, onDone, onCancel, onInsert, heading
     // The store's refusal, worded as a failed save.
     const saved = <T,>(write: Promise<T>) =>
       write.catch((err: unknown) => {
-        throw new Error(`Saving failed: ${err instanceof Error ? err.message : String(err)}`);
+        throw new Error(`Saving failed: ${errorMessage(err)}`);
       });
     if (!existing) {
       void confirmation.write(async () => {
@@ -239,7 +238,7 @@ function TaskForm({ theme, projects, target, onDone, onCancel, onInsert, heading
         toast.show(`Deleted ${existing.key}`);
         onDone(null);
       })
-      .catch((err: unknown) => toast.error(`Deleting failed: ${err instanceof Error ? err.message : String(err)}`));
+      .catch((err: unknown) => toast.error(`Deleting failed: ${errorMessage(err)}`));
   };
 
   const sources = existing ? sourcesOf(existing, items) : [];
@@ -414,7 +413,7 @@ function ProducedLinks({ theme, note, items }: { theme: Theme; note: Task; items
   const [text, setText] = useState("");
   const [linking, setLinking] = useState(false);
   const linked = note.produced.flatMap((id) => items.filter((item) => item.id === id));
-  const failed = (err: unknown) => toast.error(err instanceof Error ? err.message : String(err));
+  const failed = (err: unknown) => toast.error(errorMessage(err));
   const save = (produced: number[], done: string) =>
     updateTask(note.id, { produced })
       .then(() => toast.show(done, { variant: "success" }))
@@ -532,7 +531,7 @@ export function History(props: {
         setError(null);
       })
       .catch((err: unknown) => {
-        if (live) setError(`History failed: ${err instanceof Error ? err.message : String(err)}`);
+        if (live) setError(`History failed: ${errorMessage(err)}`);
       });
     return () => {
       live = false;
@@ -586,7 +585,7 @@ export function AssigneeLine(props: { theme: Theme; task: Task; session?: Dialog
   const run = (assignee: Assignee | null, takeover = false) =>
     assignTask(task.id, assignee, takeover)
       .then(() => setConfirmTakeover(false))
-      .catch((err: unknown) => toast.error(err instanceof Error ? err.message : String(err)));
+      .catch((err: unknown) => toast.error(errorMessage(err)));
   const held = !!task.assignee && !mine;
   return (
     <View>

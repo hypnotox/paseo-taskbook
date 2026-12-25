@@ -1,4 +1,5 @@
 import { TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { errorMessage } from "paseo-plugin-core";
 import { useState } from "react";
 import { Text, View } from "react-native";
 import { activeProjects, nameProblem, type PaseoProjectId, type Project } from "../shared/projects";
@@ -20,8 +21,6 @@ export interface LinkableFolder {
   /** The archived project the folder is linked to; null for a folder without a link. */
   archived: Project | null;
 }
-
-const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 interface NewProjectProps {
   theme: Theme;
@@ -143,7 +142,7 @@ export function LinkFolder({ theme, projects, folder }: { theme: Theme; projects
     setRestoring(true);
     restoreProject(project.id)
       .then(() => toast.show(`Restored ${project.name}`, { variant: "success" }))
-      .catch((err: unknown) => toast.error(errorText(err)))
+      .catch((err: unknown) => toast.error(errorMessage(err)))
       .finally(() => setRestoring(false));
   };
 

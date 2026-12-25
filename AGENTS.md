@@ -22,7 +22,7 @@ Edit `AGENTS.md` and `CLAUDE.md` directly; they are author-owned (`./awf docs ag
 
 ## Commands and gates
 
-- `npm install`: development dependencies only; there is no lockfile. Development needs Node 22.18 or newer.
+- Run `npm ci` with Node 22.18 or newer. Keep the [core library](https://github.com/hypnotox/paseo-plugin-core) and reusable CI workflow pinned to the same commit. Commit the lockfile with dependency changes.
 - `npm run check`: formatting, lint, types, dead code and tests; CI runs the same. `npm run format` applies formatting and import order. Use `npx vitest run <file>` for narrow feedback while editing.
 - `./awf check`: validate the `docs/` knowledge bundle, topic selectors, and generated outputs. After changing the AWF version, run `./awf render` first to refresh the fixed AWF skills and launch infrastructure; rendering never rewrites agent guides or topics.
 

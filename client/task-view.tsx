@@ -1,4 +1,5 @@
 import { Icon, Markdown, useToast } from "@getpaseo/plugin/client/ui";
+import { errorMessage } from "paseo-plugin-core";
 import { type ReactNode, useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { Project } from "../shared/projects";
@@ -133,8 +134,7 @@ function TaskView(props: {
   const archived = task.archivedAt !== null;
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const failed = (what: string) => (err: unknown) =>
-    toast.error(`${what} ${task.key} failed: ${err instanceof Error ? err.message : String(err)}`);
+  const failed = (what: string) => (err: unknown) => toast.error(`${what} ${task.key} failed: ${errorMessage(err)}`);
   const restore = () => {
     setBusy(true);
     setConfirmDelete(false);

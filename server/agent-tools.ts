@@ -1,5 +1,6 @@
 import { basename, resolve as resolvePath } from "node:path";
 import { type AgentToolContext, type AgentToolResult, defineAgentTool } from "@getpaseo/plugin/server";
+import { errorMessage } from "paseo-plugin-core";
 import { z } from "zod";
 import { MAX_ATTACHMENT_BYTES, sizeText } from "../shared/attachments.js";
 import { type Project, projectText } from "../shared/projects.js";
@@ -43,7 +44,7 @@ import {
   targetOf,
 } from "./access.js";
 import { noProjectReason } from "./projects.js";
-import { message, type TaskStore } from "./store.js";
+import type { TaskStore } from "./store.js";
 
 const STATUS_HELP =
   `Tasks and epics: ${STATUSES.join(", ")}; set review when your work on a task is finished, done and cancelled are the user's call. ` +
@@ -201,7 +202,7 @@ function guarded<Input>(store: TaskStore, run: (input: Input, access: Access, co
       released = await releaseLost(access, store);
       return { text: withReleased(await run(input, access, context), released) };
     } catch (err) {
-      return { text: withReleased(message(err), released), isError: true };
+      return { text: withReleased(errorMessage(err), released), isError: true };
     }
   };
 }

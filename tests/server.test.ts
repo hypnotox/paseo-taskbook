@@ -74,8 +74,7 @@ afterEach(() => {
 });
 
 type Settings =
-  | { status: "ready"; values: { archiveAfterDays: number }; revision: string }
-  | { status: "invalid"; error: string; revision: string };
+  { status: "ready"; values: { archiveAfterDays: number }; revision: string } | { status: "invalid"; error: string; revision: string };
 type Contract = { name: string; input: { parse(input: unknown): unknown } };
 /** The board as pushed to an app. */
 type Pushed = { projects: Project[]; tasks: Task[]; archivedProjects: ArchivedProjectCounts[]; sessionAccess: Record<string, unknown> };

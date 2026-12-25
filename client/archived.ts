@@ -1,3 +1,4 @@
+import { errorMessage } from "paseo-plugin-core";
 import { useEffect, useState } from "react";
 import type { TaskProjectId } from "../shared/projects";
 import { ARCHIVE_MAX_LIMIT, type Task } from "../shared/tasks";
@@ -85,7 +86,7 @@ export function useArchived(active: boolean, query: string, projectId: TaskProje
           setError(null);
         })
         .catch((err: unknown) => {
-          if (live) setError(`Loading the archive failed: ${err instanceof Error ? err.message : String(err)}`);
+          if (live) setError(`Loading the archive failed: ${errorMessage(err)}`);
         })
         .finally(() => {
           if (live) setLoading(false);

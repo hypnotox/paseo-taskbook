@@ -1,4 +1,5 @@
 import { Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { errorMessage } from "paseo-plugin-core";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { isWidened, nameProblem, type PaseoProject, type Project, type SessionAccess, type TaskProjectId } from "../shared/projects";
@@ -41,8 +42,6 @@ import {
 } from "./store";
 import { Button, Chip, inputStyle, Label, type Theme } from "./ui";
 
-const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
-
 /** Paseo's projects as the daemon lists them: the folders a project can be linked to. */
 interface PaseoFolders {
   /** Null until the list was read once. */
@@ -70,7 +69,7 @@ function usePaseoFolders(): PaseoFolders {
         setError(null);
       })
       .catch((err: unknown) => {
-        if (live) setError(`Reading Paseo's projects failed: ${errorText(err)}`);
+        if (live) setError(`Reading Paseo's projects failed: ${errorMessage(err)}`);
       })
       .finally(() => {
         if (live) setLoading(false);
@@ -224,7 +223,7 @@ function ProjectCard({ theme, project, projects, links, items, onLink, onOpenBoa
           setConfirmArchive(true);
         })
         .catch((err: unknown) => {
-          if (archiveGen.current === gen) toast.error(errorText(err));
+          if (archiveGen.current === gen) toast.error(errorMessage(err));
         })
         .finally(() => {
           if (archiveGen.current === gen) setArchiveBusy(false);
@@ -240,7 +239,7 @@ function ProjectCard({ theme, project, projects, links, items, onLink, onOpenBoa
         if (untold) toast.error(untold);
       })
       .catch((err: unknown) => {
-        toast.error(errorText(err));
+        toast.error(errorMessage(err));
         if (archiveGen.current === gen) {
           setConfirmArchive(false);
           setArchiveReleased([]);
@@ -475,7 +474,7 @@ function ArchivedProjectCard({ theme, row, projects }: { theme: Theme; row: Arch
     restoreProject(project.id)
       .then(() => toast.show(`Restored ${project.name}`, { variant: "success" }))
       .catch((err: unknown) => {
-        toast.error(errorText(err));
+        toast.error(errorMessage(err));
         setRestoring(false);
       });
   };
@@ -530,7 +529,7 @@ function InlineEdit({ theme, label, initial, asKey, problem, save, onClose }: In
         onClose();
       })
       .catch((err: unknown) => {
-        toast.error(errorText(err));
+        toast.error(errorMessage(err));
         setSaving(false);
       });
   };

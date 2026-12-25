@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { open, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { errorMessage } from "paseo-plugin-core";
 import { z } from "zod";
 import { DOWNLOAD_CHUNK_BYTES, UPLOAD_CHUNK_BYTES } from "../shared/attachments.js";
 import {
@@ -290,7 +291,7 @@ export class TaskStore {
     try {
       return backupDaily(this.db, this.files.backups, now, BACKUPS_KEPT);
     } catch (err) {
-      this.report(new Error(`backup failed: ${message(err)}`));
+      this.report(new Error(`backup failed: ${errorMessage(err)}`));
       return null;
     }
   }
@@ -590,7 +591,7 @@ export class TaskStore {
     try {
       rmSync(path, { recursive: true, force: true });
     } catch (err) {
-      this.report(new Error(`deleting ${path} failed: ${message(err)}`));
+      this.report(new Error(`deleting ${path} failed: ${errorMessage(err)}`));
     }
   }
 
@@ -1043,8 +1044,6 @@ export class TaskStore {
     return result;
   }
 }
-
-export const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 const now = () => new Date().toISOString();
 

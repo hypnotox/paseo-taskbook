@@ -1,4 +1,5 @@
 import type { PluginAgentCommandContext } from "@getpaseo/plugin/client";
+import { errorMessage } from "paseo-plugin-core";
 
 /**
  * Errors from the slash commands (`/ptask`, `/pboard`) for a session. A slash command has no way
@@ -23,5 +24,5 @@ export function onNotice(listener: Listener): () => void {
  */
 export function commandFailed(context: PluginAgentCommandContext & { args: string }, name: string, err: unknown): void {
   context.composers({ agentId: context.agent.id })[0]?.insertText(`/${name} ${context.args.trim()}`);
-  postNotice(context.agent.id, err instanceof Error ? err.message : String(err));
+  postNotice(context.agent.id, errorMessage(err));
 }

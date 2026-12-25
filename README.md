@@ -10,8 +10,9 @@ Each project has its own board, and every item belongs to one project. A project
 
 ## Requirements
 
+- Paseo Git installation and updates need **npm** on the daemon host and access to GitHub. Paseo installs the pinned [paseo-plugin-core](https://github.com/hypnotox/paseo-plugin-core) library automatically. For a local path install, run `npm ci` in the checkout first.
 - **Paseo 0.20.3+** with `pluginsEnabled` and `daemon.tools.enabled` (the agent tools need it).
-- The daemon's runtime provides `node:sqlite`; nothing else to install.
+- The daemon's runtime provides `node:sqlite`.
 
 ## Installation
 
@@ -173,10 +174,10 @@ To go back, restore that copy (or an older day's) with `.restore` as above, then
 
 ## Development
 
-Development requires **Node.js 22.18+**. No lockfile is committed.
+Development requires **Node.js 22.18+**.
 
 ```bash
-npm install
+npm ci
 npm run format    # apply formatting and import order
 npm run check     # format, lint, typecheck, dead code, tests
 ./awf check       # docs and workflow files

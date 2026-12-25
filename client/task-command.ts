@@ -1,11 +1,10 @@
 import type { PluginAgentCommandContext } from "@getpaseo/plugin/client";
+import { errorMessage } from "paseo-plugin-core";
 import { epicOf, ticketPrompt } from "../shared/tasks";
 import { commandFailed } from "./notices";
 import { claimTask, currentBoard } from "./store";
 
 const USAGE = "Usage: /ptask HL-12 [instructions], or HL-n3 for a note; add --take to take over an item another session holds.";
-const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
-
 /**
  * `/ptask HL-12 [instructions]`: assigns the item to this session, sets a task or epic in progress,
  * and sends the agent the whole ticket; for a note `HL-n3`, how to ingest it. The message waits
@@ -43,6 +42,6 @@ async function run({ agent, args, paseo, rpc }: PluginAgentCommandContext & { ar
     const epic = epicOf(task, tasks, archivedEpics);
     await paseo.agents.ref(agent.id).send(ticketPrompt(task, extra, epic, added), { activeTurnBehavior: "queue" });
   } catch (err) {
-    throw new Error(`${task.key} is assigned to this session, but sending it failed (${message(err)}). Run /ptask ${task.key} again.`);
+    throw new Error(`${task.key} is assigned to this session, but sending it failed (${errorMessage(err)}). Run /ptask ${task.key} again.`);
   }
 }

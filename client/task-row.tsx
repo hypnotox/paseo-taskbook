@@ -1,5 +1,6 @@
 import { useAgent } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
+import { errorMessage } from "paseo-plugin-core";
 import { useState } from "react";
 import { Pressable, Text, useWindowDimensions, View } from "react-native";
 import { type Assignee, epicOf, type ItemRef, type ItemStatus, STATUS_LABEL, statusesOf, type Task } from "../shared/tasks";
@@ -153,8 +154,6 @@ export function MoveTo({ theme, task, onMove }: { theme: Theme; task: Task; onMo
 export function useMove(task: Task): (status: ItemStatus) => void {
   const toast = useToast();
   return (status) => {
-    updateTask(task.id, { status }).catch((err: unknown) =>
-      toast.error(`Moving ${task.key} failed: ${err instanceof Error ? err.message : String(err)}`),
-    );
+    updateTask(task.id, { status }).catch((err: unknown) => toast.error(`Moving ${task.key} failed: ${errorMessage(err)}`));
   };
 }
