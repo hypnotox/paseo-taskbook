@@ -6,7 +6,7 @@
 
 - Never open, copy into or change the live data directory (`$XDG_DATA_HOME/paseo-taskbook`, by default `~/.local/share/paseo-taskbook`) from tests or probes. Give `TaskStore` paths in a temporary directory.
 - Probe Paseo behavior only with throwaway agents and configuration, never by installing, reloading or reconfiguring the user's live plugin or daemon without the user's approval. Paseo test agents are visible to the user: tell the user before creating them, and archive them when the probe ends.
-- The plugin id stays `taskbook`: settings, RPC names, `paseo://taskbook/` links and each app's consent depend on it.
+- Keep the Paseo plugin ID `hypnotox-taskbook` stable for settings and app consent. Preserve the separate `taskbook.*` RPC names and `paseo://taskbook/` links.
 - A schema change is a new entry in `server/schema.ts`'s migrations, never an edit of an existing one; an older plugin refuses a newer database.
 - Server code must run under Node's type stripping (no enums or parameter properties). Client code may not import `@getpaseo/client` or `@getpaseo/protocol`.
 - Never commit credentials, task data, session data, or machine-specific absolute paths. Docs describe how the plugin and Paseo behave in general, including version requirements; do not record anyone's local setup or run logs.

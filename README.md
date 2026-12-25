@@ -16,16 +16,18 @@ Each project has its own board, and every item belongs to one project. A project
 
 ## Installation
 
+**Switching from `taskbook`?** Disable the old installation first. Back up `~/.paseo/plugin-settings/taskbook/` if present and copy its contents to `~/.paseo/plugin-settings/hypnotox-taskbook/` before installing. Leave the database and attachments in place.
+
 ```bash
 paseo daemon config set pluginsEnabled true
 paseo daemon config set daemon.tools.enabled true
 paseo plugin install git:hypnotox/paseo-taskbook
 ```
 
-Run `paseo plugin ls` to confirm `taskbook` is `running`. **Each app asks once whether to allow the plugin** (desktop and phone separately); until you press Allow there, that app shows no board, pill, `/ptask` or `/pboard`. The agent tools run in the daemon and work without the apps' consent; sessions get them when they next open.
+Run `paseo plugin ls` to confirm `hypnotox-taskbook` is `running`. **Each app asks once whether to allow the plugin** (desktop and phone separately); until you press Allow there, that app shows no board, pill, `/ptask` or `/pboard`. The agent tools run in the daemon and work without the apps' consent; sessions get them when they next open.
 
-- **Update:** `paseo plugin update taskbook`. A reload restarts the plugin in every app and closes an open item; the editor's text is kept as a draft.
-- **Remove:** `paseo plugin remove taskbook`. The database and attached files stay (see [Your data](#your-data)).
+- **Update:** `paseo plugin update hypnotox-taskbook`. A reload restarts the plugin in every app and closes an open item; the editor's text is kept as a draft.
+- **Remove:** `paseo plugin remove hypnotox-taskbook`. The database and attached files stay (see [Your data](#your-data)).
 
 ## Using the board
 
@@ -170,7 +172,9 @@ This replaces everything, the number counters too, so numbers given out since th
 
 A version with a new database schema migrates the database when it first opens it, and an older version then refuses to open it. Before it migrates, the plugin copies the database to `backups/taskbook-schema-<n>.db`, where `<n>` is the schema version the copy holds. The daily rotation leaves that copy alone, so delete it yourself once you no longer need it.
 
-To go back, restore that copy (or an older day's) with `.restore` as above, then switch to the older version with `paseo plugin update taskbook --ref <tag or commit>`. Items and changes made since are lost.
+Check the installed ID with `paseo plugin ls` before restoring. On Paseo 0.22.4, `update --ref` keeps that ID even for revisions with an older manifest ID. If the listing still shows `taskbook`, use that ID in the command below.
+
+To go back, restore that copy (or an older day's) with `.restore` as above, then switch to the older version with `paseo plugin update hypnotox-taskbook --ref <tag or commit>`. Items and changes made since are lost.
 
 ## Development
 

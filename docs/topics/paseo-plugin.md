@@ -36,7 +36,7 @@ The repository root is the plugin, compiled by Paseo directly from `index.server
 - The decisions behind those views are plain functions in `client/projects.ts` and `client/access.ts`, which the suite tests without React: the picker's rows and what it says of a folder linked elsewhere, dangling links, the two parts of the projects list, the board's project filter, a new project's suggested key, the pill's mark, the Access row, and which assign buttons are off.
 - A `project` screen param that names no project, or an archived one, counts as none: the board shows every project.
 - Every item needs a project. Where an item is created without one to take from (the board's New button without a project filter, the Command Center's New note), the user picks one first, or takes the only one there is, or creates the first one (`newItemStart` in `client/projects.ts`). Archived projects do not count there.
-- Logs: server output with `paseo plugin logs taskbook`; client errors in the app's own log.
+- Logs: server output with `paseo plugin logs hypnotox-taskbook`; client errors in the app's own log.
 
 ## SDK limits and the designs they force
 
