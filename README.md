@@ -8,6 +8,8 @@ Each project has its own board, and every item belongs to one project. A project
 - **Epics** group the tasks of one board, with the task statuses and a progress count.
 - **Notes** are ideas written down quickly, to turn into tasks or epics later: Open → Processed, or Discarded.
 
+Part of [paseo-plugins](https://github.com/hypnotox/paseo-plugins), a catalog of published Paseo plugins.
+
 ## Requirements
 
 - Paseo Git installation and updates need **npm** on the daemon host and access to GitHub. Paseo installs the pinned [paseo-plugin-core](https://github.com/hypnotox/paseo-plugin-core) library automatically. For a local path install, run `npm ci` in the checkout first.
