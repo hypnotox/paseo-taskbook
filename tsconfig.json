@@ -8,6 +8,7 @@
     "client/**/*.tsx",
     "shared/**/*.ts",
     "server/**/*.ts",
+    "server/core.mjs",
     "tests/**/*.ts",
     "vitest.config.ts"
   ]

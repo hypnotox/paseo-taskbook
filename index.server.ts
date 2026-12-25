@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import { errorMessage, predecessorOf, subscription } from "paseo-plugin-core";
+import { createAdapter } from "paseo-plugin-core/runtime";
 import { appendSessionTools } from "paseo-plugin-core/sdk";
 import { assignWithAccess, reachesNothing, settledAccess } from "./server/access.js";
 import { taskTools } from "./server/agent-tools.js";
@@ -104,7 +105,9 @@ function guidance(own: ProjectResolution, access: SessionAccess, projects: reado
   ].join("\n");
 }
 
-export default function contribute(server: PluginServerContext) {
+export default createAdapter({ id: "hypnotox-taskbook", report }, registerTaskbook);
+
+function registerTaskbook(server: PluginServerContext) {
   const store = new TaskStore(FILES, report);
   store.start();
   const tools = taskTools(store);

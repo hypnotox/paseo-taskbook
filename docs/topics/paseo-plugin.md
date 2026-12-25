@@ -4,6 +4,7 @@ title: Paseo plugin and apps
 description: How the plugin fits Paseo's SDK and apps (entry points, RPCs, the upload frame, the image viewer, composer attachments) and the SDK limits behind those designs; read before changing index.*, client/, or the RPC contracts in shared/.
 paths:
   - 'index.server.ts'
+  - 'server/core.mjs'
   - 'index.client.tsx'
   - 'paseo-plugin.json'
   - 'client/**'
@@ -17,6 +18,7 @@ The repository root is the plugin, compiled by Paseo directly from `index.server
 
 ## Boundaries
 
+- Taskbook joins the elected core runtime as a host on agent open. Its empty `server/core.mjs` lets it run peer modules while Taskbook's operations stay local. Keep the core registration and the session tools as separate `agent.open.before` handlers.
 - Git installs and updates run `npm ci --omit=dev --ignore-scripts` to install the pinned `paseo-plugin-core` library before compilation. Keep server SDK types out of client and shared imports.
 - Client code renders React Native in every app (web, desktop, Android) with React supplied by Paseo; `react` is a development dependency for type checks only.
 - RPC and subscription contracts live in `shared/` (`shared/tasks.ts`, `shared/attachments.ts`, `shared/attach.ts`); RPC names must match `^[a-z][a-z0-9._-]*$`. Requests from the apps are recorded as the user's changes.

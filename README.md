@@ -31,6 +31,8 @@ Run `paseo plugin ls` to confirm `hypnotox-taskbook` is `running`. **Each app as
 - **Update:** `paseo plugin update hypnotox-taskbook`. A reload restarts the plugin in every app and closes an open item; the editor's text is kept as a draft.
 - **Remove:** `paseo plugin remove hypnotox-taskbook`. The database and attached files stay (see [Your data](#your-data)).
 
+Taskbook works independently. When an agent opens, its bundled core joins the [shared runtime](https://github.com/hypnotox/paseo-plugin-core/blob/v0.3.0/runtime.md) and can host other plugins’ modules. Taskbook keeps all board operations, agent tools and access decisions inside the plugin. It sends no Taskbook data through shared hooks or runtime checkpoints.
+
 ## Using the board
 
 Open **Tasks** in the sidebar or choose **Open task board** in the Command Center. The sidebar counts items in Review across all projects.
@@ -194,7 +196,7 @@ To go back, restore that copy (or an older day's) with `.restore` as above, then
 
 ## Development
 
-Development requires **Node.js 22.18+**.
+Development requires **Node.js 22.18+** and local loopback access for runtime tests.
 
 ```bash
 npm ci
@@ -204,6 +206,12 @@ npm run check     # format, lint, typecheck, dead code, tests
 ```
 
 See [AGENTS.md](AGENTS.md) for contributor rules and `docs/topics/` for how the plugin works inside.
+
+## Releases
+
+Taskbook has its own version. Before 1.0, use `npm version minor --no-git-tag-version --ignore-scripts` for features or replace `minor` with `patch` for fixes. Run `npm run check` and `./awf check`, then commit just the package and lockfile version changes.
+
+Create an annotated `vX.Y.Z` tag on that commit with the release notes in its message. Pushing the tag publishes a [GitHub release](https://github.com/hypnotox/paseo-taskbook/releases) after CI passes and the tag matches both files.
 
 ## License
 

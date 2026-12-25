@@ -1,8 +1,9 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { PluginServerContext } from "@getpaseo/plugin/server";
+import type { PluginServerContext, PluginServerContribution } from "@getpaseo/plugin/server";
+import { connectRuntime } from "paseo-plugin-core/runtime";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { attachSearchRpc } from "../shared/attach.ts";
 import { removeAttachmentRpc, uploadBeginRpc, uploadChunkRpc, uploadFinishRpc } from "../shared/attachments.ts";
@@ -53,10 +54,12 @@ import { type FakeSession, fakePaseo, inbox, toolContext } from "./helpers.ts";
 
 const dataHome = mkdtempSync(join(tmpdir(), "taskbook-server-test-"));
 const dataDir = join(dataHome, "paseo-taskbook");
-let contribute: (server: PluginServerContext) => () => void;
+let contribute: PluginServerContribution;
 
 beforeAll(async () => {
   vi.stubEnv("XDG_DATA_HOME", dataHome);
+  vi.stubEnv("HOME", dataHome);
+  vi.stubEnv("USERPROFILE", dataHome);
   contribute = (await import("../index.server.ts")).default;
 });
 
@@ -65,9 +68,9 @@ afterAll(() => {
   rmSync(dataHome, { recursive: true, force: true });
 });
 
-let stops: (() => void)[] = [];
-afterEach(() => {
-  for (const stop of stops) stop();
+let stops: (() => void | Promise<void>)[] = [];
+afterEach(async () => {
+  for (const stop of stops) await stop();
   stops = [];
   rmSync(dataDir, { recursive: true, force: true });
   vi.restoreAllMocks();
@@ -82,8 +85,30 @@ type Handler = (input: unknown, context: unknown) => unknown;
 
 /** Starts the plugin with these settings and stand-in for Paseo; returns its handlers and hooks and the settings it registered. */
 function start(settings: Settings, paseo = fakePaseo()) {
+  const plugins = {
+    "hypnotox-taskbook": { path: process.cwd() },
+    "hypnotox-probe": { path: join(dataHome, "probe") },
+  };
+  Object.assign(paseo, {
+    hosts: { list: async () => ({ self: { serverId: "taskbook-test" } }) },
+    config: { get: async () => ({ config: { plugins } }) },
+  });
   const handlers = new Map<string, Handler>();
-  const hooks = new Map<string, Handler>();
+  const listeners = new Map<string, Set<Handler>>();
+  const hooks = {
+    get(name: string): Handler | undefined {
+      const active = listeners.get(name);
+      if (!active?.size) return;
+      return async (input, context) => {
+        let result: unknown;
+        for (const handler of active) {
+          const next = await handler(input, context);
+          if (next !== undefined) result = next;
+        }
+        return result;
+      };
+    },
+  };
   const registered: { definition: unknown; listener: (() => unknown) | null; unsubscribed: boolean } = {
     definition: null,
     listener: null,
@@ -105,8 +130,10 @@ function start(settings: Settings, paseo = fakePaseo()) {
       };
     },
     addHook: (name: string, handler: Handler) => {
-      hooks.set(name, handler);
-      return () => hooks.delete(name);
+      const active = listeners.get(name) ?? new Set<Handler>();
+      active.add(handler);
+      listeners.set(name, active);
+      return () => active.delete(handler);
     },
   };
   const stop = contribute(server as unknown as PluginServerContext);
@@ -172,7 +199,7 @@ describe("the archive setting", () => {
   it("archives nothing at 0, archives after a change to 14, and stops listening when the plugin stops", async () => {
     const first = start(ready(0));
     const task = await first.call<Task>(createTaskRpc, { title: "old", status: "done", projectId: await first.inbox() });
-    first.stop();
+    await first.stop();
     age(task.id, 30);
 
     const { call, changeSettings, registered, stop } = start(ready(0));
@@ -180,7 +207,7 @@ describe("the archive setting", () => {
     expect((await call<{ task: Task }>(getTaskRpc, { id: task.id })).task.archivedAt).toBeNull();
     await changeSettings(ready(14));
     expect((await call<{ task: Task }>(getTaskRpc, { id: task.id })).task.archivedAt).not.toBeNull();
-    stop();
+    await stop();
     expect(registered.unsubscribed).toBe(true);
   });
 
@@ -188,7 +215,7 @@ describe("the archive setting", () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const first = start(ready(0));
     const task = await first.call<Task>(createTaskRpc, { title: "old", status: "done", projectId: await first.inbox() });
-    first.stop();
+    await first.stop();
     age(task.id, 15);
 
     const { call } = start({ status: "invalid", error: "bad", revision: "1" });
@@ -206,7 +233,7 @@ describe("reading items for the apps", () => {
     const task = await first.call<Task>(createTaskRpc, { title: "old", status: "done", projectId: alpha });
     const gone = await first.call<Task>(createTaskRpc, { title: "gone", projectId: inbox });
     await first.call(deleteTaskRpc, { id: gone.id });
-    first.stop();
+    await first.stop();
     age(task.id, 30);
 
     const { call } = start(ready(14));
@@ -231,7 +258,7 @@ describe("reading items for the apps", () => {
     const projectId = await first.inbox();
     const epic = await first.call<Task>(createTaskRpc, { title: "epic", kind: "epic", status: "done", projectId });
     const task = await first.call<Task>(createTaskRpc, { title: "task", parentId: epic.id, projectId });
-    first.stop();
+    await first.stop();
     age(epic.id, 30);
 
     const { call } = start(ready(14));
@@ -266,7 +293,7 @@ describe("requests from the apps", () => {
   it("restore an archived item as the user's change, and refuse one that is on the board", async () => {
     const first = start(ready(0));
     const task = await first.call<Task>(createTaskRpc, { title: "old", status: "done", projectId: await first.inbox() });
-    first.stop();
+    await first.stop();
     age(task.id, 30);
 
     const { call, changeSettings } = start(ready(14));
@@ -648,7 +675,7 @@ describe("/pboard's access", () => {
   it("is kept over a restart of the plugin", async () => {
     const { beta, set, stop } = await board();
     await set({ keys: ["BET"] });
-    stop();
+    await stop();
     const again = start(ready(0)).watch();
     await settle();
     expect(again.at(-1)?.sessionAccess).toEqual({ a1: { all: false, added: [beta.id] } });
@@ -1254,4 +1281,38 @@ describe("session hooks", () => {
     await permission?.({ agent: hookAgent("a1"), request: { id: "r2", kind: "tool", name: "Bash", input: {} } }, { paseo });
     expect(responses).toEqual([{ requestId: "r1", response: { behavior: "allow" } }]);
   });
+});
+
+it("hosts peer modules without giving them board operations or dropping the task tools", async () => {
+  const { call, hooks, inbox, paseo, stop } = start(ready(0));
+  const request = { purpose: "interactive", tools: [], cwd: "/work/alpha", workspaceId: null, agentId: "a1", metadata: {} };
+  const opened = await hooks.get("agent.open.before")?.({ request }, { paseo });
+  expect(opened).toMatchObject({ tools: expect.arrayContaining([expect.objectContaining({ name: "task_read" })]) });
+
+  const probe = join(dataHome, "probe");
+  mkdirSync(join(probe, "server"), { recursive: true });
+  mkdirSync(join(probe, "node_modules"));
+  symlinkSync(join(process.cwd(), "node_modules/paseo-plugin-core"), join(probe, "node_modules/paseo-plugin-core"), "junction");
+  writeFileSync(
+    join(probe, "server/core.mjs"),
+    `
+    let calls = 0;
+    const block = { guard() { calls++; return false; } };
+    export default {
+      hooks: { "taskbook.project.set-key": block, "taskbook.create": block },
+      operations: { "probe.count": { validate() {}, execute() { return calls } } }
+    };
+  `,
+  );
+  const peer = await connectRuntime({ id: "hypnotox-probe", paseo });
+  stops.push(() => peer.close());
+  expect(peer.status().leader).toBe("hypnotox-taskbook");
+  expect(await peer.invoke("probe.count", null)).toBe(0);
+  const projectId = await inbox();
+  await call(setProjectKeyRpc, { id: projectId, key: "exam" });
+  expect(await call(createTaskRpc, { projectId, title: "local" })).toMatchObject({ key: "EXAM-1" });
+  expect(await peer.invoke("probe.count", null)).toBe(0);
+  await stop();
+  expect(hooks.get("agent.open.before")).toBeUndefined();
+  expect(peer.status().participants).toEqual(["hypnotox-probe"]);
 });
