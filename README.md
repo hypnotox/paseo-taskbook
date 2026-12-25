@@ -171,7 +171,7 @@ An archived project is out of the tools' reach until you restore it, also with `
 
 ## Your data
 
-The daemon keeps everything in one SQLite database, `$XDG_DATA_HOME/paseo-taskbook/taskbook.db` (by default `~/.local/share/paseo-taskbook/`), with attached files beside it in `attachments/`. The archive setting lives in Paseo's plugin settings. Every app subscribes to the daemon, so the desktop app, the phone and agents see the same board live.
+The daemon keeps all board data in one SQLite database, `$XDG_DATA_HOME/paseo-taskbook/taskbook.db` (by default `~/.local/share/paseo-taskbook/`), with attached files beside it in `attachments/`. The archive setting lives in Paseo's plugin settings. Every app subscribes to the daemon, so the desktop app, the phone and agents see the same board live.
 
 You can read or edit the database with `sqlite3` while the plugin runs. Agents' tools see a hand edit at once; the apps see it with the next change made through the plugin. Keep write transactions short: the plugin waits at most a second for a lock, then its change fails. A hand edit writes no history. Every change made through the plugin is a row in the `events` table, with the changed fields' old and new values as JSON in `changes`. The rules the plugin keeps that SQLite does not check are in [docs/topics/store.md](docs/topics/store.md).
 
