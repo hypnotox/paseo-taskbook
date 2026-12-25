@@ -1,0 +1,33 @@
+import { expect, it } from "vitest";
+import { boardGroups } from "../client/board-list";
+import { USER } from "../shared/tasks.ts";
+import { tempStores } from "./helpers.ts";
+
+const temp = tempStores();
+
+it("reveals completed key matches and restores the user's collapsed groups when cleared", async () => {
+  const { store, alpha: projectId } = await temp.board();
+  const closed = await store.create({ title: "Export", projectId, status: "done" }, USER);
+  const review = await store.create({ title: "Report", projectId, status: "review" }, USER);
+  const note = await store.create({ title: "Export notes", kind: "note", projectId, status: "processed" }, USER);
+  const toggled = new Set(["review"]);
+  const groups = (q: string) => boardGroups([closed, review, note], "status", q, toggled);
+  expect(groups(closed.key)).toMatchObject([{ open: true, tasks: [closed] }]);
+  expect(groups("Report")).toMatchObject([{ open: true, tasks: [review] }]);
+  expect(groups("   ")).toMatchObject([
+    { open: false, tasks: [review] },
+    { open: false, tasks: [closed] },
+  ]);
+  expect(groups("absent")).toEqual([]);
+  expect(boardGroups([note, closed], "notes", "export", toggled)).toMatchObject([{ open: true, tasks: [note] }]);
+});
+it("reveals a matching child under its closed epic and keeps orphans discoverable", async () => {
+  const { store, alpha: projectId } = await temp.board();
+  const epic = await store.create({ title: "Shipping", projectId, kind: "epic", status: "done" }, USER);
+  const child = await store.create({ title: "Label", projectId, parentId: epic.id }, USER);
+  const other = await store.create({ title: "Track", projectId, parentId: epic.id }, USER);
+  const tasks = [epic, child, other];
+  expect(boardGroups(tasks, "epic", "label", new Set())).toMatchObject([{ epic, open: true, tasks: [child] }]);
+  expect(boardGroups(tasks, "epic", "", new Set())).toMatchObject([{ epic, open: false, tasks: [child, other] }]);
+  expect(boardGroups([child], "epic", "label", new Set())).toMatchObject([{ open: true, tasks: [child] }]);
+});

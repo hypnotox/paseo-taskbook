@@ -2,10 +2,10 @@ import { useState } from "react";
 import { Text, View } from "react-native";
 import type { Project, TaskProjectId } from "../shared/projects";
 import type { Task } from "../shared/tasks";
-import { NewProjectForm } from "./project-forms";
+import { NewProjectForm, ProjectChoices } from "./project-forms";
 import { newItemStart } from "./projects";
 import { TaskEditor } from "./task-editor";
-import { Chip, Label, type Theme } from "./ui";
+import { Label, type Theme } from "./ui";
 
 interface NewItemProps {
   theme: Theme;
@@ -28,7 +28,7 @@ export function NewItemEditor({ theme, projects, projectId, note, onDone, onCanc
     // The created project is the only one, so the editor opens in it once the board has it.
     return (
       <View style={{ gap: 12 }}>
-        <Text style={{ fontSize: 13, color: theme.colors.foregroundMuted }}>Create a project first: every item belongs to one.</Text>
+        <Text style={{ fontSize: 14, color: theme.colors.foregroundMuted }}>Create a project first. Every item belongs to one.</Text>
         <NewProjectForm theme={theme} projects={projects} onCancel={onCancel} />
       </View>
     );
@@ -37,13 +37,18 @@ export function NewItemEditor({ theme, projects, projectId, note, onDone, onCanc
     return (
       <View>
         <Label theme={theme}>{`Project of the new ${note ? "note" : "task"}`}</Label>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          {start.projects.map((project) => (
-            <Chip key={project.id} theme={theme} icon="Folder" label={project.name} onPress={() => setPicked(project.id)} />
-          ))}
-        </View>
+        <ProjectChoices theme={theme} projects={start.projects} onPick={setPicked} />
       </View>
     );
   }
-  return <TaskEditor theme={theme} projects={projects} target={{ projectId: start.projectId, note }} onDone={onDone} onCancel={onCancel} />;
+  return (
+    <TaskEditor
+      theme={theme}
+      projects={projects}
+      target={{ projectId: start.projectId, note }}
+      autoFocus
+      onDone={onDone}
+      onCancel={onCancel}
+    />
+  );
 }

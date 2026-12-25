@@ -119,17 +119,14 @@ export function projectHierarchy(org: ProjectTree | null, projects: readonly Pro
   return families;
 }
 
-/** Include empty parents in the picker when they have work below them. */
+/** Any active board can receive its first item, even when it and its subtree are empty. */
 export function boardFilter(
   projects: readonly Project[],
   hierarchy: Hierarchy,
-  populated: ReadonlySet<TaskProjectId>,
   selected: TaskProjectId | null,
   includeDescendants: boolean,
 ) {
-  const choices = activeProjects(projects).filter(
-    (p) => p.id === selected || populated.has(p.id) || Array.from(hierarchy.get(p.id)?.descendants ?? []).some((id) => populated.has(id)),
-  );
+  const choices = activeProjects(projects);
   const descendants = selected ? hierarchy.get(selected)?.descendants : undefined;
   const ids = selected ? new Set([selected, ...(includeDescendants && descendants ? descendants : [])]) : null;
   return { choices, ids, descendantCount: descendants?.size ?? 0 };

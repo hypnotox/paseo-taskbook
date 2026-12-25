@@ -244,8 +244,8 @@ export function putDraft(scope: DraftScope, fields: FormFields, baseUpdatedAt: s
   void quietly("saving the draft", () => connected().rpc(draftPutRpc, { scope, fields, baseUpdatedAt }));
 }
 
-export function clearDraft(scope: DraftScope): void {
-  void quietly("clearing the draft", () => connected().rpc(draftClearRpc, { scope }));
+export function clearDraft(scope: DraftScope): Promise<void> {
+  return quietly("clearing the draft", () => connected().rpc(draftClearRpc, { scope }));
 }
 
 /**

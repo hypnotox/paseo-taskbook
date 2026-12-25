@@ -58,14 +58,14 @@ export function TaskRow({ theme, task, project, active, onOpen }: RowProps) {
   return (
     <View
       style={{
-        borderRadius: 8,
-        borderWidth: 1,
+        borderRadius: active || picking ? 8 : 0,
+        borderBottomWidth: 1,
         borderColor: active || picking ? colors.accent : colors.border,
-        backgroundColor: colors.surface1,
+        backgroundColor: active || picking ? colors.surface2 : "transparent",
         overflow: "hidden",
       }}
     >
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingRight: 8 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingRight: 4 }}>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={`${task.key}: ${task.title}`}
@@ -73,15 +73,18 @@ export function TaskRow({ theme, task, project, active, onOpen }: RowProps) {
           style={({ pressed }) => ({
             flex: 1,
             gap: 2,
-            paddingVertical: 9,
-            paddingLeft: 12,
+            paddingVertical: 11,
+            paddingLeft: 6,
             opacity: pressed ? 0.7 : 1,
           })}
         >
-          <Text style={{ fontSize: 14, fontWeight: task.kind === "epic" ? "600" : "400", color: colors.foreground }} numberOfLines={2}>
+          <Text
+            style={{ fontSize: 15, lineHeight: 20, fontWeight: task.kind === "epic" ? "600" : "400", color: colors.foreground }}
+            numberOfLines={2}
+          >
             {task.title}
           </Text>
-          <Text style={{ fontSize: 11, color: colors.foregroundMuted }} numberOfLines={1}>
+          <Text style={{ fontSize: 12, lineHeight: 17, color: colors.foregroundMuted }} numberOfLines={1}>
             {meta}
           </Text>
         </Pressable>
@@ -117,20 +120,23 @@ export function StatusBadge(props: { theme: Theme; status: ItemStatus; open: boo
       accessibilityState={onPress ? { expanded: open } : {}}
       disabled={!onPress}
       onPress={onPress}
-      style={({ pressed }) => ({
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 5,
-        paddingLeft: 8,
-        paddingRight: onPress ? 6 : 8,
-        paddingVertical: 4,
-        borderRadius: 999,
-        backgroundColor: tint(color, pressed || open ? "40" : "22"),
-      })}
+      style={({ pressed }) => ({ minHeight: 44, justifyContent: "center", opacity: pressed ? 0.7 : 1 })}
     >
-      <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: color }} />
-      <Text style={{ fontSize: 12, color: colors.foreground }}>{STATUS_LABEL[status]}</Text>
-      {onPress ? <Icon name={open ? "ChevronUp" : "ChevronDown"} size={12} color={colors.foregroundMuted} /> : null}
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 5,
+          paddingHorizontal: 8,
+          paddingVertical: 6,
+          borderRadius: 8,
+          backgroundColor: tint(color, open ? "40" : "1A"),
+        }}
+      >
+        <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: color }} />
+        <Text style={{ fontSize: 12, color: colors.foreground }}>{STATUS_LABEL[status]}</Text>
+        {onPress ? <Icon name={open ? "ChevronUp" : "ChevronDown"} size={12} color={colors.foregroundMuted} /> : null}
+      </View>
     </Pressable>
   );
 }

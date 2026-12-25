@@ -231,10 +231,19 @@ export function suggestedKey(name: string, projects: readonly Project[]): string
   return name.trim() ? suggestKey(name, takenKeys(projects, null)) : "";
 }
 
-/** True when every whitespace-separated term occurs in the project's name, its keys or a linked folder's name or root path, ignoring case. */
-export function matchesProject(project: Project, query: string): boolean {
+/** Search projects and folder choices alike, matching terms across fields in any order. */
+function matchesTerms(query: string, fields: string[]): boolean {
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
-  const folders = project.links.flatMap((link) => [link.name ?? "", link.rootPath ?? ""]);
-  const text = [project.name, project.key, ...project.formerKeys, ...folders].join("\n").toLowerCase();
+  const text = fields.join("\n").toLowerCase();
   return terms.every((term) => text.includes(term));
+}
+
+/** Match a Paseo folder by name, checkout path or the Better Projects key shown beside it. */
+export function matchesFolder(folder: PaseoProject, query: string, key = ""): boolean {
+  return matchesTerms(query, [folder.name, folder.rootPath, key]);
+}
+
+export function matchesProject(project: Project, query: string): boolean {
+  const folders = project.links.flatMap((link) => [link.name ?? "", link.rootPath ?? ""]);
+  return matchesTerms(query, [project.name, project.key, ...project.formerKeys, ...folders]);
 }

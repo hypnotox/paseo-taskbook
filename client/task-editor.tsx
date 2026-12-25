@@ -1,6 +1,6 @@
 import { Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { errorMessage } from "paseo-plugin-core";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { activeProjects, type Project, type TaskProjectId } from "../shared/projects";
 import {
@@ -15,6 +15,7 @@ import {
   keyLookup,
   parseKey,
   resolveKey,
+  STATUS_LABEL,
   sourcesOf,
   statusesOf,
   type Task,
@@ -22,7 +23,8 @@ import {
 } from "../shared/tasks";
 import { assignBlock, assigneeOf, type DialogSession, effectiveAccessIn } from "./access";
 import { AttachmentsSection } from "./attachments";
-import { type DraftSink, DraftWriter, draftScopeOf, formOf, isTask, type NewTask, restoreFrom } from "./drafts";
+import { DraftSaves, type DraftSink, DraftWriter, draftScopeOf, formOf, isTask, type NewTask, restoreFrom } from "./drafts";
+import { ProjectChoices } from "./project-forms";
 import { ReleaseConfirm, useReleaseConfirmation } from "./release-confirm";
 import {
   assignTask,
@@ -40,11 +42,15 @@ import {
 import { useAssigneeTitle } from "./task-row";
 import { Button, Chip, inputStyle, Label, StatusChip, type Theme } from "./ui";
 
+const saves = new DraftSaves();
+
 interface EditorProps {
   theme: Theme;
   projects: readonly Project[];
   /** An existing item to edit, or the start of a new one. */
   target: Task | NewTask;
+  /** Only the board's explicit New action should open the keyboard on mount. */
+  autoFocus?: boolean;
   onDone(task: Task | null): void;
   onCancel?(): void;
   /** Shown for an existing item; puts a reference to it into the agent's prompt. */
@@ -84,14 +90,17 @@ export function TaskEditor(props: EditorProps) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: keyed by the scope's id: the scope itself is a new object every render.
   useEffect(() => {
     let live = true;
-    void loadDraft(scope).then((draft) => {
-      if (live) setLoaded({ scopeId, draft });
-    });
+    void saves
+      .beforeLoad(scope)
+      .then(() => loadDraft(scope))
+      .then((draft) => {
+        if (live) setLoaded({ scopeId, draft });
+      });
     return () => {
       live = false;
     };
   }, [scopeId]);
-  if (loaded?.scopeId !== scopeId) return null;
+  if (loaded?.scopeId !== scopeId) return <Text style={{ color: props.theme.colors.foregroundMuted }}>Loading draft…</Text>;
   return <TaskForm key={scopeId} {...props} draft={loaded.draft} />;
 }
 
@@ -127,12 +136,24 @@ const schedule = (run: () => void, ms: number) => {
   return () => clearTimeout(timer);
 };
 
-function TaskForm({ theme, projects, target, onDone, onCancel, onInsert, heading, session, draft }: EditorProps & { draft: Draft | null }) {
+function TaskForm({
+  theme,
+  projects,
+  target,
+  autoFocus,
+  onDone,
+  onCancel,
+  onInsert,
+  heading,
+  session,
+  draft,
+}: EditorProps & { draft: Draft | null }) {
   const existing = isTask(target) ? target : null;
   const toast = useToast();
   const items = useItemsAround(existing);
   // Read once: the form starts from the stored item, or from a draft that differs from it.
   const [restored] = useState(() => restoreFrom(draft, target));
+  const [expanded, setExpanded] = useState(!!restored);
   const [initial] = useState(() => restored?.fields ?? formOf(target));
   const [kind, setKind] = useState<Kind>(initial.kind);
   const [title, setTitle] = useState(initial.title);
@@ -157,6 +178,14 @@ function TaskForm({ theme, projects, target, onDone, onCancel, onInsert, heading
   const [descriptionWidth, setDescriptionWidth] = useState(400);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [notice, setNotice] = useState(restored ? { taskChanged: restored.taskChanged } : null);
+  // A slow save must not close or reset a different editor opened in the meantime.
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const [writer] = useState(() => {
     const scope = draftScopeOf(target);
     const sink: DraftSink = {
@@ -187,6 +216,7 @@ function TaskForm({ theme, projects, target, onDone, onCancel, onInsert, heading
     setProjectId(fields.projectId);
     setParentId(fields.parentId);
     setNotice(null);
+    setExpanded(false);
     writer.rebase(fields, isTask(stored) ? stored.updatedAt : null);
   };
 
@@ -205,24 +235,28 @@ function TaskForm({ theme, projects, target, onDone, onCancel, onInsert, heading
     if (!title.trim() || saving) return;
     const fields = { kind, title, description, status, projectId, parentId: kind === "task" ? parentId : null };
     // The store's refusal, worded as a failed save.
-    const saved = <T,>(write: Promise<T>) =>
-      write.catch((err: unknown) => {
-        throw new Error(`Saving failed: ${errorMessage(err)}`);
-      });
+    const saved = <T,>(write: () => Promise<T>) =>
+      saves
+        .run(draftScopeOf(target), async () => {
+          const result = await write();
+          await writer.finish();
+          return result;
+        })
+        .catch((err: unknown) => {
+          throw new Error(`Saving failed: ${errorMessage(err)}`);
+        });
     if (!existing) {
       void confirmation.write(async () => {
-        const task = await saved(createTask(fields));
-        writer.finish();
+        const task = await saved(() => createTask(fields));
         toast.show(`Added ${task.key}`, { variant: "success" });
-        onDone(task);
+        if (mounted.current) onDone(task);
       });
       return;
     }
     const commit = async () => {
-      const outcome = await saved(updateTask(existing.id, fields));
-      writer.finish();
+      const outcome = await saved(() => updateTask(existing.id, fields));
       confirmation.report(`Saved ${outcome.task.key}`, outcome);
-      onDone(outcome.task);
+      if (mounted.current) onDone(outcome.task);
     };
     // Moving a held item can take it out of its holder's access, which releases it: ask first.
     const moves = existing.assignee !== null && projectId !== existing.projectId;
@@ -234,16 +268,31 @@ function TaskForm({ theme, projects, target, onDone, onCancel, onInsert, heading
     if (!confirmDelete) return setConfirmDelete(true);
     deleteTask(existing.id)
       .then(() => {
-        writer.finish();
+        void writer.finish();
         toast.show(`Deleted ${existing.key}`);
-        onDone(null);
+        if (mounted.current) onDone(null);
       })
       .catch((err: unknown) => toast.error(`Deleting failed: ${errorMessage(err)}`));
   };
 
   const sources = existing ? sourcesOf(existing, items) : [];
+  const destination = projects.find((project) => project.id === projectId);
+  const titleField = (
+    <TextInput
+      autoFocus={autoFocus}
+      accessibilityLabel={`${kind} title`}
+      value={title}
+      editable={!!existing || !saving}
+      onChangeText={setTitle}
+      placeholder={kind === "note" ? "What's on your mind?" : kind === "epic" ? "Epic title" : "Task title"}
+      placeholderTextColor={theme.colors.foregroundMuted}
+      onSubmitEditing={save}
+      returnKeyType="done"
+      style={[inputStyle(theme), existing ? null : { flex: 1, minWidth: 0 }]}
+    />
+  );
   return (
-    <View style={{ gap: 14 }}>
+    <View style={{ gap: 10 }} pointerEvents={!existing && saving ? "none" : "auto"}>
       {notice ? (
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
           <Text style={{ fontSize: 12, color: theme.colors.foregroundMuted, flexShrink: 1 }}>
@@ -254,90 +303,95 @@ function TaskForm({ theme, projects, target, onDone, onCancel, onInsert, heading
           <Button theme={theme} icon="RotateCcw" label="Discard" onPress={() => showStored(target)} />
         </View>
       ) : null}
-      {kind === "note" ? null : (
-        <View style={{ flexDirection: "row", gap: 6 }}>
-          <Chip theme={theme} icon="SquareCheckBig" label="Task" selected={kind === "task"} onPress={() => changeKind("task")} />
-          <Chip theme={theme} icon="Layers" label="Epic" selected={kind === "epic"} onPress={() => changeKind("epic")} />
-        </View>
-      )}
-      <View>
-        <Label theme={theme}>{heading ?? "Title"}</Label>
-        <TextInput
-          autoFocus={!existing}
-          value={title}
-          onChangeText={setTitle}
-          placeholder={kind === "note" ? "What's on your mind" : "Title"}
-          placeholderTextColor={theme.colors.foregroundMuted}
-          onSubmitEditing={save}
-          returnKeyType="done"
-          style={inputStyle(theme)}
-        />
-      </View>
-      <View>
-        <Label theme={theme}>Description</Label>
-        <TextInput
-          value={description}
-          onChangeText={setDescription}
-          placeholder="Details, context, ideas (Markdown)"
-          placeholderTextColor={theme.colors.foregroundMuted}
-          multiline
-          // Grows with the text, then scrolls inside. The width does not depend on the height.
-          onLayout={(event) => setDescriptionWidth(event.nativeEvent.layout.width)}
-          style={[inputStyle(theme, true), { height: descriptionHeight(description, descriptionWidth), lineHeight: LINE_HEIGHT }]}
-        />
-      </View>
-      <AttachmentsSection theme={theme} task={existing ? (items.find((item) => item.id === existing.id) ?? existing) : null} />
-      <View>
-        <Label theme={theme}>Status</Label>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          {statusesOf(kind).map((s) => (
-            <StatusChip key={s} theme={theme} status={s} selected={status === s} onPress={() => setStatus(s)} />
-          ))}
-        </View>
-      </View>
-      <ProjectPicker theme={theme} projects={projects} value={projectId} onChange={changeProject} />
-      {kind === "task" ? (
-        <EpicPicker
-          theme={theme}
-          items={items}
-          selfId={existing?.id ?? null}
-          projectId={projectId}
-          value={parentId}
-          onChange={setParentId}
-        />
+      {!existing ? (
+        <>
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            {titleField}
+            <Button theme={theme} kind="primary" icon="Plus" label="Add" onPress={save} disabled={!title.trim() || saving} />
+          </View>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <Text style={{ flex: 1, minWidth: 100, fontSize: 14, color: theme.colors.foregroundMuted }}>
+              {`${destination?.name ?? "Unknown project"} · ${kind === "epic" ? "Epic · " : ""}${STATUS_LABEL[status]}`}
+            </Text>
+            <Button theme={theme} icon={expanded ? "ChevronUp" : "ChevronDown"} label="Details" onPress={() => setExpanded(!expanded)} />
+            {onCancel ? <Button theme={theme} label="Cancel" onPress={onCancel} /> : null}
+          </View>
+        </>
       ) : null}
-      {existing?.kind === "epic" ? <EpicProgress theme={theme} epic={existing} /> : null}
-      {existing?.kind === "note" ? <ProducedLinks theme={theme} note={existing} items={items} /> : null}
-      {sources.length > 0 ? (
-        <Text style={{ fontSize: 12, color: theme.colors.foregroundMuted }}>
-          {`From note ${sources.map((note) => note.key).join(", ")}`}
-        </Text>
+      {existing || expanded ? (
+        <>
+          {kind === "note" ? null : (
+            <View style={{ flexDirection: "row", gap: 8 }}>
+              <Chip theme={theme} icon="SquareCheckBig" label="Task" selected={kind === "task"} onPress={() => changeKind("task")} />
+              <Chip theme={theme} icon="Layers" label="Epic" selected={kind === "epic"} onPress={() => changeKind("epic")} />
+            </View>
+          )}
+          {existing ? (
+            <View>
+              <Label theme={theme}>{heading ?? "Title"}</Label>
+              {titleField}
+            </View>
+          ) : null}
+          <View>
+            <Label theme={theme}>Description</Label>
+            <TextInput
+              value={description}
+              onChangeText={setDescription}
+              placeholder="Details, context, ideas (Markdown)"
+              placeholderTextColor={theme.colors.foregroundMuted}
+              multiline
+              // Grows with the text, then scrolls inside. The width does not depend on the height.
+              onLayout={(event) => setDescriptionWidth(event.nativeEvent.layout.width)}
+              style={[inputStyle(theme, true), { height: descriptionHeight(description, descriptionWidth), lineHeight: LINE_HEIGHT }]}
+            />
+          </View>
+          <AttachmentsSection theme={theme} task={existing ? (items.find((item) => item.id === existing.id) ?? existing) : null} />
+          <View>
+            <Label theme={theme}>Status</Label>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+              {statusesOf(kind).map((s) => (
+                <StatusChip key={s} theme={theme} status={s} selected={status === s} onPress={() => setStatus(s)} />
+              ))}
+            </View>
+          </View>
+          <ProjectPicker theme={theme} projects={projects} value={projectId} onChange={changeProject} />
+          {kind === "task" ? (
+            <EpicPicker
+              theme={theme}
+              items={items}
+              selfId={existing?.id ?? null}
+              projectId={projectId}
+              value={parentId}
+              onChange={setParentId}
+            />
+          ) : null}
+        </>
       ) : null}
-      {existing ? <AssigneeLine theme={theme} task={existing} session={session} /> : null}
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
-        <Button
-          theme={theme}
-          kind="primary"
-          icon="Check"
-          label={existing ? "Save" : `Add ${kind}`}
-          disabled={!title.trim() || saving}
-          onPress={save}
-        />
-        {onCancel ? <Button theme={theme} label="Cancel" onPress={onCancel} /> : null}
-        <View style={{ flex: 1 }} />
-        {existing && onInsert ? (
-          <Button theme={theme} icon="TextCursorInput" label="Insert in prompt" onPress={() => onInsert(existing)} />
-        ) : null}
-        {existing ? (
-          <Button
-            theme={theme}
-            kind={confirmDelete ? "danger" : "plain"}
-            icon="Trash2"
-            label={confirmDelete ? "Really delete?" : "Delete"}
-            onPress={remove}
-          />
-        ) : null}
-      </View>
+      {existing ? (
+        <>
+          {existing.kind === "epic" ? <EpicProgress theme={theme} epic={existing} /> : null}
+          {existing.kind === "note" ? <ProducedLinks theme={theme} note={existing} items={items} /> : null}
+          {sources.length > 0 ? (
+            <Text style={{ fontSize: 12, color: theme.colors.foregroundMuted }}>
+              {`From note ${sources.map((note) => note.key).join(", ")}`}
+            </Text>
+          ) : null}
+          <AssigneeLine theme={theme} task={existing} session={session} />
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+            <Button theme={theme} kind="primary" icon="Check" label="Save" disabled={!title.trim() || saving} onPress={save} />
+            {onCancel ? <Button theme={theme} label="Cancel" onPress={onCancel} /> : null}
+            <View style={{ flex: 1 }} />
+            {onInsert ? <Button theme={theme} icon="TextCursorInput" label="Insert in prompt" onPress={() => onInsert(existing)} /> : null}
+            <Button
+              theme={theme}
+              kind={confirmDelete ? "danger" : "plain"}
+              icon="Trash2"
+              label={confirmDelete ? "Really delete?" : "Delete"}
+              onPress={remove}
+            />
+          </View>
+        </>
+      ) : null}
       <ReleaseConfirm theme={theme} confirmation={confirmation} />
       {existing ? <History theme={theme} task={existing} items={items} session={session} /> : null}
     </View>
@@ -619,42 +673,22 @@ function ProjectPicker(props: {
 }) {
   const { theme, value, onChange } = props;
   const [open, setOpen] = useState(false);
-  const [filter, setFilter] = useState("");
   const current = props.projects.find((p) => p.id === value)?.name ?? "Unknown project";
-  const projects = useMemo(() => activeProjects(props.projects), [props.projects]);
-  const shown = useMemo(() => {
-    const lower = filter.trim().toLowerCase();
-    return lower ? projects.filter((p) => p.name.toLowerCase().includes(lower)) : projects;
-  }, [projects, filter]);
+  const projects = activeProjects(props.projects);
   const pick = (projectId: TaskProjectId) => {
     onChange(projectId);
     setOpen(false);
-    setFilter("");
   };
   return (
     <View>
       <Label theme={theme}>Project</Label>
-      <View style={{ flexDirection: "row", gap: 6, alignItems: "center" }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
         <Chip theme={theme} icon="Folder" label={current} selected onPress={() => setOpen(!open)} />
         <Text style={{ fontSize: 12, color: theme.colors.foregroundMuted }}>{open ? "pick one below" : "change"}</Text>
       </View>
       {open ? (
         <View style={{ gap: 8, marginTop: 8 }}>
-          {projects.length > 8 ? (
-            <TextInput
-              value={filter}
-              onChangeText={setFilter}
-              placeholder="Filter projects"
-              placeholderTextColor={theme.colors.foregroundMuted}
-              autoCapitalize="none"
-              style={inputStyle(theme)}
-            />
-          ) : null}
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-            {shown.map((p) => (
-              <Chip key={p.id} theme={theme} label={p.name} selected={value === p.id} onPress={() => pick(p.id)} />
-            ))}
-          </View>
+          <ProjectChoices theme={theme} projects={projects} selected={value} onPick={pick} />
         </View>
       ) : null}
     </View>

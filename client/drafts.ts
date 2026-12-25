@@ -61,7 +61,7 @@ const DRAFT_DELAY_MS = 500;
 /** Where one editor's draft goes; errors are the sink's to report. */
 export interface DraftSink {
   put(fields: FormFields, baseUpdatedAt: string | null): void;
-  clear(): void;
+  clear(): void | Promise<void>;
 }
 
 /** Runs `run` after `ms`; the returned function cancels it. */
@@ -112,7 +112,7 @@ export class DraftWriter {
     const fields = this.pending;
     this.drop();
     if (this.finished || !fields) return;
-    if (sameFields(fields, this.base)) this.sink.clear();
+    if (sameFields(fields, this.base)) void this.sink.clear();
     else this.sink.put(fields, this.baseUpdatedAt);
   }
 
@@ -120,7 +120,7 @@ export class DraftWriter {
   discard(): void {
     if (this.finished) return;
     this.drop();
-    this.sink.clear();
+    void this.sink.clear();
   }
 
   /** The form now shows `base` from the store (Discard): clears the draft. */
@@ -132,14 +132,43 @@ export class DraftWriter {
   }
 
   /** The edits were saved or the task deleted: clears the draft and stops writing. */
-  finish(): void {
-    this.discard();
+  async finish(): Promise<void> {
+    if (this.finished) return;
+    this.drop();
     this.finished = true;
+    await this.sink.clear();
   }
 
   private drop(): void {
     this.cancel?.();
     this.cancel = null;
     this.pending = null;
+  }
+}
+
+/** A reopened editor must wait for an earlier save's draft clear. Other scopes stay independent. */
+export class DraftSaves {
+  private readonly pending = new Map<string, Promise<void>>();
+
+  async run<T>(scope: DraftScope, save: () => Promise<T>): Promise<T> {
+    const key = JSON.stringify(scope);
+    const previous = this.pending.get(key);
+    const result = previous ? previous.then(save) : save();
+    // Only the submitter handles errors. A failed save leaves the draft available for retry.
+    const settled = result.then(
+      () => {},
+      () => {},
+    );
+    this.pending.set(key, settled);
+    try {
+      return await result;
+    } finally {
+      if (this.pending.get(key) === settled) this.pending.delete(key);
+    }
+  }
+
+  async beforeLoad(scope: DraftScope): Promise<void> {
+    const key = JSON.stringify(scope);
+    while (this.pending.has(key)) await this.pending.get(key);
   }
 }

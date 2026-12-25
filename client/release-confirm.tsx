@@ -48,6 +48,8 @@ export function useReleaseConfirmation(revision?: unknown): ReleaseConfirmation 
     () => new ReleaseConfirmationController(previewRelease, (msg) => errorRef.current(msg), setSnapshot, revision),
   );
   useEffect(() => controller.sync(revision), [controller, revision]);
+  // A dismissed form must not commit when a pending preview comes back empty.
+  useEffect(() => () => controller.cancel(), [controller]);
   const { pending, busy } = controller.snapshot(revision);
   return {
     pending,

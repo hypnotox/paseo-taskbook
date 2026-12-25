@@ -107,12 +107,13 @@ describe("board families", () => {
     const { store, alpha, beta, gamma, inbox } = await temp.board();
     const projects = await store.projects();
     const tree = projectHierarchy(org, projects);
-    const populated = new Set([gamma, inbox]);
-    const all = boardFilter(projects, tree, populated, null, false);
+    const withArchive = projects.map((p) => (p.id === beta ? { ...p, archivedAt: "2026-03-04" } : p));
+    expect(boardFilter(withArchive, new Map(), null, false).choices.map((p) => p.id)).toEqual([alpha, gamma, inbox]);
+    const all = boardFilter(projects, tree, null, false);
     expect(all.choices.map((p) => p.id)).toEqual([alpha, beta, gamma, inbox]);
     expect(all.ids).toBeNull();
-    expect(boardFilter(projects, tree, populated, alpha, false).ids).toEqual(new Set([alpha]));
-    expect(boardFilter(projects, tree, populated, alpha, true).ids).toEqual(new Set([alpha, beta, gamma]));
-    expect(boardFilter(projects, new Map(), populated, alpha, true).ids).toEqual(new Set([alpha]));
+    expect(boardFilter(projects, tree, alpha, false).ids).toEqual(new Set([alpha]));
+    expect(boardFilter(projects, tree, alpha, true).ids).toEqual(new Set([alpha, beta, gamma]));
+    expect(boardFilter(projects, new Map(), alpha, true).ids).toEqual(new Set([alpha]));
   });
 });

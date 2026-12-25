@@ -1,11 +1,11 @@
-import { TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { errorMessage } from "paseo-plugin-core";
 import { useState } from "react";
-import { Text, View } from "react-native";
-import { activeProjects, nameProblem, type PaseoProject, type PaseoProjectId, type Project } from "../shared/projects";
+import { Pressable, Text, View } from "react-native";
+import { activeProjects, nameProblem, type PaseoProject, type PaseoProjectId, type Project, type TaskProjectId } from "../shared/projects";
 import { cleanKey, formatKey } from "../shared/tasks";
 import { type KeyHint, keyHint, projectKeyInput, useBetterProjects } from "./better-projects";
-import { suggestedKey } from "./projects";
+import { matchesFolder, matchesProject, suggestedKey } from "./projects";
 import { ReleaseConfirm, useReleaseConfirmation } from "./release-confirm";
 import { createProject, linkProject, restoreProject } from "./store";
 import { Button, Chip, inputStyle, Label, type Theme } from "./ui";
@@ -21,6 +21,80 @@ export interface LinkableFolder {
   rootPath: string | null;
   /** The archived project the folder is linked to; null for a folder without a link. */
   archived: Project | null;
+}
+
+/** Keep the field available to clear a search even if the list shrinks after a refresh. */
+export function ChoiceSearch({
+  theme,
+  count,
+  query,
+  onChange,
+  placeholder,
+}: {
+  theme: Theme;
+  count: number;
+  query: string;
+  onChange(value: string): void;
+  placeholder: string;
+}) {
+  if (count <= 4 && !query) return null;
+  return (
+    <TextInput
+      value={query}
+      onChangeText={onChange}
+      placeholder={placeholder}
+      accessibilityLabel={placeholder}
+      autoCapitalize="none"
+      autoCorrect={false}
+      placeholderTextColor={theme.colors.foregroundMuted}
+      style={inputStyle(theme)}
+    />
+  );
+}
+
+/** Show the path in both pickers, since several checkouts can share a name and a key. */
+export function FolderChoice({
+  theme,
+  folder,
+  hint,
+  warning,
+  disabled,
+  onPress,
+}: {
+  theme: Theme;
+  folder: PaseoProject;
+  hint?: string | undefined;
+  warning?: string | null;
+  disabled: boolean;
+  onPress(): void;
+}) {
+  const { colors } = theme;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      disabled={disabled}
+      accessibilityState={{ disabled }}
+      onPress={onPress}
+      style={({ pressed }) => ({
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 10,
+        paddingVertical: 10,
+        borderTopWidth: 1,
+        borderColor: colors.border,
+        backgroundColor: pressed ? colors.surface2 : colors.surface1,
+        opacity: disabled ? 0.5 : 1,
+      })}
+    >
+      <Icon name={warning ? "TriangleAlert" : "Folder"} size={16} color={warning ? colors.statusWarning : colors.foregroundMuted} />
+      <View style={{ flex: 1, gap: 4 }}>
+        <Text style={{ fontSize: 14, fontWeight: "600", color: colors.foreground }}>{folder.name}</Text>
+        <Text style={{ fontSize: 14, color: colors.foregroundMuted }}>{folder.rootPath}</Text>
+        {hint ? <Text style={{ fontSize: 14, color: colors.accent }}>{hint}</Text> : null}
+        {warning ? <Text style={{ fontSize: 14, color: colors.foreground }}>{warning}</Text> : null}
+      </View>
+    </Pressable>
+  );
 }
 
 interface NewProjectProps {
@@ -49,6 +123,8 @@ export function NewProjectForm({
 }: NewProjectProps) {
   const { colors } = theme;
   const [chosen, setChosen] = useState<PaseoProjectId | null>(null);
+  const [query, setQuery] = useState("");
+  const shown = sources.filter(({ folder, hint }) => matchesFolder(folder, query, hint.key));
   const source = sources.find((s) => s.folder.id === chosen);
   const paseoProjectId = fixed?.paseoProjectId ?? source?.folder.id;
   const hint = source?.hint ?? fixedHint;
@@ -70,7 +146,7 @@ export function NewProjectForm({
         : null;
   // An emptied key field asks for the suggestion again.
   const key = cleanKey(typedKey?.trim() ? typedKey : suggestion);
-  const muted = { fontSize: 12, color: colors.foregroundMuted };
+  const muted = { fontSize: 14, color: colors.foregroundMuted };
 
   // Linking the folder gives its sessions another own project, which can release items they hold.
   const create = () => {
@@ -103,7 +179,7 @@ export function NewProjectForm({
           returnKeyType="done"
           style={inputStyle(theme)}
         />
-        {problem ? <Text style={{ fontSize: 12, color: colors.statusDanger, marginTop: 6 }}>{problem}</Text> : null}
+        {problem ? <Text style={{ fontSize: 14, color: colors.statusDanger, marginTop: 6 }}>{problem}</Text> : null}
       </View>
       <View>
         <Label theme={theme}>{hint && !hint.owner && !typedKey?.trim() ? "Key from Better Projects" : "Key"}</Label>
@@ -142,22 +218,23 @@ export function NewProjectForm({
         {onCancel ? <Button theme={theme} label="Cancel" onPress={onCancel} /> : null}
       </View>
       {!chosen && !name && !typedKey && sources.length ? (
-        <View>
+        <View style={{ gap: 8 }}>
           <Label theme={theme}>Or start from Better Projects</Label>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-            {sources.map(({ folder, hint }) => (
-              <Chip
-                key={folder.id}
-                theme={theme}
-                icon="Link"
-                label={`${folder.name} · ${hint.key}`}
-                onPress={() => {
-                  setChosen(folder.id);
-                  setName(folder.name);
-                }}
-              />
-            ))}
-          </View>
+          <ChoiceSearch theme={theme} count={sources.length} query={query} onChange={setQuery} placeholder="Search folders or keys" />
+          {shown.length === 0 ? <Text style={muted}>No matching folders.</Text> : null}
+          {shown.map(({ folder, hint }) => (
+            <FolderChoice
+              key={folder.id}
+              theme={theme}
+              folder={folder}
+              hint={`Suggested key · ${hint.key}`}
+              disabled={saving}
+              onPress={() => {
+                setChosen(folder.id);
+                setName(folder.name);
+              }}
+            />
+          ))}
         </View>
       ) : null}
       <ReleaseConfirm theme={theme} confirmation={confirmation} />
@@ -187,13 +264,16 @@ export function LinkFolder({
   const toast = useToast();
   // An archived project takes no folder; every project still counts for a new one's name and key.
   const choices = activeProjects(projects);
+  const [query, setQuery] = useState("");
   const hint = keyHint(useBetterProjects(hostId), folder.paseoProjectId, projects);
   const match = hint?.owner?.archivedAt === null ? hint.owner : null;
   // Beside Restore, the new-project form opens only when asked for.
   const [creating, setCreating] = useState(choices.length === 0 && folder.archived === null);
-  const confirmation = useReleaseConfirmation(JSON.stringify({ paseoProjectId: folder.paseoProjectId, creating }));
+  const confirmation = useReleaseConfirmation(JSON.stringify({ paseoProjectId: folder.paseoProjectId, creating, query }));
+  const others = choices.filter((project) => project.id !== match?.id);
+  const shown = others.filter((project) => matchesProject(project, query));
   const [restoring, setRestoring] = useState(false);
-  const muted = { fontSize: 12, color: colors.foregroundMuted };
+  const muted = { fontSize: 14, color: colors.foregroundMuted };
   const { archived } = folder;
   const where = folder.rootPath ?? (folder.name || "This folder");
 
@@ -233,7 +313,7 @@ export function LinkFolder({
           />
         </View>
       ) : null}
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         <Chip
           theme={theme}
           icon="Link"
@@ -252,30 +332,85 @@ export function LinkFolder({
       ) : (
         <View>
           {match && hint ? (
-            <View style={{ gap: 6, marginBottom: 10 }}>
+            <View style={{ gap: 8, marginBottom: 10 }}>
               <Label theme={theme}>{`Matches Better Projects ${hint.key}${match.key !== hint.key ? " (former key)" : ""}`}</Label>
               <View style={{ flexDirection: "row" }}>
                 <Chip theme={theme} icon="Link" label={`Link to ${match.name} · ${match.key}`} onPress={() => link(match)} />
               </View>
             </View>
           ) : null}
-          {choices.length > (match ? 1 : 0) ? <Label theme={theme}>{match ? "Other projects" : "Project for this folder"}</Label> : null}
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-            {choices
-              .filter((project) => project.id !== match?.id)
-              .map((project) => (
-                <Chip
-                  key={project.id}
-                  theme={theme}
-                  icon="Folder"
-                  label={`${project.name} · ${project.key}`}
-                  onPress={() => link(project)}
-                />
-              ))}
-          </View>
+          {others.length ? (
+            <View style={{ gap: 8 }}>
+              <Label theme={theme}>{match ? "Other projects" : "Project for this folder"}</Label>
+              <ChoiceSearch theme={theme} count={others.length} query={query} onChange={setQuery} placeholder="Search projects" />
+              {shown.length === 0 ? <Text style={muted}>No matching projects.</Text> : null}
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                {shown.map((project) => (
+                  <Chip
+                    key={project.id}
+                    theme={theme}
+                    icon="Folder"
+                    label={`${project.name} · ${project.key}`}
+                    onPress={() => link(project)}
+                  />
+                ))}
+              </View>
+            </View>
+          ) : null}
           <ReleaseConfirm theme={theme} confirmation={confirmation} />
         </View>
       )}
+    </View>
+  );
+}
+
+/** One picker for filtering the board, choosing where to create, and moving an item. */
+export function ProjectChoices({
+  theme,
+  projects,
+  selected,
+  onPick,
+  onAll,
+}: {
+  theme: Theme;
+  projects: readonly Project[];
+  selected?: TaskProjectId | undefined;
+  onPick(id: TaskProjectId): void;
+  onAll?: () => void;
+}) {
+  const { colors } = theme;
+  const [query, setQuery] = useState("");
+  const shown = projects.filter((p) => matchesProject(p, query));
+  return (
+    <View style={{ gap: 4 }}>
+      <ChoiceSearch theme={theme} count={projects.length} query={query} onChange={setQuery} placeholder="Find by name, key or folder" />
+      {(onAll ? [null, ...shown] : shown).map((project) => {
+        const checked = project?.id === selected;
+        return (
+          <Pressable
+            key={project?.id ?? "all"}
+            accessibilityRole="button"
+            accessibilityState={{ selected: checked }}
+            onPress={() => (project ? onPick(project.id) : onAll?.())}
+            style={({ pressed }) => ({
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 10,
+              minHeight: 44,
+              padding: 10,
+              borderRadius: 8,
+              backgroundColor: checked || pressed ? colors.surface2 : "transparent",
+            })}
+          >
+            <Text style={{ flex: 1, fontSize: 15, color: colors.foreground, fontWeight: checked ? "600" : "400" }}>
+              {project?.name ?? "All projects"}
+            </Text>
+            {project ? <Text style={{ fontSize: 12, color: colors.foregroundMuted }}>{project.key}</Text> : null}
+            {checked ? <Icon name="Check" size={16} color={colors.accent} /> : null}
+          </Pressable>
+        );
+      })}
+      {!shown.length && query.trim() ? <Text style={{ fontSize: 14, color: colors.foregroundMuted }}>No matching projects</Text> : null}
     </View>
   );
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DraftWriter, draftScopeOf, formOf, restoreFrom, type Schedule } from "../client/drafts.ts";
+import { DraftSaves, DraftWriter, draftScopeOf, formOf, restoreFrom, type Schedule } from "../client/drafts.ts";
 import { taskProjectIdSchema } from "../shared/projects.ts";
 import type { Draft, FormFields } from "../shared/tasks.ts";
 import { USER } from "../shared/tasks.ts";
@@ -113,11 +113,20 @@ describe("the editor's draft writer", () => {
       };
     };
     const base = fields("stored");
-    const draftWriter = new DraftWriter({ put: (put) => calls.push(`put ${put.title}`), clear: () => calls.push("clear") }, schedule, {
-      base,
-      baseUpdatedAt: "t0",
-      current: base,
-    });
+    const draftWriter = new DraftWriter(
+      {
+        put: (put) => calls.push(`put ${put.title}`),
+        clear: () => {
+          calls.push("clear");
+        },
+      },
+      schedule,
+      {
+        base,
+        baseUpdatedAt: "t0",
+        current: base,
+      },
+    );
     const elapse = () => {
       const run = pending;
       pending = null;
@@ -152,10 +161,10 @@ describe("the editor's draft writer", () => {
     expect(calls).toEqual(["put typed"]);
   });
 
-  it("clears on Save, Delete and Discard, and nothing writes the draft back after Save or Delete", () => {
+  it("clears on Save, Delete and Discard, and nothing writes the draft back after Save or Delete", async () => {
     const saved = writer();
     saved.draftWriter.edit(fields("typed"));
-    saved.draftWriter.finish();
+    await saved.draftWriter.finish();
     saved.draftWriter.edit(fields("more"));
     saved.draftWriter.flush();
     saved.elapse();
@@ -176,4 +185,57 @@ describe("the editor's draft writer", () => {
     rebased.draftWriter.flush();
     expect(rebased.calls).toEqual(["clear"]);
   });
+});
+
+it("waits for the previous editor to finish clearing the same draft before reopening it", async () => {
+  const saves = new DraftSaves();
+  const scope = draftScopeOf({ projectId: PROJECT });
+  const note = draftScopeOf({ projectId: PROJECT, note: true });
+  let stored = "first";
+  let finish = () => {};
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const save = saves.run(scope, async () => {
+    await pending;
+    stored = "";
+  });
+  const reopen = saves.beforeLoad(scope).then(() => {
+    stored = "second";
+  });
+  await saves.beforeLoad(note);
+  expect(stored).toBe("first");
+  finish();
+  await Promise.all([save, reopen]);
+  expect(stored).toBe("second");
+});
+
+it("allows retry with the previous draft after a failed save", async () => {
+  const saves = new DraftSaves();
+  const scope = draftScopeOf({ projectId: PROJECT });
+  const failed = saves.run(scope, async () => {
+    throw new Error("offline");
+  });
+  const reopen = saves.beforeLoad(scope);
+  await expect(failed).rejects.toThrow("offline");
+  await reopen;
+  await expect(saves.run(scope, async () => 1)).resolves.toBe(1);
+});
+
+it("keeps a save pending until the daemon has answered the draft clear", async () => {
+  const base = fields("");
+  let acknowledge = () => {};
+  const pending = new Promise<void>((resolve) => {
+    acknowledge = resolve;
+  });
+  const writer = new DraftWriter({ put: () => {}, clear: () => pending }, () => () => {}, { base, current: base, baseUpdatedAt: null });
+  let finished = false;
+  const saving = Promise.resolve(writer.finish()).then(() => {
+    finished = true;
+  });
+  await Promise.resolve();
+  expect(finished).toBe(false);
+  acknowledge();
+  await saving;
+  expect(finished).toBe(true);
 });

@@ -1,12 +1,14 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
-import { Icon, Modal, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { Icon, Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { errorMessage } from "paseo-plugin-core";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ScrollView as NativeScroll, Pressable, Text, View } from "react-native";
 import { type TaskProjectId, taskProjectIdSchema } from "../shared/projects";
-import { type ItemStatus, isUnfinished, KIND_LABEL, matchesText, STATUS_LABEL, type Task } from "../shared/tasks";
+import { isUnfinished, type Task } from "../shared/tasks";
 import { type ArchivedItems, useArchived } from "./archived";
 import { boardFilter, projectHierarchy, useBetterProjects } from "./better-projects";
+import { boardGroups } from "./board-list";
+import { BoardToolbar, type BoardView } from "./board-toolbar";
 import { openItemFate } from "./item-archive";
 import { NewItemEditor } from "./new-item";
 import { existingProject } from "./projects";
@@ -14,7 +16,7 @@ import { ProjectsView } from "./projects-view";
 import { getTask, useBoard } from "./store";
 import { TaskRow } from "./task-row";
 import { TaskPanel } from "./task-view";
-import { Button, Chip, inputStyle, statusColor, type Theme } from "./ui";
+import { Button, statusColor, type Theme } from "./ui";
 
 export const BOARD_SCREEN = "board";
 
@@ -24,7 +26,7 @@ export const BOARD_SCREEN = "board";
  * note, for the Command Center's New note. The `archived` view lists archived items of every kind,
  * loaded from the daemon on demand; the `projects` view lists the projects themselves.
  */
-type BoardView = "tasks" | "notes" | "archived" | "projects";
+
 /** A new item to compose: in the filtered project, or in one the user picks first when there is no filter. */
 interface NewItem {
   projectId: TaskProjectId | null;
@@ -33,36 +35,29 @@ interface NewItem {
 
 /** A screen param as a project id; null when the param is absent. */
 const projectParam = (param: string | undefined): TaskProjectId | null => (param ? taskProjectIdSchema.parse(param) : null);
-type Grouping = "status" | "epic";
-
-/** Task sections top to bottom: what waits for the user, then current work. */
-const TASK_SECTIONS: readonly ItemStatus[] = ["review", "in_progress", "todo", "backlog", "done", "cancelled"];
-const NOTE_SECTIONS: readonly ItemStatus[] = ["open", "processed", "discarded"];
-/** Sections that start collapsed: finished work and notes dealt with. */
-const CLOSED_AT_START: readonly ItemStatus[] = ["done", "cancelled", "processed", "discarded"];
-const SEARCH_PLACEHOLDER: Readonly<Record<BoardView, string>> = {
-  tasks: "Search tasks",
-  notes: "Search notes",
-  archived: "Search the archive",
-  projects: "Search projects",
-};
-/** Keeps rows readable on wide windows. */
-const MAX_WIDTH = 860;
-/** The collapse chevron beside an epic; its tasks are indented by as much. */
-const CHEVRON = 22;
-
-const byStatusOrder = (a: Task, b: Task) => TASK_SECTIONS.indexOf(a.status) - TASK_SECTIONS.indexOf(b.status);
+const CHEVRON = 36;
+const MAX_WIDTH = 980;
+const SPLIT_WIDTH = 940;
 
 export function BoardScreen({ theme, host, layout, params }: PluginScreenProps) {
   const board = useBoard();
   const tree = useBetterProjects(host.id);
   const hierarchy = useMemo(() => projectHierarchy(tree, board.projects), [tree, board.projects]);
   const [includeFor, setIncludeFor] = useState<TaskProjectId | null>(null);
-  // The project asked for, by param or chip. The filter is `filtered`: an id that names no project filters nothing.
+  // The project asked for, by param or picker. The filter is `filtered`: an id that names no project filters nothing.
   const [wanted, setWanted] = useState<TaskProjectId | null>(projectParam(params.project));
   const [view, setView] = useState<BoardView>(params.view === "notes" ? "notes" : "tasks");
-  const [grouping, setGrouping] = useState<Grouping>("status");
-  const [query, setQuery] = useState("");
+  const [byEpic, setByEpic] = useState(false);
+  const [queries, setQueries] = useState<Record<BoardView, string>>({ tasks: "", notes: "", projects: "", archived: "" });
+  const query = queries[view];
+  const [width, setWidth] = useState(0);
+  const [focused, setFocused] = useState(false);
+  const list = useRef<NativeScroll>(null);
+  const detail = useRef<NativeScroll>(null);
+  const focusPanel = useCallback((active: boolean) => {
+    setFocused(active);
+    detail.current?.scrollTo({ y: 0, animated: false });
+  }, []);
   // Sections the user opened or closed, against their default.
   const [toggled, setToggled] = useState<ReadonlySet<string>>(new Set());
   const [editing, setEditing] = useState<Task | NewItem | null>(null);
@@ -91,22 +86,30 @@ export function BoardScreen({ theme, host, layout, params }: PluginScreenProps) 
 
   const combined = project !== null && includeFor === project;
   const { choices, ids, descendantCount } = useMemo(
-    () => boardFilter(board.projects, hierarchy, new Set(board.tasks.map((t) => t.projectId)), project, combined),
-    [board.tasks, board.projects, hierarchy, project, combined],
+    () => boardFilter(board.projects, hierarchy, project, combined),
+    [board.projects, hierarchy, project, combined],
   );
-  // Archive pages use their own single-project filter. The Notes badge always reflects the active board.
-  const projectChips = view === "archived" ? board.projects.filter((p) => p.id === project || archived.projectIds.includes(p.id)) : choices;
   const inProject = useMemo(() => (ids ? board.tasks.filter((t) => ids.has(t.projectId)) : board.tasks), [board.tasks, ids]);
-  const ofView = useMemo(() => inProject.filter((t) => (view === "notes" ? t.kind === "note" : t.kind !== "note")), [inProject, view]);
-  const shown = useMemo(() => ofView.filter((t) => matchesText(t, query)), [ofView, query]);
   const openNotes = inProject.filter((t) => t.kind === "note" && isUnfinished(t)).length;
-
-  const isOpen = (id: string, byDefault: boolean) => (toggled.has(id) ? !byDefault : byDefault);
+  const groups = useMemo(
+    () =>
+      view === "archived" || view === "projects"
+        ? []
+        : boardGroups(inProject, view === "notes" ? "notes" : byEpic ? "epic" : "status", query, toggled),
+    [inProject, view, byEpic, query, toggled],
+  );
   const toggle = (id: string) => {
     const next = new Set(toggled);
     if (next.has(id)) next.delete(id);
     else next.add(id);
     setToggled(next);
+  };
+  const top = () => list.current?.scrollTo({ y: 0, animated: false });
+  const switchView = (next: BoardView) => {
+    setView(next);
+    setEditing(null);
+    setCreatingProject(false);
+    top();
   };
 
   // An archived item is not on the board: it comes from the loaded archive, or as it was last read.
@@ -139,131 +142,72 @@ export function BoardScreen({ theme, host, layout, params }: PluginScreenProps) 
     };
   }, [left?.id]);
   const newItem = editing && !("id" in editing) ? editing : null;
-  const pad = layout.compact ? 12 : 20;
+  const split = !!editingTask && !layout.compact && width >= SPLIT_WIDTH && !focused;
+  const compact = layout.compact || width < 620 || (split && width < 1170);
+  const pad = compact ? 12 : 20;
+  const searching = !!query.trim();
+  const closeItem = () => {
+    setEditing((current) => (current && "id" in current && current.id === editingTask?.id ? null : current));
+  };
   const rowProps = (task: Task) => ({
     theme,
     task,
+    active: editingTask?.id === task.id,
     project: !ids || (view !== "archived" && ids.size > 1) ? task.projectName : null,
     onOpen: () => setEditing(task),
   });
-
-  const statusSections = (statuses: readonly ItemStatus[]) =>
-    statuses.map((status) => {
-      const tasks = shown.filter((t) => t.status === status);
-      const open = isOpen(status, !CLOSED_AT_START.includes(status));
-      return (
-        <View key={status} style={{ gap: 6, marginTop: 6 }}>
-          <SectionHeader
-            theme={theme}
-            label={STATUS_LABEL[status]}
-            color={statusColor(theme, status)}
-            count={tasks.length}
-            open={open}
-            onPress={() => toggle(status)}
-          />
-          {open ? tasks.map((task) => <TaskRow key={task.id} {...rowProps(task)} />) : null}
-        </View>
-      );
-    });
-
-  const epicGroups = () => {
-    const epics = ofView
-      .filter((t) => t.kind === "epic")
-      .sort((a, b) => byStatusOrder(a, b) || a.key.localeCompare(b.key, undefined, { numeric: true }));
-    // A task whose epic is archived (or on no board shown) counts as one without an epic.
-    const listed = new Set(epics.map((epic) => epic.id));
-    const loose = shown.filter((t) => t.kind === "task" && (t.parentId === null || !listed.has(t.parentId))).sort(byStatusOrder);
-    const looseOpen = isOpen("no-epic", true);
-    return [
-      ...epics.flatMap((epic) => {
-        const tasks = shown.filter((t) => t.parentId === epic.id).sort(byStatusOrder);
-        // A search shows the epics it matches and those with matching tasks.
-        if (query.trim() && tasks.length === 0 && !matchesText(epic, query)) return [];
-        const id = `epic-${epic.id}`;
-        return [
-          <EpicGroup
-            key={id}
-            theme={theme}
-            epic={epic}
-            open={isOpen(id, isUnfinished(epic))}
-            onToggle={() => toggle(id)}
-            row={rowProps}
-            tasks={tasks}
-          />,
-        ];
-      }),
-      <View key="no-epic" style={{ gap: 6, marginTop: 6 }}>
-        <SectionHeader theme={theme} label="No epic" count={loose.length} open={looseOpen} onPress={() => toggle("no-epic")} />
-        {looseOpen ? loose.map((task) => <TaskRow key={task.id} {...rowProps(task)} />) : null}
-      </View>,
-    ];
-  };
+  const create = () => (view === "projects" ? setCreatingProject(true) : setEditing({ projectId: project, note: view === "notes" }));
 
   return (
-    <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
-      <ScrollView contentContainerStyle={{ padding: pad, paddingBottom: pad * 2 }}>
-        <View style={{ width: "100%", maxWidth: MAX_WIDTH, alignSelf: "center", gap: 10 }}>
-          <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
-            <TextInput
-              value={query}
-              onChangeText={setQuery}
-              placeholder={SEARCH_PLACEHOLDER[view]}
-              placeholderTextColor={colors.foregroundMuted}
-              autoCapitalize="none"
-              style={[inputStyle(theme), { flex: 1 }]}
-            />
-            <Button
-              theme={theme}
-              kind="primary"
-              icon="Plus"
-              label={layout.compact ? "New" : view === "projects" ? "New project" : view === "notes" ? "New note" : "New task"}
-              onPress={() => (view === "projects" ? setCreatingProject(true) : setEditing({ projectId: project, note: view === "notes" }))}
-            />
-          </View>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
-            <Chip theme={theme} icon="ListTodo" label="Tasks" selected={view === "tasks"} onPress={() => setView("tasks")} />
-            <Chip
-              theme={theme}
-              icon="StickyNote"
-              label={openNotes > 0 ? `Notes ${openNotes}` : "Notes"}
-              selected={view === "notes"}
-              onPress={() => setView("notes")}
-            />
-            <Chip theme={theme} icon="Archive" label="Archived" selected={view === "archived"} onPress={() => setView("archived")} />
-            <Chip theme={theme} icon="Folder" label="Projects" selected={view === "projects"} onPress={() => setView("projects")} />
-            <View style={{ flex: 1 }} />
-            {view === "tasks" ? (
-              <Chip
-                theme={theme}
-                icon="Layers"
-                label="By epic"
-                selected={grouping === "epic"}
-                onPress={() => setGrouping(grouping === "epic" ? "status" : "epic")}
-              />
-            ) : null}
-          </View>
-          {view === "projects" ? null : (
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-              <Chip theme={theme} label="All projects" selected={project === null} onPress={() => selectProject(null)} />
-              {projectChips.map((p) => (
-                <Chip key={p.id} theme={theme} label={p.name} selected={project === p.id} onPress={() => selectProject(p.id)} />
-              ))}
-            </ScrollView>
-          )}
-          {(view === "tasks" || view === "notes") && descendantCount > 0 ? (
-            <View style={{ flexDirection: "row" }}>
-              <Chip
-                theme={theme}
-                icon="Network"
-                label={`Include descendants (${descendantCount})`}
-                selected={combined}
-                onPress={() => setIncludeFor(combined ? null : project)}
-              />
-            </View>
-          ) : null}
-          {board.status === "error" ? <Text style={{ color: colors.statusDanger }}>{board.error}</Text> : null}
-          {board.status === "loading" ? <Text style={{ color: colors.foregroundMuted }}>Loading tasks…</Text> : null}
-
+    <View
+      style={{ flex: 1, flexDirection: "row", backgroundColor: colors.surface0 }}
+      onLayout={(event) => setWidth(Math.round(event.nativeEvent.layout.width))}
+    >
+      {/* Keep the list and the same panel mounted across width and editor changes. */}
+      <View
+        style={{
+          flex: 1,
+          display: editingTask && !split ? "none" : "flex",
+          maxWidth: MAX_WIDTH,
+          marginHorizontal: "auto",
+          paddingHorizontal: pad,
+          paddingTop: compact ? 4 : 12,
+        }}
+      >
+        <BoardToolbar
+          theme={theme}
+          view={view}
+          onView={switchView}
+          onNew={create}
+          compact={compact}
+          query={query}
+          onQuery={(value) => {
+            setQueries({ ...queries, [view]: value });
+            top();
+          }}
+          notes={openNotes}
+          projects={choices}
+          selected={filtered}
+          onSelect={(id) => {
+            selectProject(id);
+            setEditing(null);
+            top();
+          }}
+          byEpic={byEpic}
+          toggleGrouping={() => {
+            setByEpic(!byEpic);
+            top();
+          }}
+          combined={combined}
+          descendants={descendantCount}
+          toggleCombined={() => {
+            setIncludeFor(combined ? null : project);
+            top();
+          }}
+        />
+        {board.status === "error" ? <Text style={{ color: colors.statusDanger }}>{board.error}</Text> : null}
+        {board.status === "loading" ? <Text style={{ color: colors.foregroundMuted }}>Loading tasks…</Text> : null}
+        <ScrollView ref={list} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: pad * 2, gap: 12 }}>
           {view === "projects" ? (
             board.status === "loading" ? null : (
               <ProjectsView
@@ -278,50 +222,114 @@ export function BoardScreen({ theme, host, layout, params }: PluginScreenProps) 
                 query={query}
                 onOpenBoard={(opened) => {
                   selectProject(opened.id);
-                  setQuery("");
-                  setView("tasks");
+                  setQueries({ ...queries, tasks: "" });
+                  switchView("tasks");
                 }}
               />
             )
           ) : view === "archived" ? (
             <ArchivedList theme={theme} archived={archived} row={rowProps} />
-          ) : view === "notes" ? (
-            statusSections(NOTE_SECTIONS)
-          ) : grouping === "epic" ? (
-            epicGroups()
-          ) : (
-            statusSections(TASK_SECTIONS)
-          )}
-        </View>
-      </ScrollView>
-
-      <Modal
-        title={editingTask ? `${KIND_LABEL[editingTask.kind]} ${editingTask.key}` : newItem?.note ? "New note" : "New task"}
-        open={editing !== null}
-        onOpenChange={(open) => {
-          if (!open) setEditing(null);
-        }}
-      >
-        <Modal.Content>
-          {editingTask ? (
+          ) : groups.length ? (
+            groups.map((group) => {
+              const onToggle = searching ? undefined : () => toggle(group.id);
+              return group.epic ? (
+                <EpicGroup
+                  key={group.id}
+                  theme={theme}
+                  epic={group.epic}
+                  open={group.open}
+                  onToggle={onToggle}
+                  row={rowProps}
+                  tasks={group.tasks}
+                />
+              ) : (
+                <View key={group.id}>
+                  <SectionHeader
+                    theme={theme}
+                    label={group.label}
+                    color={group.status ? statusColor(theme, group.status) : undefined}
+                    count={group.tasks.length}
+                    open={group.open}
+                    onPress={onToggle}
+                  />
+                  {group.open ? group.tasks.map((task) => <TaskRow key={task.id} {...rowProps(task)} />) : null}
+                </View>
+              );
+            })
+          ) : board.status === "ready" ? (
+            <View style={{ paddingVertical: 48, gap: 14, alignItems: "center" }}>
+              <Icon name={searching ? "Search" : choices.length ? "ListTodo" : "FolderPlus"} color={colors.foregroundMuted} size={26} />
+              <Text style={{ fontWeight: "600", fontSize: 17, color: colors.foreground, textAlign: "center" }}>
+                {searching ? "No matches" : choices.length ? `No ${view} here yet` : "Create a project to get started"}
+              </Text>
+              {searching ? (
+                <Button theme={theme} label="Clear search" onPress={() => setQueries({ ...queries, [view]: "" })} />
+              ) : choices.length ? (
+                <Button theme={theme} label={view === "notes" ? "New note" : "New task"} onPress={create} />
+              ) : (
+                <Button
+                  theme={theme}
+                  kind="primary"
+                  label="New project"
+                  onPress={() => {
+                    switchView("projects");
+                    setCreatingProject(true);
+                  }}
+                />
+              )}
+            </View>
+          ) : null}
+        </ScrollView>
+      </View>
+      {editingTask ? (
+        <ScrollView
+          ref={detail}
+          key={editingTask.id}
+          keyboardShouldPersistTaps="handled"
+          style={{
+            flex: 1,
+            maxWidth: split ? "45%" : "100%",
+            backgroundColor: colors.surface1,
+            borderLeftWidth: split ? 1 : 0,
+            borderColor: colors.border,
+          }}
+          contentContainerStyle={{ padding: pad, paddingBottom: pad * 2 }}
+        >
+          <View style={{ maxWidth: 760, width: "100%", alignSelf: "center" }}>
             <TaskPanel
-              key={`task-${editingTask.id}`}
               theme={theme}
               projects={board.projects}
               task={editingTask}
-              onClosed={() => setEditing(null)}
+              onFocusChange={focusPanel}
+              onBack={closeItem}
+              onClosed={closeItem}
             />
-          ) : newItem && board.status === "ready" ? (
+          </View>
+        </ScrollView>
+      ) : null}
+      <Modal
+        title={newItem?.note ? "New note" : "New task"}
+        open={!!newItem}
+        onOpenChange={(open) => {
+          if (!open) setEditing((current) => (current === newItem ? null : current));
+        }}
+      >
+        <Modal.Content>
+          {newItem && board.status === "ready" ? (
             <NewItemEditor
               key={newItem.note ? "draft-note" : "draft"}
               theme={theme}
               projects={board.projects}
               projectId={newItem.projectId}
               note={newItem.note}
-              onDone={() => setEditing(null)}
+              onDone={() => setEditing((current) => (current === newItem ? null : current))}
               onCancel={() => setEditing(null)}
             />
-          ) : null}
+          ) : board.status === "error" ? (
+            <Text style={{ color: colors.statusDanger }}>{board.error}</Text>
+          ) : (
+            <Text style={{ color: colors.foregroundMuted }}>Loading projects…</Text>
+          )}
         </Modal.Content>
       </Modal>
     </View>
@@ -338,11 +346,8 @@ function ArchivedList(props: {
   const { colors } = theme;
   const muted = { fontSize: 12, color: colors.foregroundMuted };
   return (
-    <View style={{ gap: 6, marginTop: 6 }}>
-      <Text style={muted}>
-        Done, cancelled, processed and discarded items leave the board after the days set in Settings → Plugins → Taskbook, and Archive in
-        an item's view takes any item off it. Archived items are read-only until Restore in their view puts them back.
-      </Text>
+    <View style={{ marginTop: 6 }}>
+      <Text style={muted}>Restore an item to edit it. Change automatic archiving in Settings → Plugins → Taskbook.</Text>
       {archived.error ? <Text style={{ fontSize: 12, color: colors.statusDanger }}>{archived.error}</Text> : null}
       {!archived.error && archived.items.length === 0 ? (
         <Text style={muted}>{archived.loading ? "Loading the archive…" : "Nothing archived here"}</Text>
@@ -368,28 +373,30 @@ function EpicGroup(props: {
   epic: Task;
   tasks: readonly Task[];
   open: boolean;
-  onToggle(): void;
+  onToggle: (() => void) | undefined;
   row(task: Task): { theme: Theme; task: Task; project: string | null; onOpen(): void };
 }) {
   const { theme, epic, tasks, open, onToggle, row } = props;
   const { colors } = theme;
   return (
-    <View style={{ gap: 6, marginTop: 6 }}>
+    <View style={{ marginTop: 6 }}>
       <View style={{ flexDirection: "row", alignItems: "center" }}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`${open ? "Hide" : "Show"} the tasks of ${epic.key}`}
-          accessibilityState={{ expanded: open }}
-          onPress={onToggle}
-          style={{ width: CHEVRON, paddingVertical: 10 }}
-        >
-          <Icon name={open ? "ChevronDown" : "ChevronRight"} size={14} color={colors.foregroundMuted} />
-        </Pressable>
+        {onToggle ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`${open ? "Hide" : "Show"} the tasks of ${epic.key}`}
+            accessibilityState={{ expanded: open }}
+            onPress={onToggle}
+            style={{ width: CHEVRON, minHeight: 44, alignItems: "center", justifyContent: "center" }}
+          >
+            <Icon name={open ? "ChevronDown" : "ChevronRight"} size={14} color={colors.foregroundMuted} />
+          </Pressable>
+        ) : null}
         <View style={{ flex: 1 }}>
           <TaskRow {...row(epic)} />
         </View>
       </View>
-      {open && tasks.length === 0 ? (
+      {open && onToggle && tasks.length === 0 ? (
         <Text style={{ marginLeft: CHEVRON, fontSize: 12, color: colors.foregroundMuted }}>No tasks</Text>
       ) : null}
       {open
@@ -403,19 +410,27 @@ function EpicGroup(props: {
   );
 }
 
-function SectionHeader(props: { theme: Theme; label: string; color?: string; count: number; open: boolean; onPress(): void }) {
+function SectionHeader(props: {
+  theme: Theme;
+  label: string;
+  color: string | undefined;
+  count: number;
+  open: boolean;
+  onPress: (() => void) | undefined;
+}) {
   const { theme, label, color, count, open, onPress } = props;
   const { colors } = theme;
   return (
     <Pressable
-      accessibilityRole="button"
+      accessibilityRole={onPress ? "button" : "header"}
+      disabled={!onPress}
       accessibilityState={{ expanded: open }}
       onPress={onPress}
-      style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 4 }}
+      style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44 }}
     >
-      <Icon name={open ? "ChevronDown" : "ChevronRight"} size={14} color={colors.foregroundMuted} />
+      {onPress ? <Icon name={open ? "ChevronDown" : "ChevronRight"} size={14} color={colors.foregroundMuted} /> : null}
       {color ? <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: color }} /> : null}
-      <Text style={{ fontSize: 13, fontWeight: "700", color: colors.foreground }}>{label}</Text>
+      <Text style={{ fontSize: 14, fontWeight: "700", color: colors.foreground }}>{label}</Text>
       <Text style={{ fontSize: 12, color: colors.foregroundMuted }}>{count}</Text>
     </Pressable>
   );

@@ -1,6 +1,6 @@
 import { Icon, Markdown, useToast } from "@getpaseo/plugin/client/ui";
 import { errorMessage } from "paseo-plugin-core";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { Project } from "../shared/projects";
 import { epicOf, KIND_LABEL, sourcesOf, type Task } from "../shared/tasks";
@@ -26,8 +26,10 @@ interface PanelProps {
   editHeading?: string;
   /** The item was deleted. */
   onClosed(): void;
-  /** Shown in the view as Close, for a panel inside a list (the session's dialog). */
-  onBack?: (() => void) | undefined;
+  /** Return to the item list. */
+  onBack(): void;
+  /** Editors and image viewers need the full board width. */
+  onFocusChange?: (focused: boolean) => void;
 }
 
 type Mode = { kind: "view" } | { kind: "edit" } | { kind: "image"; id: number };
@@ -36,8 +38,9 @@ type Mode = { kind: "view" } | { kind: "edit" } | { kind: "image"; id: number };
  * An existing item: shown read-only first, with Edit for the full form and an image viewer for its
  * pictures. Save and Cancel in the form come back here. An archived item has the view only.
  */
-export function TaskPanel({ theme, projects, task, session, onInsert, editHeading, onClosed, onBack }: PanelProps) {
+export function TaskPanel({ theme, projects, task, session, onInsert, editHeading, onClosed, onBack, onFocusChange }: PanelProps) {
   const [mode, setMode] = useState<Mode>({ kind: "view" });
+  useLayoutEffect(() => onFocusChange?.(mode.kind !== "view"), [mode.kind, onFocusChange]);
   const toView = () => setMode({ kind: "view" });
   const archived = task.archivedAt !== null;
   // An item archived while it was edited goes back to its view, and stays there once restored. The
@@ -91,7 +94,7 @@ function useDraftPending(task: Task): [boolean, () => void] {
     };
   }, [task.id, task.updatedAt]);
   const discard = () => {
-    clearDraft({ taskId: task.id });
+    void clearDraft({ taskId: task.id });
     setPending(false);
   };
   return [pending, discard];
@@ -117,7 +120,7 @@ function TaskView(props: {
   task: Task;
   session?: DialogSession | undefined;
   onInsert?: ((task: Task) => void) | undefined;
-  onBack?: (() => void) | undefined;
+  onBack(): void;
   onDeleted(): void;
   onEdit(): void;
   onOpenImage(id: number): void;
@@ -168,6 +171,10 @@ function TaskView(props: {
 
   return (
     <View style={{ gap: 14 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <Button theme={theme} icon="ArrowLeft" label="Back" onPress={props.onBack} />
+        {!archived && !draftPending ? <Button theme={theme} kind="primary" icon="Pencil" label="Edit" onPress={props.onEdit} /> : null}
+      </View>
       {draftPending && !archived ? (
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
           <Text style={{ fontSize: 12, color: colors.foregroundMuted, flexShrink: 1 }}>Unsaved draft</Text>
@@ -239,7 +246,6 @@ function TaskView(props: {
 
       {archived ? (
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
-          {props.onBack ? <Button theme={theme} label="Close" onPress={props.onBack} /> : null}
           <View style={{ flex: 1 }} />
           <Button
             theme={theme}
@@ -251,8 +257,6 @@ function TaskView(props: {
         </View>
       ) : (
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
-          <Button theme={theme} kind="primary" icon="Pencil" label="Edit" onPress={props.onEdit} />
-          {props.onBack ? <Button theme={theme} label="Close" onPress={props.onBack} /> : null}
           <View style={{ flex: 1 }} />
           {onInsert ? <Button theme={theme} icon="TextCursorInput" label="Insert in prompt" onPress={() => onInsert(task)} /> : null}
           <Button theme={theme} icon="Archive" label="Archive" disabled={busy} onPress={archive} />
@@ -264,7 +268,7 @@ function TaskView(props: {
           accessibilityRole="button"
           accessibilityState={{ expanded: showHistory }}
           onPress={() => setShowHistory(!showHistory)}
-          style={{ flexDirection: "row", alignItems: "center", gap: 4, alignSelf: "flex-start" }}
+          style={{ flexDirection: "row", alignItems: "center", gap: 4, alignSelf: "flex-start", minHeight: 40 }}
         >
           <Icon name={showHistory ? "ChevronDown" : "ChevronRight"} size={13} color={colors.foregroundMuted} />
           <Text style={{ fontSize: 12, fontWeight: "600", color: colors.foregroundMuted }}>History</Text>

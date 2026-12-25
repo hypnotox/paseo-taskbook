@@ -46,7 +46,9 @@ export function StatusChip(props: { theme: Theme; status: ItemStatus; selected?:
         gap: 5,
         paddingHorizontal: 9,
         paddingVertical: 4,
-        borderRadius: 999,
+        borderRadius: 8,
+        minHeight: 36,
+        maxWidth: "100%",
         borderWidth: 1,
         borderColor: selected ? color : "transparent",
         backgroundColor: tint(color, selected || pressed ? "40" : "1A"),
@@ -58,7 +60,7 @@ export function StatusChip(props: { theme: Theme; status: ItemStatus; selected?:
   );
 }
 
-/** A small round toggle for filters and choices. */
+/** A small toggle for filters and choices. */
 export function Chip(props: { theme: Theme; label: string; selected?: boolean; dot?: string; icon?: string; onPress(): void }) {
   const { colors } = props.theme;
   return (
@@ -72,7 +74,9 @@ export function Chip(props: { theme: Theme; label: string; selected?: boolean; d
         gap: 6,
         paddingHorizontal: 10,
         paddingVertical: 5,
-        borderRadius: 999,
+        borderRadius: 8,
+        minHeight: 36,
+        maxWidth: "100%",
         borderWidth: 1,
         borderColor: props.selected ? colors.accent : colors.border,
         backgroundColor: props.selected ? colors.accent : pressed ? colors.surface2 : colors.surface1,
@@ -80,7 +84,9 @@ export function Chip(props: { theme: Theme; label: string; selected?: boolean; d
     >
       {props.dot ? <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: props.dot }} /> : null}
       {props.icon ? <Icon name={props.icon} size={13} color={props.selected ? colors.accentForeground : colors.foregroundMuted} /> : null}
-      <Text style={{ fontSize: 13, color: props.selected ? colors.accentForeground : colors.foreground }}>{props.label}</Text>
+      <Text style={{ flexShrink: 1, fontSize: 13, color: props.selected ? colors.accentForeground : colors.foreground }}>
+        {props.label}
+      </Text>
     </Pressable>
   );
 }
@@ -101,6 +107,7 @@ export function Button(props: {
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={props.label}
+      accessibilityState={{ disabled: !!props.disabled }}
       disabled={props.disabled}
       onPress={props.onPress}
       style={({ pressed }) => ({
@@ -108,14 +115,16 @@ export function Button(props: {
         alignItems: "center",
         gap: 6,
         paddingHorizontal: 12,
-        paddingVertical: 7,
-        borderRadius: 6,
+        minHeight: 40,
+        maxWidth: "100%",
+        paddingVertical: 8,
+        borderRadius: 8,
         backgroundColor: background,
         opacity: props.disabled ? 0.5 : pressed ? 0.8 : 1,
       })}
     >
       {props.icon ? <Icon name={props.icon} size={14} color={foreground} /> : null}
-      <Text style={{ fontSize: 13, fontWeight: "600", color: foreground }}>{props.label}</Text>
+      <Text style={{ flexShrink: 1, fontSize: 14, fontWeight: "600", color: foreground }}>{props.label}</Text>
     </Pressable>
   );
 }
@@ -128,9 +137,10 @@ export function inputStyle(theme: Theme, multiline = false) {
   return {
     borderWidth: 1,
     borderColor: theme.colors.border,
-    borderRadius: 6,
+    borderRadius: 8,
     paddingHorizontal: 10,
     paddingVertical: 8,
+    minHeight: 40,
     fontSize: 14,
     color: theme.colors.foreground,
     backgroundColor: theme.colors.surface1,

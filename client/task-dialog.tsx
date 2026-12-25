@@ -1,16 +1,17 @@
-import { Modal } from "@getpaseo/plugin/client/ui";
+import { Modal, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useState } from "react";
-import { Text, View } from "react-native";
+import { Text, useWindowDimensions, View } from "react-native";
 import { OWN_ONLY, type Project } from "../shared/projects";
-import { type Assignee, type ItemStatus, isUnfinished, type Task } from "../shared/tasks";
+import type { Assignee, Task } from "../shared/tasks";
 import { effectiveAccessIn, listedProjects, newItemProject } from "./access";
 import { AccessRow } from "./access-row";
+import { dialogItems } from "./dialog-items";
 import { type LinkableFolder, LinkFolder } from "./project-forms";
 import { useBoard } from "./store";
 import { TaskEditor } from "./task-editor";
 import { TaskRow } from "./task-row";
 import { TaskPanel } from "./task-view";
-import { Button, Chip, Label, type Theme } from "./ui";
+import { Button, Chip, inputStyle, Label, type Theme } from "./ui";
 
 interface DialogProps {
   theme: Theme;
@@ -37,133 +38,147 @@ interface DialogProps {
   session?: Assignee | undefined;
 }
 
-/** Review first, then In progress, open notes, Todo, Backlog. */
-const URGENCY: readonly ItemStatus[] = ["review", "in_progress", "open", "todo", "backlog"];
-const byUrgency = (a: Task, b: Task) => URGENCY.indexOf(a.status) - URGENCY.indexOf(b.status);
-
-/**
- * Quick capture: a new task or note for the project, ready to type, above that project's open
- * tasks and epics and those of the projects the session's access adds. Pressing one of them shows
- * it instead, with Edit for the form.
- */
-export function TaskDialog({ theme, hostId, open, onOpenChange, project, folder, onInsert, onOpenBoard, session }: DialogProps) {
-  const board = useBoard();
-  const [editing, setEditing] = useState<number | null>(null);
+/** The pill and New workspace share one dialog. Closing it flushes the draft and resets navigation. */
+export function TaskDialog(props: DialogProps) {
+  const { open, onOpenChange, project } = props;
   const [note, setNote] = useState(false);
-  // A new draft remounts the editor empty after each added item.
+  return (
+    <Modal title={project ? `Tasks · ${project.name}` : "Tasks"} open={open} onOpenChange={onOpenChange}>
+      <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
+        {open ? <DialogBody {...props} note={note} setNote={setNote} /> : null}
+      </Modal.Content>
+    </Modal>
+  );
+}
+
+function DialogBody({
+  theme,
+  hostId,
+  onOpenChange,
+  project,
+  folder,
+  onInsert,
+  onOpenBoard,
+  session,
+  note,
+  setNote,
+}: DialogProps & { note: boolean; setNote(note: boolean): void }) {
+  const board = useBoard();
+  const narrow = useWindowDimensions().width < 360;
+  const [detail, setDetail] = useState<number | null>(null);
+  const [query, setQuery] = useState("");
   const [draftKey, setDraftKey] = useState(0);
-
-  useEffect(() => {
-    if (open) setEditing(null);
-  }, [open]);
-
   const projectId = project?.id ?? null;
-  const dialogSession = useMemo(() => (session ? { ...session, ownProjectId: projectId } : undefined), [session, projectId]);
-  // A session's dialog lists the open items of its added projects too, and creates in the first of them without an own project.
   const access = session ? effectiveAccessIn(board.sessionAccess, session.agentId, projectId, board.projects) : OWN_ONLY;
   const listed = useMemo(() => listedProjects(access, project, board.projects), [access, project, board.projects]);
   const newIn = newItemProject(access, project, board.projects);
-  const assigned = useMemo(
-    () => (session ? board.tasks.filter((t) => t.assignee?.agentId === session.agentId && isUnfinished(t)).sort(byUrgency) : []),
-    [board.tasks, session],
+  const agentId = session?.agentId;
+  const { assigned, groups } = useMemo(() => dialogItems(board.tasks, agentId, listed, query), [board.tasks, agentId, listed, query]);
+  const task = detail === null ? null : board.tasks.find((item) => item.id === detail);
+  // An archived or deleted item leaves the pushed board. Restoring it should not reopen its detail.
+  useEffect(() => {
+    if (detail !== null && !task) setDetail(null);
+  }, [detail, task]);
+  const back = () => setDetail((current) => (current === detail ? null : current));
+  const row = (item: Task, project: string | null) => (
+    <TaskRow key={item.id} theme={theme} task={item} project={project} onOpen={() => setDetail(item.id)} />
   );
-  const openIn = (shown: Project) =>
-    board.tasks
-      .filter(
-        (t) => t.projectId === shown.id && t.kind !== "note" && isUnfinished(t) && !(session && t.assignee?.agentId === session.agentId),
-      )
-      .sort(byUrgency);
-  const task = editing === null ? null : (board.tasks.find((t) => t.id === editing) ?? null);
-  const insert = onInsert
-    ? (t: Task) => {
-        onInsert(t);
-        onOpenChange(false);
-      }
-    : undefined;
+  const muted = { fontSize: 14, color: theme.colors.foregroundMuted };
+  const page = { padding: 16, gap: 12 };
 
   return (
-    <Modal title={project ? `Tasks · ${project.name}` : "Tasks"} open={open} onOpenChange={onOpenChange}>
-      <Modal.Content>
-        {board.status === "error" ? <Text style={{ color: theme.colors.statusDanger }}>{board.error}</Text> : null}
-        {session && !task ? <AccessRow theme={theme} session={session} own={project} /> : null}
+    <>
+      {board.status === "error" ? <Text style={{ color: theme.colors.statusDanger }}>{board.error}</Text> : null}
+      {/* Keep the draft, search and scroll position while the detail has its own scroll view. */}
+      <ScrollView style={{ display: task ? "none" : "flex" }} keyboardShouldPersistTaps="handled" contentContainerStyle={page}>
+        {newIn || onOpenBoard ? (
+          <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+            {newIn ? (
+              <>
+                <Chip theme={theme} icon="Plus" label={narrow ? "Task" : "New task"} selected={!note} onPress={() => setNote(false)} />
+                <Chip theme={theme} icon="StickyNote" label={narrow ? "Note" : "New note"} selected={note} onPress={() => setNote(true)} />
+              </>
+            ) : null}
+            {onOpenBoard ? (
+              <View style={{ marginLeft: "auto" }}>
+                <Button
+                  theme={theme}
+                  icon="ListTodo"
+                  label="Board"
+                  onPress={() => {
+                    onOpenChange(false);
+                    onOpenBoard();
+                  }}
+                />
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+        {newIn ? (
+          <TaskEditor
+            key={`${newIn.id}-${note ? "note" : "task"}-${draftKey}`}
+            theme={theme}
+            projects={board.projects}
+            target={{ projectId: newIn.id, note }}
+            onDone={() => setDraftKey((k) => k + 1)}
+          />
+        ) : null}
+        {session ? <AccessRow theme={theme} session={session} own={project} /> : null}
+        {project ? null : folder ? (
+          <LinkFolder key={folder.paseoProjectId} hostId={hostId} theme={theme} projects={board.projects} folder={folder} />
+        ) : listed.length === 0 ? (
+          <Text style={muted}>This session's folder has no task project.</Text>
+        ) : null}
+        {query || assigned.length + groups.length > 0 ? (
+          <TextInput
+            accessibilityLabel="Search listed items"
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Search listed items"
+            placeholderTextColor={theme.colors.foregroundMuted}
+            autoCapitalize="none"
+            autoCorrect={false}
+            style={inputStyle(theme)}
+          />
+        ) : null}
         {assigned.length > 0 ? (
           <View style={{ gap: 6 }}>
             <Label theme={theme}>{`Assigned to this session · ${assigned.length}`}</Label>
-            {assigned.map((t) => (
-              <TaskRow
-                key={t.id}
-                theme={theme}
-                task={t}
-                project={t.projectId === projectId ? null : t.projectName}
-                active={t.id === editing}
-                onOpen={() => setEditing(t.id)}
-              />
-            ))}
+            {assigned.map((item) => row(item, item.projectId === projectId ? null : item.projectName))}
           </View>
         ) : null}
-        {task || !newIn ? null : (
-          <View style={{ flexDirection: "row", gap: 6 }}>
-            <Chip theme={theme} icon="Plus" label="New task" selected={!note} onPress={() => setNote(false)} />
-            <Chip theme={theme} icon="StickyNote" label="New note" selected={note} onPress={() => setNote(true)} />
+        {groups.map(({ project: shown, items }) => (
+          <View key={shown.id} style={{ gap: 6 }}>
+            <Label theme={theme}>{`${assigned.length > 0 ? "Other open" : "Open"} in ${shown.name} · ${items.length}`}</Label>
+            {items.map((item) => row(item, null))}
           </View>
-        )}
-        {task ? (
+        ))}
+        {assigned.length + groups.length === 0 && (query || listed.length > 0) ? (
+          <Text style={muted}>{query.trim() ? "No matching items" : "No open tasks"}</Text>
+        ) : null}
+      </ScrollView>
+      {task ? (
+        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={page}>
           <TaskPanel
-            key={`task-${task.id}`}
+            key={task.id}
             theme={theme}
             projects={board.projects}
             task={task}
             editHeading={`Editing ${task.key}`}
-            session={dialogSession}
-            onClosed={() => setEditing(null)}
-            onBack={() => setEditing(null)}
-            onInsert={insert}
+            session={session ? { ...session, ownProjectId: projectId } : undefined}
+            onClosed={back}
+            onBack={back}
+            onInsert={
+              onInsert
+                ? (item) => {
+                    onInsert(item);
+                    onOpenChange(false);
+                  }
+                : undefined
+            }
           />
-        ) : newIn ? (
-          <TaskEditor
-            key={`draft-${newIn.id}-${note ? "note" : "task"}-${draftKey}`}
-            theme={theme}
-            projects={board.projects}
-            target={{ projectId: newIn.id, note }}
-            heading={note ? "New note" : "New task"}
-            session={dialogSession}
-            onDone={() => setDraftKey((k) => k + 1)}
-          />
-        ) : null}
-        {listed.map((shown) => {
-          const items = openIn(shown);
-          return (
-            <View key={shown.id} style={{ gap: 6 }}>
-              <Label theme={theme}>
-                {items.length === 0
-                  ? `No ${assigned.length > 0 ? "other " : ""}open tasks in ${shown.name}`
-                  : `${assigned.length > 0 ? "Other open" : "Open"} in ${shown.name} · ${items.length}`}
-              </Label>
-              {items.map((t) => (
-                <TaskRow key={t.id} theme={theme} task={t} project={null} active={t.id === editing} onOpen={() => setEditing(t.id)} />
-              ))}
-            </View>
-          );
-        })}
-        {project ? null : folder ? (
-          <LinkFolder key={folder.paseoProjectId} hostId={hostId} theme={theme} projects={board.projects} folder={folder} />
-        ) : listed.length === 0 ? (
-          <Text style={{ fontSize: 12, color: theme.colors.foregroundMuted }}>This session's folder has no task project.</Text>
-        ) : null}
-        {onOpenBoard ? (
-          <View style={{ flexDirection: "row" }}>
-            <Button
-              theme={theme}
-              icon="ListTodo"
-              label="Open task board"
-              onPress={() => {
-                onOpenChange(false);
-                onOpenBoard();
-              }}
-            />
-          </View>
-        ) : null}
-      </Modal.Content>
-    </Modal>
+        </ScrollView>
+      ) : null}
+    </>
   );
 }
