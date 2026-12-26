@@ -39,7 +39,8 @@ Open **Tasks** in the sidebar or choose **Open task board** in the Command Cente
 
 - **Find work.** Choose **Tasks**, **Notes**, **Archived** or **Boards**. Each tab keeps its own search. The board selector includes empty boards. Longer lists have a search field for names, keys and folders.
 - **Review tasks.** Review comes first. Press **By status** to group by epic and **By epic** to switch back. Done and Cancelled start collapsed. Searching for a key or text reveals matches even in closed groups. Clear the search to return to the previous groups.
-- **Open an item** by pressing its title. On wide screens the list stays beside the details. On a phone, use **Back** to return to the list. Press the status badge on a row or in the details to choose a new status from a dropdown. **Edit** opens the full form. **Archive** takes the item off the board (see [Archive](#archive)).
+- **Open an item** by pressing its title. On wide screens the list stays beside the details. On a phone, use **Back** to return to the list. Choosing a status on a row or in the details changes it immediately. **Archive** takes the item off the board (see [Archive](#archive)).
+- **Edit an item.** Use the controls below the title to change the status, board, type or parent epic. **Save** applies these changes along with the title and description. **Back** returns to the item and keeps your draft. Attachments, links to tasks and epics, and assignment changes take effect immediately.
 - **Change several items.** In **Tasks** or **Notes**, press **Select**, then check rows or use **Select all**. This includes matching rows in expanded groups and matching epic headers. Collapsing a group deselects its hidden rows. **Move to** changes status immediately. **Archive** asks for confirmation because it clears assignments. If any item fails, the whole selection stays unchanged.
 - **Capture an idea.** Choose **New task** or **New note**. Choose a destination board if prompted. Enter a title and press **Add**. Open **Details** to add a description, choose a status, change the destination or set up an epic. Restored drafts open with their details visible.
 - **Work from a session.** The pill above the composer shows the current item's key or **Tasks** with an open task count. Open it to capture an item, search the listed work, expand [**Access**](#pboard) or go to the **Board**. Assignments come first, followed by open tasks and epics on accessible boards.
@@ -66,7 +67,7 @@ For a folder without a project board, you can also create a board or link an exi
 
 **Removing links.** Unlinking a meta board or replacing a project board’s folder can detach tasks from epics and release assignments that agents lose access to. The app lists affected relationships and assignments for confirmation. Tasks stay on their boards. Reconnecting a folder does not recreate lost relationships. If Paseo cannot locate a holder, the change fails. Agents that lose assignments get a notice, and the app reports any delivery failure.
 
-**Archive** hides a board and its items and releases its assignments. It also removes that board’s access grants until **Restore**. Archived boards keep their names, keys, links and each item’s archive state. An archived project board reserves its folder. An archived meta board’s saved creation preference resumes on restore unless replaced. Board deletion is unavailable.
+**Archive board** hides a board and its items and releases its assignments. It also removes that board’s access grants until **Restore**. Archived boards keep their names, keys, links and each item’s archive state. An archived project board reserves its folder. An archived meta board’s saved creation preference resumes on restore unless replaced. Board deletion is unavailable.
 
 **Upgrading existing boards.** A board with one linked folder becomes a project board. Other boards become meta boards. Existing shared boards stay the creation default for each linked folder. Keys, items and history stay in place.
 
@@ -78,7 +79,7 @@ When [Better Projects](https://github.com/hypnotox/paseo-better-projects) runs i
 
 ### Epics and notes
 
-- **Epics.** Choose **New task → Details → Epic**. A task can have one epic, either on its own board or, for a project task, on an associated meta board. For example, a Launch epic can group a Web task and an API task. Progress counts done tasks across those boards, excluding cancelled tasks, unfinished archived tasks and tasks on archived boards. Moves preserve eligible relationships. Deleting an epic leaves its tasks in place without it. An epic with tasks must stay an epic.
+- **Epics.** Choose **New task → Details → Type → Epic**. A task can have one epic, either on its own board or, for a project task, on an associated meta board. For example, a Launch epic can group a Web task and an API task. Progress counts done tasks across those boards, excluding cancelled tasks, unfinished archived tasks and tasks on archived boards. Moves preserve eligible relationships. Deleting an epic leaves its tasks in place without it. An epic with tasks must stay an epic.
 - **Notes:** capture one with **New note** in a session's dialog, on the board, or in the Command Center. Processing links a note to the tasks and epics it produced (**Produced**, with **Link**); they show `From note WEB-n3`. `/ptask WEB-n3` hands a note to an agent to work through with you.
 
 ### Attachments

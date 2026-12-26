@@ -1,5 +1,5 @@
-import { activeProjects, canParent, type Project, type TaskProjectId } from "../shared/projects";
-import { type Draft, type DraftScope, defaultStatus, type FormFields, type ItemStatus, isUnfinished, type Task } from "../shared/tasks";
+import { canParent, type Project, type TaskProjectId } from "../shared/projects";
+import { type Draft, type DraftScope, defaultStatus, type FormFields, type ItemStatus, type Task } from "../shared/tasks";
 
 /** What a new item starts with: its project, and a task (or an epic, chosen in the form) or a note. */
 export interface NewTask {
@@ -24,33 +24,6 @@ export function formOf(target: Task | NewTask): FormFields {
   }
   const kind = target.note ? "note" : "task";
   return { kind, title: "", description: "", status: target.status ?? defaultStatus(kind), projectId: target.projectId, parentId: null };
-}
-
-/** Offer unfinished epics plus the current one, with local choices first. */
-export function epicChoices(
-  projects: readonly Project[],
-  items: readonly Task[],
-  projectId: TaskProjectId,
-  selfId: number | null,
-  parentId: number | null,
-): Task[] {
-  const eligible = new Set(
-    activeProjects(projects)
-      .filter((board) => canParent(projects, board.id, projectId))
-      .map((board) => board.id),
-  );
-  return items
-    .filter(
-      (item) =>
-        item.kind === "epic" &&
-        item.id !== selfId &&
-        eligible.has(item.projectId) &&
-        ((isUnfinished(item) && item.archivedAt === null) || item.id === parentId),
-    )
-    .sort(
-      (a, b) =>
-        Number(b.projectId === projectId) - Number(a.projectId === projectId) || a.key.localeCompare(b.key, undefined, { numeric: true }),
-    );
 }
 
 /** Leave a parent that hasn't loaded for the daemon to check on move. */

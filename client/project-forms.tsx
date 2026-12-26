@@ -229,47 +229,51 @@ function BoardDetails({
   };
 
   return (
-    <View style={{ gap: 12 }}>
-      <View>
-        <Label theme={theme}>Board name</Label>
-        <TextInput
-          autoFocus
-          value={name}
-          onChangeText={setName}
-          onSubmitEditing={create}
-          placeholder="Such as Web shop"
-          placeholderTextColor={colors.foregroundMuted}
-          returnKeyType="done"
-          style={inputStyle(theme)}
-        />
-        {problem ? <Text style={{ fontSize: 14, color: colors.statusDanger, marginTop: 6 }}>{problem}</Text> : null}
-      </View>
-      <View>
-        <Label theme={theme}>{hint && !hint.owner && !typedKey?.trim() ? "Key from Better Projects" : "Key"}</Label>
-        <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
-          <TextInput
-            value={typedKey ?? suggestion}
-            onChangeText={(value) => setTypedKey(value.toUpperCase())}
-            onSubmitEditing={create}
-            placeholder={suggestion || "KEY"}
-            placeholderTextColor={colors.foregroundMuted}
-            autoCapitalize="characters"
-            maxLength={10}
-            style={[inputStyle(theme), { width: 110 }]}
-          />
-          <Text style={[muted, { flex: 1 }]}>
-            {key
-              ? `Items are numbered ${formatKey(key, "task", 1)}, notes ${formatKey(key, "note", 1)}.`
-              : "1 to 10 letters and digits, starting with a letter."}
-          </Text>
+    <View style={{ gap: 18 }}>
+      <View style={{ gap: 8 }}>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
+          <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 210 }}>
+            <Label theme={theme}>Board name</Label>
+            <TextInput
+              autoFocus
+              accessibilityLabel="Board name"
+              value={name}
+              onChangeText={setName}
+              onSubmitEditing={create}
+              placeholder="Such as Web shop"
+              placeholderTextColor={colors.foregroundMuted}
+              returnKeyType="done"
+              style={inputStyle(theme)}
+            />
+            {problem ? <Text style={{ fontSize: 14, color: colors.statusDanger, marginTop: 6 }}>{problem}</Text> : null}
+          </View>
+          <View style={{ width: 156, maxWidth: "100%" }}>
+            <Label theme={theme}>{hint && !hint.owner && !typedKey?.trim() ? "Key from Better Projects" : "Key"}</Label>
+            <TextInput
+              accessibilityLabel="Board key"
+              value={typedKey ?? suggestion}
+              onChangeText={(value) => setTypedKey(value.toUpperCase())}
+              onSubmitEditing={create}
+              placeholder={suggestion || "KEY"}
+              placeholderTextColor={colors.foregroundMuted}
+              autoCapitalize="characters"
+              maxLength={10}
+              style={inputStyle(theme)}
+            />
+          </View>
         </View>
+        <Text style={muted}>
+          {key
+            ? `First item ${formatKey(key, "task", 1)} · First note ${formatKey(key, "note", 1)}`
+            : "Keys use 1 to 10 letters and digits, starting with a letter."}
+        </Text>
         {hint?.owner ? (
           <Text
             style={muted}
           >{`Better Projects uses ${hint.key}. Taskbook reserves it for ${hint.owner.name}${hint.owner.archivedAt ? " (archived)" : ""}.`}</Text>
         ) : null}
       </View>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
         <Button
           theme={theme}
           kind="primary"
@@ -278,7 +282,7 @@ function BoardDetails({
           disabled={saving || !name.trim() || problem !== null}
           onPress={create}
         />
-        {onCancel ? <Button theme={theme} label="Cancel" onPress={onCancel} /> : null}
+        {onCancel ? <Button kind="quiet" theme={theme} label="Cancel" onPress={onCancel} /> : null}
       </View>
       <ReleaseConfirm theme={theme} confirmation={confirmation} />
     </View>

@@ -1,14 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  DraftSaves,
-  DraftWriter,
-  draftScopeOf,
-  epicChoices,
-  formOf,
-  parentAfterMove,
-  restoreFrom,
-  type Schedule,
-} from "../client/drafts.ts";
+import { DraftSaves, DraftWriter, draftScopeOf, formOf, parentAfterMove, restoreFrom, type Schedule } from "../client/drafts.ts";
+import { epicChoices } from "../client/epic-choices.ts";
 import { taskProjectIdSchema } from "../shared/projects.ts";
 import type { Draft, FormFields } from "../shared/tasks.ts";
 import { USER } from "../shared/tasks.ts";

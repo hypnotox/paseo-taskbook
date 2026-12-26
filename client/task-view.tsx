@@ -1,7 +1,7 @@
-import { Icon, Markdown, useToast } from "@getpaseo/plugin/client/ui";
+import { Markdown, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { errorMessage } from "paseo-plugin-core";
 import { type ReactNode, useEffect, useLayoutEffect, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
 import type { Project } from "../shared/projects";
 import { epicOf, KIND_LABEL, sourcesOf, type Task } from "../shared/tasks";
 import type { DialogSession } from "./access";
@@ -22,8 +22,6 @@ interface PanelProps {
   session?: DialogSession | undefined;
   /** Puts a reference to the item into the agent's prompt. */
   onInsert?: ((task: Task) => void) | undefined;
-  /** Shown above the editor's title field; "Title" when absent. */
-  editHeading?: string;
   /** The item was deleted. */
   onClosed(): void;
   /** Return to the item list. */
@@ -36,9 +34,9 @@ type Mode = { kind: "view" } | { kind: "edit" } | { kind: "image"; id: number };
 
 /**
  * An existing item: shown read-only first, with Edit for the full form and an image viewer for its
- * pictures. Save and Cancel in the form come back here. An archived item has the view only.
+ * pictures. Save and Back in the form come back here. An archived item has the view only.
  */
-export function TaskPanel({ theme, projects, task, session, onInsert, editHeading, onClosed, onBack, onFocusChange }: PanelProps) {
+export function TaskPanel({ theme, projects, task, session, onInsert, onClosed, onBack, onFocusChange }: PanelProps) {
   const [mode, setMode] = useState<Mode>({ kind: "view" });
   useLayoutEffect(() => onFocusChange?.(mode.kind !== "view"), [mode.kind, onFocusChange]);
   const toView = () => setMode({ kind: "view" });
@@ -55,7 +53,6 @@ export function TaskPanel({ theme, projects, task, session, onInsert, editHeadin
         theme={theme}
         projects={projects}
         target={task}
-        heading={editHeading}
         session={session}
         onInsert={onInsert}
         onDone={(saved) => (saved ? toView() : onClosed())}
@@ -63,20 +60,23 @@ export function TaskPanel({ theme, projects, task, session, onInsert, editHeadin
       />
     );
   }
-  if (mode.kind === "image") {
-    return <ImageViewer theme={theme} images={task.attachments.filter(isImage)} startId={mode.id} onClose={toView} />;
-  }
   return (
-    <TaskView
-      theme={theme}
-      task={task}
-      session={session}
-      onInsert={onInsert}
-      onBack={onBack}
-      onDeleted={onClosed}
-      onEdit={() => setMode({ kind: "edit" })}
-      onOpenImage={(id) => setMode({ kind: "image", id })}
-    />
+    <ScrollView key={mode.kind} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 16, paddingBottom: 32 }}>
+      {mode.kind === "image" ? (
+        <ImageViewer theme={theme} images={task.attachments.filter(isImage)} startId={mode.id} onClose={toView} />
+      ) : (
+        <TaskView
+          theme={theme}
+          task={task}
+          session={session}
+          onInsert={onInsert}
+          onBack={onBack}
+          onDeleted={onClosed}
+          onEdit={() => setMode({ kind: "edit" })}
+          onOpenImage={(id) => setMode({ kind: "image", id })}
+        />
+      )}
+    </ScrollView>
   );
 }
 
@@ -129,7 +129,6 @@ function TaskView(props: {
   const { colors } = theme;
   const { archivedEpics } = useBoard();
   const items = useItemsAround(task);
-  const [showHistory, setShowHistory] = useState(false);
   const [draftPending, discardDraft] = useDraftPending(task);
   const toast = useToast();
   const archived = task.archivedAt !== null;
@@ -251,22 +250,7 @@ function TaskView(props: {
         </View>
       )}
 
-      <View>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ expanded: showHistory }}
-          onPress={() => setShowHistory(!showHistory)}
-          style={{ flexDirection: "row", alignItems: "center", gap: 4, alignSelf: "flex-start", minHeight: 40 }}
-        >
-          <Icon name={showHistory ? "ChevronDown" : "ChevronRight"} size={13} color={colors.foregroundMuted} />
-          <Text style={{ fontSize: 12, fontWeight: "600", color: colors.foregroundMuted }}>History</Text>
-        </Pressable>
-        {showHistory ? (
-          <View style={{ marginTop: 8 }}>
-            <History theme={theme} task={task} items={items} session={session} unlabelled />
-          </View>
-        ) : null}
-      </View>
+      <History theme={theme} task={task} items={items} session={session} />
     </View>
   );
 }

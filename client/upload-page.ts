@@ -58,7 +58,7 @@ export function uploadPage(theme: Theme): string {
     --success: ${cssColor(c.statusSuccess, "green")};
     font: 13px/1.4 system-ui, sans-serif;
   }
-  html, body { margin: 0; background: transparent; color: var(--fg); }
+  html, body { margin: 0; background: var(--surface); color: var(--fg); }
   #zone { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px; border: 1px dashed var(--border);
     border-radius: 6px; background: var(--surface); }
   #zone.over { border: 1px solid var(--accent); }

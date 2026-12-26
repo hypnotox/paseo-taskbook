@@ -1,13 +1,14 @@
-import { Icon, useToast } from "@getpaseo/plugin/client/ui";
+import type { PluginHostProps } from "@getpaseo/plugin/client";
+import { Modal as Dialog, Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { errorMessage } from "paseo-plugin-core";
-import { createContext, type RefObject, useContext, useLayoutEffect, useRef, useState } from "react";
+import { createContext, type ReactNode, type RefObject, useContext, useLayoutEffect, useRef, useState } from "react";
 import { Modal, Pressable, ScrollView, Text, View } from "react-native";
 import { type ItemStatus, STATUS_LABEL, type Task } from "../shared/tasks";
 import { menuPosition, moveOptions, OPTION_HEIGHT } from "./status-menu";
 import { updateTask } from "./store";
 import { statusColor, type Theme, tint } from "./ui";
 
-export interface MenuProps {
+interface MenuProps {
   theme: Theme;
   trigger: RefObject<View | null>;
   options: ItemStatus[];
@@ -16,7 +17,37 @@ export interface MenuProps {
 }
 
 /** Keep the menu inside the host dialog's focus trap, above both of its scroll views. */
-export const DialogMenu = createContext<((menu: MenuProps | null) => void) | null>(null);
+const DialogMenu = createContext<((menu: MenuProps | null) => void) | null>(null);
+
+/** Updating the floating menu leaves its trigger in the same mounted children. */
+export function StatusDialog({
+  title,
+  open,
+  onOpenChange,
+  layout,
+  children,
+}: {
+  title: string;
+  open: boolean;
+  onOpenChange(open: boolean): void;
+  layout: PluginHostProps["layout"];
+  children: ReactNode;
+}) {
+  const [menu, setMenu] = useState<MenuProps | null>(null);
+  const changeOpen = (next: boolean) => {
+    // A compact sheet can already be dismissed when Paseo reports the change.
+    if (!next && menu && !layout.compact && layout.platform === "web") return menu.close();
+    onOpenChange(next);
+  };
+  return (
+    <Dialog title={title} open={open} onOpenChange={changeOpen}>
+      <Dialog.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
+        <DialogMenu.Provider value={setMenu}>{children}</DialogMenu.Provider>
+        {menu ? <StatusMenuLayer {...menu} /> : null}
+      </Dialog.Content>
+    </Dialog>
+  );
+}
 
 /** Rows and details share the same immediate status change. Archived badges are always static. */
 export function StatusBadge({ theme, task, readOnly }: { theme: Theme; task: Task; readOnly?: boolean }) {
@@ -69,7 +100,7 @@ function Face({ theme, status, open }: { theme: Theme; status: ItemStatus | unde
 
 interface DropdownProps {
   theme: Theme;
-  items: readonly Task[];
+  items: readonly Pick<Task, "kind" | "status">[];
   /** A single row shows its status. The selection toolbar shows "Move to". */
   status?: ItemStatus;
   onMove(status: ItemStatus): void;
@@ -116,7 +147,7 @@ function Menu(props: MenuProps) {
   );
 }
 
-export function StatusMenuLayer({ theme, trigger, options, close, onMove }: MenuProps) {
+function StatusMenuLayer({ theme, trigger, options, close, onMove }: MenuProps) {
   const { colors } = theme;
   const layer = useRef<View>(null);
   const first = useRef<View>(null);
