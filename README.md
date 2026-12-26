@@ -104,6 +104,8 @@ A task's or epic's key is its project's key and a number, `WEB-12`; a note's has
 
 ## Handing items to agents
 
+**Start the message with `/ptask` or `/pboard`.** Paseo ignores leading spaces and blank lines. If you write a sentence first, the command goes to the agent as ordinary text even on a new line. Put any instructions after `/ptask WEB-12` on the same line or on the lines below.
+
 ### /ptask
 
 `/ptask WEB-12 [instructions]` in a session's composer assigns the item to that session, sets a task or epic In progress (a note keeps its status), and sends the agent the whole ticket: key, title, kind, status, project, epic, description, the names of attached files, your instructions, and what to do. For a task or epic that is **run it**: orient, ask if anything is unclear, otherwise work, keep the item current, and set Review when done. For a note it is **ingest it**: discuss it with you, create the tasks or epics it calls for, and set it Processed with links to them, or Discarded once you agree.
