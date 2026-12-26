@@ -313,6 +313,19 @@ export const updateTaskRpc = defineRpc({
   output: itemChange,
 });
 
+const bulkAction = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("status"), status: itemStatusSchema }),
+  z.object({ type: z.literal("archive") }),
+]);
+export type BulkAction = z.infer<typeof bulkAction>;
+
+/** One board selection, applied in full or rolled back. Counts only items that changed. */
+export const bulkTasksRpc = defineRpc({
+  name: "taskbook.bulk",
+  input: z.object({ ids: z.array(itemId).min(1), action: bulkAction }),
+  output: z.object({ changed: z.number().int().nonnegative() }),
+});
+
 export const deleteTaskRpc = defineRpc({
   name: "taskbook.delete",
   input: z.object({ id: z.number().int() }),

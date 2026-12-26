@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { boardGroups } from "../client/board-list";
+import { boardGroups, selectableItems } from "../client/board-list";
 import { USER } from "../shared/tasks.ts";
 import { tempStores } from "./helpers.ts";
 
@@ -27,6 +27,10 @@ it("reveals a matching child under its closed epic and keeps orphans discoverabl
   const child = await store.create({ title: "Label", projectId, parentId: epic.id }, USER);
   const other = await store.create({ title: "Track", projectId, parentId: epic.id }, USER);
   const tasks = [epic, child, other];
+  const selectable = (query: string) => selectableItems(boardGroups(tasks, "epic", query, new Set()), query);
+  expect(selectable("label")).toEqual([child]);
+  expect(selectable("")).toEqual([epic]);
+  expect(selectableItems(boardGroups(tasks, "status", "", new Set()), "")).toEqual([child, other]);
   expect(boardGroups(tasks, "epic", "label", new Set())).toMatchObject([{ epic, open: true, tasks: [child] }]);
   expect(boardGroups(tasks, "epic", "", new Set())).toMatchObject([{ epic, open: false, tasks: [child, other] }]);
   expect(boardGroups([child], "epic", "label", new Set())).toMatchObject([{ open: true, tasks: [child] }]);

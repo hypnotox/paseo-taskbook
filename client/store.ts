@@ -11,6 +11,8 @@ import {
   archiveProjectRpc,
   archiveTaskRpc,
   assignTaskRpc,
+  type BulkAction,
+  bulkTasksRpc,
   type CreateInput,
   claimTaskRpc,
   createProjectRpc,
@@ -116,6 +118,10 @@ export function createTask(input: CreateInput): Promise<Task> {
 /** Changes the item; a move of a held item out of its holder's access releases it (see `updateTaskRpc`). */
 export function updateTask(id: number, patch: UpdatePatch): Promise<ItemChange> {
   return connected().rpc(updateTaskRpc, { id, patch });
+}
+
+export function bulkTasks(ids: number[], action: BulkAction): Promise<{ changed: number }> {
+  return connected().rpc(bulkTasksRpc, { ids, action });
 }
 
 export async function deleteTask(id: number): Promise<void> {

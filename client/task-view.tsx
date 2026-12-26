@@ -8,9 +8,9 @@ import type { DialogSession } from "./access";
 import { AttachmentsSection, isImage } from "./attachments";
 import { restoreFrom } from "./drafts";
 import { ImageViewer } from "./image-viewer";
+import { StatusBadge } from "./status-dropdown";
 import { archiveTask, clearDraft, deleteTask, loadDraft, restoreTask, useBoard } from "./store";
 import { AssigneeLine, EpicProgress, History, TaskEditor, useItemsAround, when } from "./task-editor";
-import { MoveTo, StatusBadge, useMove } from "./task-row";
 import { Button, Label, type Theme } from "./ui";
 
 interface PanelProps {
@@ -129,8 +129,6 @@ function TaskView(props: {
   const { colors } = theme;
   const { archivedEpics } = useBoard();
   const items = useItemsAround(task);
-  const move = useMove(task);
-  const [picking, setPicking] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [draftPending, discardDraft] = useDraftPending(task);
   const toast = useToast();
@@ -193,19 +191,9 @@ function TaskView(props: {
 
       <View style={{ gap: 8 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <StatusBadge theme={theme} status={task.status} open={picking} onPress={archived ? undefined : () => setPicking(!picking)} />
+          <StatusBadge theme={theme} task={task} />
           <Text style={{ fontSize: 12, color: colors.foregroundMuted }}>{`${task.key} · ${KIND_LABEL[task.kind]}`}</Text>
         </View>
-        {picking && !archived ? (
-          <MoveTo
-            theme={theme}
-            task={task}
-            onMove={(status) => {
-              setPicking(false);
-              move(status);
-            }}
-          />
-        ) : null}
         <Text selectable style={{ fontSize: 18, fontWeight: task.kind === "epic" ? "700" : "600", color: colors.foreground }}>
           {task.title}
         </Text>

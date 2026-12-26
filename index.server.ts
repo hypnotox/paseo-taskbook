@@ -43,6 +43,7 @@ import {
   archiveProjectRpc,
   archiveTaskRpc,
   assignTaskRpc,
+  bulkTasksRpc,
   claimTaskRpc,
   createProjectRpc,
   createTaskRpc,
@@ -174,6 +175,7 @@ function registerTaskbook(server: PluginServerContext) {
   server.handle(taskHistoryRpc, async ({ id }) => ({ events: await store.history(id) }));
   // Archive and Restore are the user's alone: agents have no tool for either.
   server.handle(archiveTaskRpc, ({ id }) => store.archiveItem(id, USER));
+  server.handle(bulkTasksRpc, ({ ids, action }) => store.bulk(ids, action, USER));
   server.handle(restoreTaskRpc, ({ id }) => store.restore(id, USER));
   server.handle(draftGetRpc, async ({ scope }) => ({ draft: await store.draft(scope) }));
   server.handle(draftPutRpc, async ({ scope, fields, baseUpdatedAt }) => {

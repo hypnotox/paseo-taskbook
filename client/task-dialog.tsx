@@ -1,5 +1,6 @@
+import type { PluginHostProps } from "@getpaseo/plugin/client";
 import { Modal, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
-import { useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Text, useWindowDimensions, View } from "react-native";
 import { OWN_ONLY, type Project } from "../shared/projects";
 import type { Assignee, Task } from "../shared/tasks";
@@ -7,6 +8,7 @@ import { effectiveAccessIn, listedProjects, newItemProject } from "./access";
 import { AccessRow } from "./access-row";
 import { dialogItems } from "./dialog-items";
 import { type LinkableFolder, LinkFolder } from "./project-forms";
+import { DialogMenu, type MenuProps, StatusMenuLayer } from "./status-dropdown";
 import { useBoard } from "./store";
 import { TaskEditor } from "./task-editor";
 import { TaskRow } from "./task-row";
@@ -15,6 +17,7 @@ import { Button, Chip, inputStyle, Label, type Theme } from "./ui";
 
 interface DialogProps {
   theme: Theme;
+  layout: PluginHostProps["layout"];
   hostId: string;
   open: boolean;
   onOpenChange(open: boolean): void;
@@ -40,12 +43,23 @@ interface DialogProps {
 
 /** The pill and New workspace share one dialog. Closing it flushes the draft and resets navigation. */
 export function TaskDialog(props: DialogProps) {
-  const { open, onOpenChange, project } = props;
   const [note, setNote] = useState(false);
+  return <DialogFrame {...props}>{props.open ? <DialogBody {...props} note={note} setNote={setNote} /> : null}</DialogFrame>;
+}
+
+/** Updating the floating menu leaves its trigger in the same mounted children. */
+function DialogFrame({ open, onOpenChange, project, layout, children }: DialogProps & { children: ReactNode }) {
+  const [menu, setMenu] = useState<MenuProps | null>(null);
+  const changeOpen = (next: boolean) => {
+    // A compact sheet can already be dismissed when Paseo reports the change.
+    if (!next && menu && !layout.compact && layout.platform === "web") return menu.close();
+    onOpenChange(next);
+  };
   return (
-    <Modal title={project ? `Tasks · ${project.name}` : "Tasks"} open={open} onOpenChange={onOpenChange}>
+    <Modal title={project ? `Tasks · ${project.name}` : "Tasks"} open={open} onOpenChange={changeOpen}>
       <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
-        {open ? <DialogBody {...props} note={note} setNote={setNote} /> : null}
+        <DialogMenu.Provider value={setMenu}>{children}</DialogMenu.Provider>
+        {menu ? <StatusMenuLayer {...menu} /> : null}
       </Modal.Content>
     </Modal>
   );

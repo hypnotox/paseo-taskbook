@@ -91,7 +91,7 @@ function dialogTarget(entry: ShownEntry, name: string, rootPath: string | null):
  * offers Restore; a folder in no Paseo project gets none, unless the session holds an item or its
  * access reaches beyond its own project (`all`, or added projects), which every pill marks.
  */
-export function TasksPill({ workspaceId, agentId, theme, host, openScreen }: PluginComposerPillItemProps) {
+export function TasksPill({ workspaceId, agentId, theme, host, layout, openScreen }: PluginComposerPillItemProps) {
   const paseoProjectId = useWorkspace(workspaceId, (w) => w.projectId);
   const folderName = useWorkspace(workspaceId, (w) => w.projectDisplayName);
   const rootPath = useWorkspace(workspaceId, (w) => w.projectRootPath);
@@ -125,6 +125,7 @@ export function TasksPill({ workspaceId, agentId, theme, host, openScreen }: Plu
       <ComposerPill icon={face.icon} label={face.label} title={face.title} onPress={() => setOpen(true)} />
       <TaskDialog
         theme={theme}
+        layout={layout}
         hostId={host.id}
         open={open}
         onOpenChange={setOpen}
@@ -143,7 +144,7 @@ export function TasksPill({ workspaceId, agentId, theme, host, openScreen }: Plu
  * project's dialog, Link project where it has no link, or the archived project's name where it is
  * linked to one. Hidden while no Paseo project is chosen.
  */
-export function NewWorkspaceTasks({ theme }: PluginNewWorkspaceItemProps) {
+export function NewWorkspaceTasks({ theme, layout }: PluginNewWorkspaceItemProps) {
   const { project: chosen, host } = useNewWorkspace();
   const board = useBoard();
   const [open, setOpen] = useState(false);
@@ -155,7 +156,7 @@ export function NewWorkspaceTasks({ theme }: PluginNewWorkspaceItemProps) {
   return (
     <>
       <Action title={face.label} icon={face.icon} onPress={() => setOpen(true)} />
-      <TaskDialog theme={theme} hostId={host.id} open={open} onOpenChange={setOpen} project={project} folder={folder} />
+      <TaskDialog theme={theme} layout={layout} hostId={host.id} open={open} onOpenChange={setOpen} project={project} folder={folder} />
     </>
   );
 }

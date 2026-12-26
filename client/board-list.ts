@@ -50,3 +50,11 @@ export function boardGroups(
   if (loose.length) groups.push({ id: "no-epic", label: "No epic", open: open("no-epic", true), tasks: loose.sort(byStatus) });
   return groups;
 }
+
+/** Only matching rows on screen, excluding collapsed children and parents shown just for context. */
+export function selectableItems(groups: readonly Group[], query: string): Task[] {
+  return groups.flatMap(({ epic, open, tasks }) => {
+    const rows = open ? tasks : [];
+    return epic && matchesText(epic, query) ? [epic, ...rows] : rows;
+  });
+}

@@ -29,6 +29,7 @@ import {
   type ArchivedProjectCounts,
   type Assignee,
   type Attachment,
+  type BulkAction,
   byRecent,
   type Changes,
   type CreateInput,
@@ -649,11 +650,30 @@ export class TaskStore {
   async archiveItem(id: number, actor: Actor): Promise<Task> {
     return this.transaction((db) => {
       const before = reachableItem(readState(db), id);
-      if (before.archivedAt !== null) throw new Error(`${before.key} is archived already.`);
-      const at = now();
-      const after = { ...before, archivedAt: at, assignee: null, releasedFrom: null };
-      commit(db, before, after, { type: "archived", actor, at, keepUpdatedAt: true });
+      archiveManually(db, before, actor, now());
       return taskById(db, id);
+    });
+  }
+
+  /** Status and manual archive leave relationships intact, so all checks can use one snapshot. */
+  async bulk(ids: readonly number[], action: BulkAction, actor: Actor): Promise<{ changed: number }> {
+    return this.transaction((db) => {
+      const state = readState(db);
+      const at = now();
+      let changed = 0;
+      for (const id of new Set(ids)) {
+        const before = changeable(state, id);
+        if (action.type === "archive") {
+          archiveManually(db, before, actor, at);
+        } else {
+          if (before.status === action.status) continue;
+          const after = { ...before, status: action.status };
+          validate(state, before, after);
+          commit(db, before, after, { type: "updated", actor, at });
+        }
+        changed++;
+      }
+      return { changed };
     });
   }
 
@@ -1791,6 +1811,12 @@ function updateItem(
     assignment !== undefined && Object.keys(diff(before, after)).every((field) => field === "assignee" || field === "releasedFrom");
   commit(db, before, after, { type: onlyAssign ? "assigned" : "updated", actor, at });
   return taskById(db, id);
+}
+
+function archiveManually(db: DatabaseSync, before: Task, actor: Actor, at: string): void {
+  if (before.archivedAt !== null) throw new Error(`${before.key} is archived already.`);
+  const after = { ...before, archivedAt: at, assignee: null, releasedFrom: null };
+  commit(db, before, after, { type: "archived", actor, at, keepUpdatedAt: true });
 }
 
 /** Removes the epic from each of its tasks, archived ones too, with an event on each task. */

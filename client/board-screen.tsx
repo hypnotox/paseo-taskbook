@@ -7,8 +7,9 @@ import { type TaskProjectId, taskProjectIdSchema } from "../shared/projects";
 import { isUnfinished, type Task } from "../shared/tasks";
 import { type ArchivedItems, useArchived } from "./archived";
 import { boardFilter, projectHierarchy, useBetterProjects } from "./better-projects";
-import { boardGroups } from "./board-list";
+import { boardGroups, selectableItems } from "./board-list";
 import { BoardToolbar, type BoardView } from "./board-toolbar";
+import { BulkToolbar, useBulkSelection } from "./bulk-actions";
 import { openItemFate } from "./item-archive";
 import { NewItemEditor } from "./new-item";
 import { existingProject } from "./projects";
@@ -104,6 +105,11 @@ export function BoardScreen({ theme, host, layout, params }: PluginScreenProps) 
     else next.add(id);
     setToggled(next);
   };
+  const eligible = useMemo(() => selectableItems(groups, query), [groups, query]);
+  const bulk = useBulkSelection(eligible);
+  // Screen navigation can change the scope even while the normal toolbar is hidden.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only a new screen request or filter change ends selection.
+  useEffect(() => bulk.close(), [params.compose, view, project]);
   const top = () => list.current?.scrollTo({ y: 0, animated: false });
   const switchView = (next: BoardView) => {
     setView(next);
@@ -153,6 +159,7 @@ export function BoardScreen({ theme, host, layout, params }: PluginScreenProps) 
     theme,
     task,
     active: editingTask?.id === task.id,
+    selection: bulk.active?.row(task),
     project: !ids || (view !== "archived" && ids.size > 1) ? task.projectName : null,
     onOpen: () => setEditing(task),
   });
@@ -174,37 +181,50 @@ export function BoardScreen({ theme, host, layout, params }: PluginScreenProps) 
           paddingTop: compact ? 4 : 12,
         }}
       >
-        <BoardToolbar
-          theme={theme}
-          view={view}
-          onView={switchView}
-          onNew={create}
-          compact={compact}
-          query={query}
-          onQuery={(value) => {
-            setQueries({ ...queries, [view]: value });
-            top();
-          }}
-          notes={openNotes}
-          projects={choices}
-          selected={filtered}
-          onSelect={(id) => {
-            selectProject(id);
-            setEditing(null);
-            top();
-          }}
-          byEpic={byEpic}
-          toggleGrouping={() => {
-            setByEpic(!byEpic);
-            top();
-          }}
-          combined={combined}
-          descendants={descendantCount}
-          toggleCombined={() => {
-            setIncludeFor(combined ? null : project);
-            top();
-          }}
-        />
+        {bulk.active ? (
+          <BulkToolbar theme={theme} selection={bulk.active} />
+        ) : (
+          <BoardToolbar
+            theme={theme}
+            onStartSelection={
+              groups.length && board.status === "ready"
+                ? () => {
+                    setEditing(null);
+                    bulk.start();
+                  }
+                : undefined
+            }
+            view={view}
+            onView={switchView}
+            onNew={create}
+            compact={compact}
+            narrow={width < 380}
+            query={query}
+            onQuery={(value) => {
+              setQueries({ ...queries, [view]: value });
+              top();
+            }}
+            notes={openNotes}
+            projects={choices}
+            selected={filtered}
+            onSelect={(id) => {
+              selectProject(id);
+              setEditing(null);
+              top();
+            }}
+            byEpic={byEpic}
+            toggleGrouping={() => {
+              setByEpic(!byEpic);
+              top();
+            }}
+            combined={combined}
+            descendants={descendantCount}
+            toggleCombined={() => {
+              setIncludeFor(combined ? null : project);
+              top();
+            }}
+          />
+        )}
         {board.status === "error" ? <Text style={{ color: colors.statusDanger }}>{board.error}</Text> : null}
         {board.status === "loading" ? <Text style={{ color: colors.foregroundMuted }}>Loading tasks…</Text> : null}
         <ScrollView ref={list} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: pad * 2, gap: 12 }}>
@@ -262,7 +282,7 @@ export function BoardScreen({ theme, host, layout, params }: PluginScreenProps) 
               <Text style={{ fontWeight: "600", fontSize: 17, color: colors.foreground, textAlign: "center" }}>
                 {searching ? "No matches" : choices.length ? `No ${view} here yet` : "Create a project to get started"}
               </Text>
-              {searching ? (
+              {bulk.active ? null : searching ? (
                 <Button theme={theme} label="Clear search" onPress={() => setQueries({ ...queries, [view]: "" })} />
               ) : choices.length ? (
                 <Button theme={theme} label={view === "notes" ? "New note" : "New task"} onPress={create} />

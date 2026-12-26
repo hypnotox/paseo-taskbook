@@ -16,6 +16,7 @@ import {
   archiveProjectRpc,
   archiveTaskRpc,
   assignTaskRpc,
+  bulkTasksRpc,
   claimTaskRpc,
   createProjectRpc,
   createTaskRpc,
@@ -309,6 +310,50 @@ describe("requests from the apps", () => {
     await changeSettings(ready(14));
     expect((await call<{ task: Task }>(getTaskRpc, { id: task.id })).task.archivedAt).toBeNull();
     await expect(call(restoreTaskRpc, { id: task.id })).rejects.toThrow(/is not archived/);
+  });
+
+  it("changes a selection atomically, recording only actual changes and pushing once per batch", async () => {
+    const { call, inbox, watch } = start(ready(0));
+    const projectId = await inbox();
+    const task = await call<Task>(createTaskRpc, { title: "Label", projectId });
+    const epic = await call<Task>(createTaskRpc, { title: "Shipping", kind: "epic", projectId });
+    const note = await call<Task>(createTaskRpc, { title: "Idea", kind: "note", projectId });
+    const history = async (id: number) => (await call<{ events: TaskEvent[] }>(taskHistoryRpc, { id })).events;
+    const ids = [task.id, epic.id, task.id];
+    const action = { type: "status", status: "done" };
+    const pushed = watch();
+    await settle();
+    const initial = pushed.length;
+    await expect(call(bulkTasksRpc, { ids: [...ids, note.id], action })).rejects.toThrow(/not a status/);
+    expect(await history(task.id)).toHaveLength(1);
+    expect(await call(bulkTasksRpc, { ids, action })).toEqual({ changed: 2 });
+    expect(await call(bulkTasksRpc, { ids, action })).toEqual({ changed: 0 });
+    await settle();
+    expect(pushed).toHaveLength(initial + 1);
+    expect(pushed.at(-1)?.tasks.filter((item) => item.status === "done")).toHaveLength(2);
+    expect(await history(epic.id)).toMatchObject([{ type: "updated", actor: { kind: "user" } }, { type: "created" }]);
+    expect(await call(bulkTasksRpc, { ids: [note.id], action: { type: "status", status: "processed" } })).toEqual({ changed: 1 });
+  });
+
+  it("archives the full selection with the usual release and rejects stale selections", async () => {
+    const { call, inbox } = start(ready(0));
+    const projectId = await inbox();
+    const make = (title: string) => call<Task>(createTaskRpc, { title, projectId });
+    const first = await make("First");
+    const second = await make("Second");
+    const third = await make("Third");
+    await call(setAccessRpc, { agentId: "a1", access: "all" });
+    await call(assignTaskRpc, { id: first.id, assignee: { agentId: "a1", title: "session" } });
+    const read = async (id: number) => (await call<{ task: Task }>(getTaskRpc, { id })).task;
+    const before = await read(first.id);
+    const action = { type: "archive" };
+    expect(await call(bulkTasksRpc, { ids: [first.id, second.id], action })).toEqual({ changed: 2 });
+    expect(await read(first.id)).toMatchObject({ assignee: null, releasedFrom: null, status: before.status, updatedAt: before.updatedAt });
+    expect((await read(second.id)).archivedAt).not.toBeNull();
+    const ids = [third.id, first.id];
+    await expect(call(bulkTasksRpc, { ids, action })).rejects.toThrow(/archived/);
+    await expect(call(bulkTasksRpc, { ids, action: { type: "status", status: "done" } })).rejects.toThrow(/archived/);
+    expect(await read(third.id)).toEqual(third);
   });
 
   it("archive an item by hand as the user's change, refuse every change and take of it until Restore, and still delete it", async () => {

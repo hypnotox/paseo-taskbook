@@ -31,14 +31,14 @@ export function statusColor(_theme: Theme, status: ItemStatus): string {
 export const tint = (hex: string, alpha: string) => `${hex}${alpha}`;
 
 /** A status as a tinted pill; the selected one is stronger and outlined in its colour. */
-export function StatusChip(props: { theme: Theme; status: ItemStatus; selected?: boolean; label?: string; onPress(): void }) {
+export function StatusChip(props: { theme: Theme; status: ItemStatus; selected: boolean; onPress(): void }) {
   const { theme, status, selected } = props;
   const color = statusColor(theme, status);
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={props.label ?? STATUS_LABEL[status]}
-      accessibilityState={{ selected: !!selected }}
+      accessibilityLabel={STATUS_LABEL[status]}
+      accessibilityState={{ selected }}
       onPress={props.onPress}
       style={({ pressed }) => ({
         flexDirection: "row",

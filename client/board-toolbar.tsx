@@ -19,6 +19,7 @@ interface ToolbarProps {
   view: BoardView;
   onView(view: BoardView): void;
   onNew(): void;
+  onStartSelection: (() => void) | undefined;
   query: string;
   onQuery(query: string): void;
   notes: number;
@@ -31,13 +32,26 @@ interface ToolbarProps {
   combined: boolean;
   toggleCombined(): void;
   compact: boolean;
+  narrow: boolean;
 }
 
 export function BoardToolbar(props: ToolbarProps) {
-  const { theme, view, query, compact } = props;
+  const { theme, view, query, compact, narrow } = props;
   const { colors } = theme;
   const create =
     view === "archived" ? null : <Button theme={theme} icon="Plus" kind="primary" label={CREATE_LABEL[view]} onPress={props.onNew} />;
+  const select = !props.onStartSelection ? null : narrow ? (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Select"
+      onPress={props.onStartSelection}
+      style={{ width: 40, height: 40, alignItems: "center", justifyContent: "center", backgroundColor: colors.surface2, borderRadius: 8 }}
+    >
+      <Icon name="SquareCheckBig" size={18} color={colors.foreground} />
+    </Pressable>
+  ) : (
+    <Button theme={theme} label="Select" icon="SquareCheckBig" onPress={props.onStartSelection} />
+  );
   const tabs = (
     <View
       style={{
@@ -81,11 +95,13 @@ export function BoardToolbar(props: ToolbarProps) {
     <View style={{ gap: 10, paddingBottom: 12, borderBottomWidth: 1, borderColor: colors.border }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         {tabs}
+        {compact ? null : select}
         {compact ? null : create}
       </View>
       {compact && scope ? (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
           {scope}
+          {select}
           {create}
         </View>
       ) : null}
@@ -157,7 +173,7 @@ export function BoardToolbar(props: ToolbarProps) {
   );
 }
 
-function ProjectFilter({ theme, selected, projects, onSelect, compact }: ToolbarProps) {
+function ProjectFilter({ theme, selected, projects, onSelect, compact, narrow }: ToolbarProps) {
   const { colors } = theme;
   const [open, setOpen] = useState(false);
   const choose = (project: TaskProjectId | null) => {
@@ -185,7 +201,7 @@ function ProjectFilter({ theme, selected, projects, onSelect, compact }: Toolbar
           borderRadius: 8,
         })}
       >
-        <Icon name="Folder" size={16} color={colors.foregroundMuted} />
+        {narrow ? null : <Icon name="Folder" size={16} color={colors.foregroundMuted} />}
         <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 14, fontWeight: "600", color: colors.foreground }}>
           {selected?.name ?? "All projects"}
         </Text>
