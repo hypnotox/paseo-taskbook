@@ -1,5 +1,5 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
-import { Icon, Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
+import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { errorMessage } from "paseo-plugin-core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type ScrollView as NativeScroll, Pressable, Text, View } from "react-native";
@@ -14,6 +14,7 @@ import { openItemFate } from "./item-archive";
 import { NewItemEditor } from "./new-item";
 import { existingProject } from "./projects";
 import { ProjectsView } from "./projects-view";
+import { StatusDialog } from "./status-dropdown";
 import { getTask, useBoard } from "./store";
 import { TaskRow } from "./task-row";
 import { TaskPanel } from "./task-view";
@@ -54,11 +55,6 @@ export function BoardScreen({ theme, host, layout, params }: PluginScreenProps) 
   const [width, setWidth] = useState(0);
   const [focused, setFocused] = useState(false);
   const list = useRef<NativeScroll>(null);
-  const detail = useRef<NativeScroll>(null);
-  const focusPanel = useCallback((active: boolean) => {
-    setFocused(active);
-    detail.current?.scrollTo({ y: 0, animated: false });
-  }, []);
   // Sections the user opened or closed, against their default.
   const [toggled, setToggled] = useState<ReadonlySet<string>>(new Set());
   const [editing, setEditing] = useState<Task | NewItem | null>(null);
@@ -302,10 +298,8 @@ export function BoardScreen({ theme, host, layout, params }: PluginScreenProps) 
         </ScrollView>
       </View>
       {editingTask ? (
-        <ScrollView
-          ref={detail}
+        <View
           key={editingTask.id}
-          keyboardShouldPersistTaps="handled"
           style={{
             flex: 1,
             maxWidth: split ? "45%" : "100%",
@@ -313,28 +307,28 @@ export function BoardScreen({ theme, host, layout, params }: PluginScreenProps) 
             borderLeftWidth: split ? 1 : 0,
             borderColor: colors.border,
           }}
-          contentContainerStyle={{ padding: pad, paddingBottom: pad * 2 }}
         >
-          <View style={{ maxWidth: 760, width: "100%", alignSelf: "center" }}>
+          <View style={{ flex: 1, maxWidth: 800, width: "100%", alignSelf: "center" }}>
             <TaskPanel
               theme={theme}
               projects={board.projects}
               task={editingTask}
-              onFocusChange={focusPanel}
+              onFocusChange={setFocused}
               onBack={closeItem}
               onClosed={closeItem}
             />
           </View>
-        </ScrollView>
+        </View>
       ) : null}
-      <Modal
+      <StatusDialog
+        layout={layout}
         title={newItem?.note ? "New note" : "New task"}
         open={!!newItem}
         onOpenChange={(open) => {
           if (!open) setEditing((current) => (current === newItem ? null : current));
         }}
       >
-        <Modal.Content>
+        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 16 }}>
           {newItem && board.status === "ready" ? (
             <NewItemEditor
               key={newItem.note ? "draft-note" : "draft"}
@@ -350,8 +344,8 @@ export function BoardScreen({ theme, host, layout, params }: PluginScreenProps) 
           ) : (
             <Text style={{ color: colors.foregroundMuted }}>Loading projects…</Text>
           )}
-        </Modal.Content>
-      </Modal>
+        </ScrollView>
+      </StatusDialog>
     </View>
   );
 }

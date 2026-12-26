@@ -183,7 +183,7 @@ export function ProjectsView({
         </View>
       ) : null}
       <Modal title="New project" open={creating} onOpenChange={onCreatingChange}>
-        <Modal.Content>
+        <Modal.Content contentContainerStyle={{ padding: 20 }}>
           {creating ? (
             <NewProjectForm
               theme={theme}
@@ -237,7 +237,7 @@ function ProjectDialog({
         if (!open) onClose();
       }}
     >
-      <Modal.Content key={linking ? "link" : "manage"} contentContainerStyle={{ padding: 16, gap: 12 }}>
+      <Modal.Content key={linking ? "link" : "manage"} contentContainerStyle={{ paddingHorizontal: 20, paddingVertical: 12 }}>
         {linking ? (
           <FolderPicker theme={theme} project={project} projects={projects} tree={tree} paseo={paseo} onDone={() => setLinking(false)} />
         ) : (
@@ -273,8 +273,6 @@ function ProjectSettings({
   const [archiveReleased, setArchiveReleased] = useState<readonly ReleasedItem[]>([]);
   const otherNames = projects.filter((other) => other.id !== project.id).map((other) => other.name);
   const muted = { fontSize: 14, color: colors.foregroundMuted };
-  const former = project.formerKeys.length > 0 ? ` · formerly ${project.formerKeys.join(", ")}` : "";
-  const numbering = `Next ${formatKey(project.key, "task", project.next)}, note ${formatKey(project.key, "note", project.nextNote)}${former}`;
   const archiveRevision = JSON.stringify({ defaultAccess: project.defaultAccess, links: project.links });
   const archiveGen = useRef(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset archive confirmation and invalidate any in-flight preview when links or default access change.
@@ -344,61 +342,82 @@ function ProjectSettings({
   };
 
   return (
-    <View style={{ gap: 12 }}>
+    <View style={{ gap: 16 }}>
       <View style={{ gap: 4 }}>
-        <Text style={{ fontSize: 16, fontWeight: "600", color: colors.foreground }}>{`${project.name} · ${project.key}`}</Text>
-        <Text style={muted}>{numbering}</Text>
+        {editing === "name" ? (
+          <InlineEdit
+            theme={theme}
+            label="Project name"
+            initial={project.name}
+            problem={(text) => nameProblem(text, otherNames)}
+            save={(text) => renameProject(project.id, text).then((saved) => `Renamed to ${saved.name}`)}
+            onClose={() => setEditing(null)}
+          />
+        ) : (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <Text style={{ flex: 1, fontSize: 18, fontWeight: "600", color: colors.foreground }}>{project.name}</Text>
+            <Button
+              kind="quiet"
+              theme={theme}
+              icon="Pencil"
+              label="Rename"
+              disabled={editing !== null}
+              onPress={() => setEditing("name")}
+            />
+          </View>
+        )}
+        {editing === "key" ? (
+          <InlineEdit
+            theme={theme}
+            label="Project key"
+            initial={project.key}
+            asKey
+            save={(text) => setProjectKey(project.id, text).then((saved) => `Key is now ${saved.key}`)}
+            onClose={() => setEditing(null)}
+          />
+        ) : (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <View style={{ flex: 1, flexDirection: "row", alignItems: "center", flexWrap: "wrap", columnGap: 10, rowGap: 4 }}>
+              <Text style={{ fontSize: 14, fontWeight: "600", color: colors.foreground }}>{project.key}</Text>
+              <Text style={[muted, { maxWidth: "100%" }]}>{`Next item ${formatKey(project.key, "task", project.next)}`}</Text>
+              <Text style={[muted, { maxWidth: "100%" }]}>{`Next note ${formatKey(project.key, "note", project.nextNote)}`}</Text>
+            </View>
+            <Button
+              kind="quiet"
+              theme={theme}
+              icon="Pencil"
+              label="Change key"
+              disabled={editing !== null}
+              onPress={() => setEditing("key")}
+            />
+          </View>
+        )}
+        {project.formerKeys.length ? <Text style={muted}>{`Formerly ${project.formerKeys.join(", ")}`}</Text> : null}
         {parents.length ? <Text style={muted}>{`Under ${parents.map((p) => p.name).join(", ")}`}</Text> : null}
         {childrenBoards.length ? <Text style={muted}>{`Children · ${childrenBoards.map((p) => p.key).join(", ")}`}</Text> : null}
       </View>
-      {!editing ? (
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-          <Button theme={theme} icon="Pencil" label="Rename" onPress={() => setEditing("name")} />
-          <Button theme={theme} icon="Hash" label="Change key" onPress={() => setEditing("key")} />
-        </View>
-      ) : null}
-      {editing === "name" ? (
-        <InlineEdit
-          theme={theme}
-          label="Name"
-          initial={project.name}
-          problem={(text) => nameProblem(text, otherNames)}
-          save={(text) => renameProject(project.id, text).then((saved) => `Renamed to ${saved.name}`)}
-          onClose={() => setEditing(null)}
-        />
-      ) : null}
-      {editing === "key" ? (
-        <InlineEdit
-          theme={theme}
-          label="Key"
-          initial={project.key}
-          asKey
-          save={(text) => setProjectKey(project.id, text).then((saved) => `Key is now ${saved.key}`)}
-          onClose={() => setEditing(null)}
-        />
-      ) : null}
-      <View style={{ gap: 10, borderTopWidth: 1, borderColor: colors.border, paddingTop: 12 }}>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+      <View style={{ gap: 8, borderTopWidth: 1, borderColor: colors.border, paddingTop: 8 }}>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", columnGap: 8 }}>
           <Text style={{ fontSize: 15, fontWeight: "600", color: colors.foreground }}>Linked folders</Text>
-          <Button theme={theme} icon="Link" label="Link a folder" onPress={onLink} />
+          <Button kind="quiet" theme={theme} icon="Link" label="Link a folder" disabled={editing !== null} onPress={onLink} />
         </View>
-        {links.length === 0 ? (
-          <Text style={muted}>Link a folder so sessions there use this project. Several checkouts can share a project.</Text>
-        ) : null}
+        {links.length === 0 ? <Text style={muted}>No folders linked. Link a Paseo folder to use this board in its sessions.</Text> : null}
         {links.map((link) => (
-          <View key={link.paseoProjectId} style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <View key={link.paseoProjectId} style={{ flexDirection: "row", gap: 10, alignItems: "center" }}>
             <Icon
               name={link.dangling ? "TriangleAlert" : "Folder"}
-              size={14}
+              size={17}
               color={link.dangling ? colors.statusWarning : colors.foregroundMuted}
             />
-            <View style={{ flex: 1, gap: 1 }}>
-              <Text style={{ fontSize: 14, color: colors.foreground }}>{link.rootPath ?? "Unknown path"}</Text>
-              <Text style={muted}>
-                {link.dangling ? `${link.name ?? "Unknown name"} · no longer a project in Paseo` : (link.name ?? "Unknown name")}
-              </Text>
+            <View style={{ flex: 1, gap: 3 }}>
+              <Text style={{ fontSize: 14, fontWeight: "500", color: colors.foreground }}>{link.name ?? "Unknown folder"}</Text>
+              <Text style={muted}>{link.rootPath ?? "Unknown path"}</Text>
+              {link.dangling ? (
+                <Text style={{ fontSize: 13, fontWeight: "500", color: colors.statusWarning }}>No longer listed in Paseo</Text>
+              ) : null}
             </View>
             <Button
+              kind="quiet"
               theme={theme}
               label={link.dangling ? "Remove" : "Unlink"}
               disabled={confirmation.busy}
@@ -431,15 +450,28 @@ function ProjectSettings({
           </View>
         ) : null}
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-          <Button
-            theme={theme}
-            kind={confirmArchive ? "danger" : "plain"}
-            icon="Archive"
-            label={confirmArchive ? "Really archive?" : "Archive"}
-            disabled={archiveBusy}
-            onPress={archive}
-          />
-          {confirmArchive ? <Button theme={theme} label="Cancel" disabled={archiveBusy} onPress={() => setConfirmArchive(false)} /> : null}
+          {confirmArchive ? (
+            <>
+              <Button
+                theme={theme}
+                kind="danger"
+                icon="Archive"
+                label="Really archive?"
+                disabled={archiveBusy || editing !== null}
+                onPress={archive}
+              />
+              <Button kind="quiet" theme={theme} label="Cancel" disabled={archiveBusy} onPress={() => setConfirmArchive(false)} />
+            </>
+          ) : (
+            <Button
+              kind="quiet"
+              theme={theme}
+              icon="Archive"
+              label="Archive project"
+              disabled={archiveBusy || editing !== null}
+              onPress={archive}
+            />
+          )}
         </View>
       </View>
     </View>
@@ -507,7 +539,12 @@ function DefaultAccessSection({ theme, project, projects, parents, childrenBoard
 
   return (
     <View style={{ gap: 10, borderTopWidth: 1, borderColor: colors.border, paddingTop: 12 }}>
-      <Text style={{ fontSize: 15, fontWeight: "600", color: colors.foreground }}>Default access</Text>
+      <View style={{ gap: 5 }}>
+        <Text style={{ fontSize: 15, fontWeight: "600", color: colors.foreground }}>Default access</Text>
+        <Text style={muted}>
+          Choose which projects agents in linked folders can work on. Individual sessions can override this setting.
+        </Text>
+      </View>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         {DEFAULT_CHOICES.map((entry) => (
           <Chip
@@ -519,7 +556,6 @@ function DefaultAccessSection({ theme, project, projects, parents, childrenBoard
           />
         ))}
       </View>
-      {choice === "all" ? <Text style={muted}>Sessions in {project.name} reach every project by default.</Text> : null}
       {choice === "selected" ? (
         <View style={{ gap: 8 }}>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
@@ -545,7 +581,7 @@ function DefaultAccessSection({ theme, project, projects, parents, childrenBoard
             <Text style={muted}>{chips.length === 0 ? "There is no other project to add." : "Every other project is added."}</Text>
           ) : showPicker ? (
             <View style={{ gap: 4 }}>
-              <Text style={muted}>{`Choose which other projects agents in ${project.name} can access by default.`}</Text>
+              <Text style={muted}>Add projects alongside {project.name}.</Text>
               {parents.length || childrenBoards.length ? (
                 <Text style={muted}>Moving projects in Better Projects won’t change access.</Text>
               ) : null}
@@ -668,18 +704,20 @@ function InlineEdit({ theme, label, initial, asKey, problem, save, onClose }: In
   return (
     <View style={{ gap: 8 }}>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
-        <Text style={{ fontSize: 14, color: colors.foregroundMuted }}>{label}</Text>
         <TextInput
           autoFocus
+          accessibilityLabel={label}
           value={text}
           onChangeText={(value) => setText(asKey ? value.toUpperCase() : value)}
           onSubmitEditing={submit}
           autoCapitalize={asKey ? "characters" : "sentences"}
           maxLength={asKey ? 10 : undefined}
-          style={[inputStyle(theme), asKey ? { width: 110 } : { flexGrow: 1, flexBasis: 160 }, { paddingVertical: 5 }]}
+          style={[inputStyle(theme), asKey ? { width: 128 } : { flexGrow: 1, flexShrink: 1, flexBasis: 164 }]}
         />
-        <Button theme={theme} kind="primary" icon="Check" label="Save" disabled={saving || !text.trim() || why !== null} onPress={submit} />
-        <Button theme={theme} label="Cancel" onPress={onClose} />
+        <View style={{ flexDirection: "row", gap: 8 }}>
+          <Button theme={theme} kind="primary" label="Save" disabled={saving || !text.trim() || why !== null} onPress={submit} />
+          <Button kind="quiet" theme={theme} label="Cancel" onPress={onClose} />
+        </View>
       </View>
       {why ? <Text style={{ fontSize: 14, color: colors.statusDanger }}>{why}</Text> : null}
     </View>
@@ -740,7 +778,7 @@ function FolderPicker({ theme, project, projects, tree, paseo, onDone }: PickerP
   return (
     <View style={{ gap: 8 }}>
       <View style={{ flexDirection: "row" }}>
-        <Button theme={theme} label="Back" icon="ArrowLeft" onPress={onDone} disabled={linking} />
+        <Button kind="quiet" theme={theme} label="Back" icon="ArrowLeft" onPress={onDone} disabled={linking} />
       </View>
       <Text style={muted}>Choose a Paseo folder for {project.name}. If it’s already linked to another project, its link moves here.</Text>
       <ChoiceSearch theme={theme} count={rows.length} query={query} onChange={setQuery} placeholder="Search folders" />
