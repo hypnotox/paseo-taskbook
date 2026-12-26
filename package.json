@@ -2,7 +2,7 @@
   "name": "paseo-taskbook",
   "version": "0.3.1",
   "private": true,
-  "description": "A task board per project: capture tasks, epics and notes from any session, manage them on a board, and let agents list, create and update them.",
+  "description": "Manage tasks, epics and notes with agents on project boards and shared or standalone meta boards.",
   "license": "AGPL-3.0-only",
   "author": "Josua Müller <hypnotox@pm.me>",
   "repository": {
