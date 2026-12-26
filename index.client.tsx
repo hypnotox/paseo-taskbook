@@ -38,7 +38,7 @@ export default function contribute(client: PluginClientContext) {
       name: "pboard",
       context: "agent",
       description:
-        "Set which projects this session's agent works on: its own (own), the project's default (default), every project (all), or its own plus those keys",
+        "Choose boards for this session's agent. Use own for the project board, default for folder access, all for every board, or keys to add to the project board.",
       argumentHint: "<own | default | all | KEY…>",
       onSubmit: runBoardCommand,
     }),

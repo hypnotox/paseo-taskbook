@@ -36,6 +36,35 @@ describe("migrate", () => {
     }
   });
 
+  it("keeps shared boards as defaults for each folder and preserves held work for custom sessions", () => {
+    const db = databaseAt(9);
+    db.exec(`
+      INSERT INTO boards(id,name,key) VALUES ('s','Shared','S'),('p','Project','P'),('m','Empty','M');
+      INSERT INTO board_links(paseo_project_id,board_id) VALUES ('a','s'),('b','s'),('c','p');
+      INSERT INTO session_grants(agent_id,mode,set_at) VALUES ('agent','custom','now'),('other','custom','now');
+      INSERT INTO items(board_id,number,title,status,assignee_agent_id,created_at,updated_at) VALUES ('s',1,'Keep','todo','agent','now','now'),
+        ('s',2,'Also keep','todo','pending','now','now'),('s',3,'Follow defaults','todo','ordinary','now','now');
+      INSERT INTO session_added_projects(agent_id,board_id) VALUES ('pending','p');
+    `);
+    migrate(db);
+    expect(db.prepare("SELECT key, kind FROM boards ORDER BY key").all()).toEqual([
+      { key: "M", kind: "meta" },
+      { key: "P", kind: "project" },
+      { key: "S", kind: "meta" },
+    ]);
+    expect(db.prepare("SELECT paseo_project_id FROM board_links WHERE is_default=1 ORDER BY 1").all()).toEqual([
+      { paseo_project_id: "a" },
+      { paseo_project_id: "b" },
+    ]);
+    expect(db.prepare("SELECT * FROM session_added_projects ORDER BY agent_id,board_id").all()).toEqual([
+      { agent_id: "agent", board_id: "s" },
+      { agent_id: "pending", board_id: "p" },
+      { agent_id: "pending", board_id: "s" },
+    ]);
+    expect(db.prepare("SELECT * FROM session_grants WHERE agent_id='pending'").get()).toBeUndefined();
+    db.close();
+  });
+
   it("leaves an up-to-date database as it is", () => {
     const db = databaseAt(MIGRATIONS.length);
     const before = schemaOf(db);

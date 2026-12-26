@@ -113,17 +113,15 @@ describe("archiving a project", () => {
     expect((await store.createProject({ name: "alpine" })).key).toBe("ALP2");
   });
 
-  it("keeps the project's links, and a link moved away while it was archived stays away after Restore", async () => {
-    const { store, alpha, beta } = await temp.board();
-    await link(store, alpha, "prj_x");
+  it("reserves an archived project board's folder and leaves meta memberships independent", async () => {
+    const { store, alpha, beta, inbox } = await temp.board();
     const archived = await store.archiveProject(alpha, USER);
-    expect(archived.links.map((link) => link.paseoProjectId)).toEqual(["prj_a", "prj_x"]);
-
-    const taker = await link(store, beta, "prj_a");
-    expect(taker.links.map((link) => link.paseoProjectId).sort()).toEqual(["prj_a", "prj_b"]);
+    expect(archived.links.map((link) => link.paseoProjectId)).toEqual(["prj_a"]);
+    await expect(link(store, beta, "prj_a")).rejects.toThrow(/already/);
+    const shared = await link(store, inbox, "prj_a");
     const restored = await store.restoreProject(alpha);
-    expect(restored.links.map((link) => link.paseoProjectId)).toEqual(["prj_x"]);
-    expect((await store.projects()).find((project) => project.id === beta)?.links).toHaveLength(2);
+    expect(restored.links).toEqual(shared.links);
+    expect((await store.projects()).find((board) => board.id === beta)?.links[0]?.paseoProjectId).toBe("prj_b");
   });
 
   it("takes no new link while it is archived, which would leave that folder's sessions without a project", async () => {

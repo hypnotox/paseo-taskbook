@@ -5,7 +5,7 @@ import { commandFailed } from "./notices";
 import { setSessionAccess } from "./store";
 
 const USAGE =
-  "Usage: /pboard own (this session's own project only), /pboard default (the project's default access), /pboard all (every project), or /pboard KEY… (its own project plus the projects with those keys).";
+  "Usage: /pboard own (project board only), /pboard default (associated boards and their grants), /pboard all (every board), or /pboard KEY… (project board plus those keys).";
 
 /**
  * What `/pboard`'s arguments ask for: `own`, `default` or `all` alone, which are words only in

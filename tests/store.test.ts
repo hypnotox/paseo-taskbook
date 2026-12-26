@@ -58,6 +58,7 @@ describe("projects", () => {
     const shop = await store.createProject({ name: "  Web shop " });
     expect(shop).toEqual({
       id: shop.id,
+      kind: "meta",
       name: "Web shop",
       key: "WS",
       formerKeys: [],
@@ -146,29 +147,28 @@ describe("projects", () => {
 });
 
 describe("links to Paseo projects", () => {
-  it("are any number per project, and one per Paseo project: linking again moves the link with what is known of it", async () => {
-    const { store, alpha, beta } = await temp.board();
+  it("replaces a project board's folder only when free and keeps other memberships and folder metadata", async () => {
+    const { store, alpha, beta, inbox } = await temp.board();
     await store.refreshLinks([{ id: paseoId("prj_a"), name: "alpha checkout", rootPath: "/work/alpha" }]);
+    await link(store, inbox, "prj_a");
+    await expect(link(store, beta, "prj_a")).rejects.toThrow(/already/);
     const second = await link(store, alpha, "prj_a2");
-    expect(second.links.map((link) => link.paseoProjectId)).toEqual(["prj_a", "prj_a2"]);
-
+    expect(second.links.map((link) => link.paseoProjectId)).toEqual(["prj_a2"]);
     const moved = await link(store, beta, "prj_a");
-    expect(moved.links).toEqual([
-      { paseoProjectId: "prj_a", name: "alpha checkout", rootPath: "/work/alpha" },
-      { paseoProjectId: "prj_b", name: null, rootPath: null },
-    ]);
-    const linksOf = async (id: string) => (await store.projects()).find((project) => project.id === id)?.links;
-    expect((await linksOf(alpha))?.map((link) => link.paseoProjectId)).toEqual(["prj_a2"]);
+    expect(moved.links).toEqual([{ paseoProjectId: "prj_a", name: "alpha checkout", rootPath: "/work/alpha" }]);
+    expect((await store.projects()).find((board) => board.id === inbox)?.links).toEqual(moved.links);
   });
 
-  it("are removed by Paseo project, and a Paseo project without one is refused", async () => {
-    const { store, alpha } = await temp.board();
-    expect(await unlink(store, "prj_a")).toMatchObject({ id: alpha, links: [] });
-    await expect(unlink(store, "prj_a")).rejects.toThrow(/not linked/);
-    await expect(unlink(store, "prj_never")).rejects.toThrow(/not linked/);
+  it("removes a specific meta membership and refuses missing links and project board unlinking", async () => {
+    const { store, alpha, inbox } = await temp.board();
+    await link(store, inbox, "prj_a");
+    await expect(unlink(store, alpha, "prj_a")).rejects.toThrow(/project board/);
+    expect(await unlink(store, inbox, "prj_a")).toMatchObject({ id: inbox, links: [] });
+    await expect(unlink(store, inbox, "prj_a")).rejects.toThrow(/not linked/);
+    await expect(unlink(store, inbox, "prj_never")).rejects.toThrow(/not linked/);
   });
 
-  it("are made with a new project in one change when its folder is named, moving a link the folder had", async () => {
+  it("are made with a new project in one change when its folder is named, keeping a link the folder had", async () => {
     const { store, alpha } = await temp.board();
     await store.refreshLinks([{ id: paseoId("prj_a"), name: "alpha checkout", rootPath: "/work/alpha" }]);
     const pushes: number[] = [];
@@ -176,9 +176,9 @@ describe("links to Paseo projects", () => {
 
     const fresh = await createFor(store, { name: "Fresh", paseoProjectId: paseoId("prj_new") });
     expect(fresh).toMatchObject({ name: "Fresh", key: "FRE", links: [{ paseoProjectId: "prj_new", name: null, rootPath: null }] });
-    const taken = await createFor(store, { name: "Second home", key: "sh", paseoProjectId: paseoId("prj_a") });
+    const taken = await createFor(store, { name: "Second home", kind: "meta", key: "sh", paseoProjectId: paseoId("prj_a") });
     expect(taken).toMatchObject({ key: "SH", links: [{ paseoProjectId: "prj_a", name: "alpha checkout", rootPath: "/work/alpha" }] });
-    expect((await store.projects()).find((project) => project.id === alpha)?.links).toEqual([]);
+    expect((await store.projects()).find((project) => project.id === alpha)?.links).toEqual(taken.links);
     // One push per project: no app ever sees the project without its link.
     expect(pushes).toEqual([5, 6]);
   });

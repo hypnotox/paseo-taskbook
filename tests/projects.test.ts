@@ -3,11 +3,12 @@ import {
   accessFace,
   entryFace,
   existingProject,
+  folderDefault,
   folderEntry,
   folderRows,
+  linkableMetaBoards,
   linkRows,
   matchesProject,
-  moveNote,
   newItemStart,
   projectsList,
   suggestedKey,
@@ -24,11 +25,12 @@ import {
   taskProjectIdSchema,
 } from "../shared/projects.ts";
 import { type CreateInput, USER } from "../shared/tasks.ts";
-import { fakePaseo, link, paseoId, tempStores, toolContext, unlink } from "./helpers.ts";
+import { createFor, fakePaseo, link, paseoId, tempStores, toolContext } from "./helpers.ts";
 
 const temp = tempStores();
 
 const project = (name: string, links: string[] = []): Project => ({
+  kind: links.length === 1 ? "project" : "meta",
   id: taskProjectIdSchema.parse(`tp_${name}`),
   name,
   key: name.slice(0, 3).toUpperCase(),
@@ -63,11 +65,16 @@ describe("the two kinds of project id", () => {
 });
 
 describe("the task project of a Paseo project", () => {
-  const projects = [project("webshop", ["prj_main", "prj_second_checkout"]), project("docs", ["prj_docs"]), project("empty")];
+  const projects = [
+    project("meta", ["prj_main", "prj_second_checkout"]),
+    project("webshop", ["prj_main"]),
+    project("docs", ["prj_docs"]),
+    project("empty"),
+  ];
 
-  it("is the one linked to it, also for the second of two checkouts", () => {
+  it("uses the project board and ignores overlapping meta boards", () => {
     expect(projectOfPaseo(projects, paseoId("prj_main"))).toMatchObject({ kind: "linked", project: { name: "webshop" } });
-    expect(projectOfPaseo(projects, paseoId("prj_second_checkout"))).toMatchObject({ kind: "linked", project: { name: "webshop" } });
+    expect(projectOfPaseo(projects, paseoId("prj_second_checkout"))).toMatchObject({ kind: "unlinked" });
     expect(projectOfPaseo(projects, paseoId("prj_docs"))).toMatchObject({ kind: "linked", project: { name: "docs" } });
   });
 
@@ -126,35 +133,34 @@ describe("a session's project", () => {
     expect(await sessionProject(gone.paseo, gone.agent, store)).toMatchObject({ kind: "linked", project: { name: "alpha" } });
   });
 
-  it("is the same for two checkouts linked to one project, which share its items and key", async () => {
-    const { store, alpha } = await temp.board();
-    await link(store, alpha, "prj_b");
+  it("keeps the session's project board when a meta board spans two checkouts", async () => {
+    const { store, alpha, beta, inbox } = await temp.board();
+    await link(store, inbox, "prj_a");
+    await link(store, inbox, "prj_b");
     const first = of("/work/alpha");
     const second = of("/work/beta");
-    expect(await sessionProject(second.paseo, second.agent, store)).toEqual(await sessionProject(first.paseo, first.agent, store));
-    expect((await store.create({ title: "from either", projectId: alpha }, USER)).key).toBe("ALP-1");
+    expect(await sessionProject(first.paseo, first.agent, store)).toMatchObject({ kind: "linked", project: { id: alpha } });
+    expect(await sessionProject(second.paseo, second.agent, store)).toMatchObject({ kind: "linked", project: { id: beta } });
+    expect((await store.create({ title: "from either", projectId: inbox }, USER)).key).toBe("T-1");
   });
 
   it("is none, by cause, in a Paseo project without a link and in no Paseo project", async () => {
-    const { store } = await temp.board();
-    await unlink(store, "prj_c");
+    const store = temp.open();
     const unlinked = of("/work/gamma");
     expect(await sessionProject(unlinked.paseo, unlinked.agent, store)).toEqual({ kind: "unlinked", paseoProjectId: "prj_c" });
     const outside = of("/tmp/scratch");
     expect(await sessionProject(outside.paseo, outside.agent, store)).toEqual({ kind: "none" });
   });
 
-  it("is none while the linked project is archived, and its own again once that is restored or the folder linked elsewhere", async () => {
+  it("keeps the archived project board's reservation until restored", async () => {
     const { store, alpha, beta } = await temp.board();
     const { paseo, agent } = of("/work/alpha/src");
     await store.archiveProject(alpha, USER);
+    await expect(link(store, beta, "prj_a")).rejects.toThrow();
     const resolution = await sessionProject(paseo, agent, store);
     expect(resolution).toMatchObject({ kind: "archived", project: { id: alpha, name: "alpha" }, paseoProjectId: "prj_a" });
     await store.restoreProject(alpha);
     expect(await sessionProject(paseo, agent, store)).toMatchObject({ kind: "linked", project: { id: alpha } });
-    await store.archiveProject(alpha, USER);
-    await link(store, beta, "prj_a");
-    expect(await sessionProject(paseo, agent, store)).toMatchObject({ kind: "linked", project: { id: beta } });
   });
 
   it("is told to its tools by cause when it has none", () => {
@@ -162,11 +168,11 @@ describe("a session's project", () => {
       "Your cwd /tmp/scratch is in no Paseo project, so this session has no task project.",
     );
     expect(noProjectReason({ kind: "unlinked", paseoProjectId: paseoId("prj_a") }, "/work/alpha")).toBe(
-      "This session's folder is linked to no task project; the user can link it or create a project in the Paseo app.",
+      "This session's folder has no project board. The user can create one in the Paseo app.",
     );
     const resolution = { kind: "archived", project: archived(project("Web shop")), paseoProjectId: paseoId("prj_a") } as const;
     expect(noProjectReason(resolution, "/work/alpha")).toBe(
-      "This session's folder is linked to the archived project Web shop; the user can restore it or link the folder to another project in the Paseo app.",
+      "This session's folder is linked to the archived project Web shop. The user can restore it in the Paseo app.",
     );
   });
 
@@ -174,8 +180,7 @@ describe("a session's project", () => {
     const store = temp.open();
     const { paseo, agent } = of("/work/alpha");
     expect((await sessionProject(paseo, agent, store)).kind).toBe("unlinked");
-    const { id } = await store.createProject({ name: "later" });
-    await link(store, id, "prj_a");
+    const { id } = await createFor(store, { name: "later", paseoProjectId: paseoId("prj_a") });
     expect(await sessionProject(paseo, agent, store)).toMatchObject({ kind: "linked", project: { id } });
   });
 
@@ -253,41 +258,26 @@ describe("the board's project filter", () => {
 
 describe("the folder picker", () => {
   const webshop = project("webshop", ["prj_main"]);
-  const docs = project("docs", ["prj_docs"]);
-  const projects = [webshop, docs, project("empty")];
+  const docs = archived(project("docs", ["prj_docs"]));
+  const shared = project("shared", ["prj_main", "prj_second"]);
+  const empty = project("empty");
+  const projects = [shared, webshop, docs, empty];
   // Two checkouts share a name; only the root path tells them apart.
   const listed = [folder("prj_main", "shop"), folder("prj_docs", "docs"), { ...folder("prj_second", "shop"), rootPath: "/work/shop-2" }];
 
-  it("lists Paseo's projects in its order with their root paths, and marks those linked to another project", () => {
-    expect(folderRows(listed, projects, taskProjectIdSchema.parse("tp_empty"))).toEqual([
-      { folder: listed[0], linkedTo: webshop },
-      { folder: listed[1], linkedTo: docs },
-      { folder: listed[2], linkedTo: null },
-    ]);
+  it("offers a replacement only where no active or archived project board owns the folder", () => {
+    expect(folderRows(listed, projects, webshop, null)).toEqual([{ folder: listed[2], hint: null }]);
+    expect(folderRows([], projects, webshop, null)).toEqual([]);
   });
 
-  it("leaves out the folders the project is linked to already", () => {
-    const rows = folderRows(listed, projects, webshop.id);
-    expect(rows.map((row) => [row.folder.rootPath, row.linkedTo?.name ?? null])).toEqual([
-      ["/work/docs", "docs"],
-      ["/work/shop-2", null],
-    ]);
+  it("can add any folder to a meta board once, even alongside an archived project board", () => {
+    expect(folderRows(listed, projects, empty, null).map((row) => row.folder)).toEqual(listed);
+    expect(folderRows(listed, projects, shared, null)).toEqual([{ folder: listed[1], hint: null }]);
   });
 
-  it("is empty while Paseo lists nothing", () => {
-    expect(folderRows([], projects, webshop.id)).toEqual([]);
-  });
-
-  it("marks a folder linked to an archived project as such, and says that picking any linked folder moves its link", () => {
-    const old = archived(project("old", ["prj_second"]));
-    const rows = folderRows(listed, [...projects, old], taskProjectIdSchema.parse("tp_empty"));
-    expect(rows.map((row) => row.linkedTo?.name ?? null)).toEqual(["webshop", "docs", "old"]);
-    expect(rows.map(moveNote)).toEqual([
-      "Linked to webshop; picking it moves the link",
-      "Linked to docs; picking it moves the link",
-      "Linked to the archived project old; picking it moves the link",
-    ]);
-    expect(moveNote({ folder: folder("prj_free", "free"), linkedTo: null })).toBeNull();
+  it("offers only active, unlinked meta boards from a folder", () => {
+    expect(linkableMetaBoards([...projects, archived(project("archived"))], paseoId("prj_second"))).toEqual([empty]);
+    expect(linkableMetaBoards(projects, paseoId("prj_docs"))).toEqual([shared, empty]);
   });
 });
 
@@ -341,6 +331,23 @@ describe("a project's links in the projects list", () => {
   it("are none for a project without links", () => {
     expect(linkRows(project("empty"), [])).toEqual([]);
   });
+
+  it("shows each folder's creation default and resets a meta preference independently", () => {
+    const main = project("shop", ["prj_main"]);
+    const meta = {
+      ...linked,
+      links: linked.links.map((link) => ({ ...link, isDefault: link.paseoProjectId === "prj_main" ? (true as const) : undefined })),
+    };
+    const projects = [main, meta];
+    expect(folderDefault(projects, main, paseoId("prj_main"))).toEqual({ current: meta, action: { label: "Make default", id: null } });
+    expect(folderDefault(projects, meta, paseoId("prj_main"))).toEqual({ current: meta, action: { label: "Reset default", id: null } });
+    expect(folderDefault(projects, meta, paseoId("prj_unread"))).toEqual({ current: null, action: { label: "Make default", id: meta.id } });
+    expect(folderDefault([main, linked], linked, paseoId("prj_main"))).toEqual({
+      current: main,
+      action: { label: "Make default", id: linked.id },
+    });
+    expect(folderDefault([main, linked], main, paseoId("prj_main"))).toEqual({ current: main, action: null });
+  });
 });
 
 describe("what a folder's pill and New workspace field offer", () => {
@@ -364,7 +371,7 @@ describe("what a folder's pill and New workspace field offer", () => {
     expect(folderEntry(none, 1, true)).toEqual({ kind: "session" });
   });
 
-  it("is the archived project by name, with Restore and linking elsewhere, in a folder linked to one", () => {
+  it("is the archived project by name, with Restore, in a folder linked to one", () => {
     const old = archived(webshop);
     const resolution = projectOfPaseo([old], paseoId("prj_main"));
     const entry = { kind: "archived", project: old, paseoProjectId: "prj_main" };
@@ -380,9 +387,10 @@ describe("what a folder's pill and New workspace field offer", () => {
     if (linked.kind === "hidden" || unlinked.kind === "hidden" || old.kind === "hidden") throw new Error("an entry is hidden");
     expect(entryFace(linked, 0)).toMatchObject({ icon: "ListTodo", label: "Tasks" });
     expect(entryFace(linked, 4)).toMatchObject({ icon: "ListTodo", label: "Tasks 4" });
-    expect(entryFace(unlinked, 0)).toMatchObject({ icon: "Link", label: "Link project" });
+    expect(entryFace({ kind: "session" }, 2)).toMatchObject({ icon: "ListTodo", label: "Tasks 2" });
+    expect(entryFace(unlinked, 0)).toMatchObject({ icon: "Link", label: "Link board" });
     expect(entryFace(old, 0)).toMatchObject({ icon: "Archive", label: "webshop archived" });
-    expect(entryFace(old, 0).title).toMatch(/webshop is archived: restore it, or link the folder to another project/);
+    expect(entryFace(old, 0).title).toMatch(/webshop is archived.*[Rr]estore/);
   });
 
   it("offers no link before the board has arrived, when every folder looks like one without", () => {
@@ -409,7 +417,7 @@ describe("what a folder's pill and New workspace field offer", () => {
     expect(accessFace(tasks, { all: true }, webshop.id, [webshop])).toEqual({
       icon: "ListTodo",
       label: "Tasks 3 · all",
-      title: `${tasks.title}. This session's agent can work on every project; change that under Access in this dialog, or with /pboard own`,
+      title: `${tasks.title}. This session's agent can work on every board. Change access here or with /pboard own`,
     });
     const working = { icon: "SquareCheckBig", label: "WEB-12 +1", title: "Working on WEB-12, WEB-14" };
     expect(accessFace(working, { all: true }, null, [])).toMatchObject({ icon: "SquareCheckBig", label: "WEB-12 +1 · all" });
@@ -429,7 +437,7 @@ describe("what a folder's pill and New workspace field offer", () => {
     expect(face([beta, gamma, delta, epsilon])).toEqual({
       icon: "ListTodo",
       label: "Tasks 3 · +BET GAM +2",
-      title: `${tasks.title}. This session's agent also works on BET, GAM, DEL, EPS; change that under Access in this dialog, or with /pboard`,
+      title: `${tasks.title}. This session's agent also works on BET, GAM, DEL, EPS. Change access here or with /pboard`,
     });
     // The own project stored as added widens nothing: it is in the access anyway.
     expect(face([webshop])).toEqual(tasks);

@@ -370,6 +370,37 @@ DROP TABLE session_grants;
 ALTER TABLE session_grants_v9 RENAME TO session_grants;
 `;
 
+/** Classify once. A meta board stays meta as folders come and go. */
+const SCHEMA_V10 = `
+ALTER TABLE boards ADD COLUMN kind TEXT NOT NULL DEFAULT 'meta' CHECK (kind IN ('project', 'meta'));
+UPDATE boards SET kind = 'project' WHERE id IN (SELECT board_id FROM board_links GROUP BY board_id HAVING COUNT(*) = 1);
+
+CREATE TABLE board_links_v10 (
+  paseo_project_id TEXT NOT NULL,
+  board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+  name TEXT,
+  root_path TEXT,
+  is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+  PRIMARY KEY (paseo_project_id, board_id)
+) STRICT;
+INSERT INTO board_links_v10
+  SELECT l.paseo_project_id, l.board_id, l.name, l.root_path, b.kind = 'meta'
+  FROM board_links l JOIN boards b ON b.id = l.board_id ORDER BY l.rowid;
+DROP TABLE board_links;
+ALTER TABLE board_links_v10 RENAME TO board_links;
+CREATE INDEX board_links_board ON board_links(board_id);
+CREATE UNIQUE INDEX board_links_default ON board_links(paseo_project_id) WHERE is_default = 1;
+
+-- An explicitly restricted session could previously hold shared work as its own.
+INSERT OR IGNORE INTO session_added_projects (agent_id, board_id)
+  SELECT COALESCE(i.assignee_agent_id, i.released_from), i.board_id FROM items i
+  JOIN board_links l ON l.board_id = i.board_id AND l.is_default = 1
+  LEFT JOIN session_grants g ON g.agent_id = COALESCE(i.assignee_agent_id, i.released_from)
+  WHERE g.mode = 'custom' OR (g.agent_id IS NULL AND EXISTS (
+    SELECT 1 FROM session_added_projects a WHERE a.agent_id = COALESCE(i.assignee_agent_id, i.released_from)
+  ));
+`;
+
 /**
  * Schema migrations in order; the database's `PRAGMA user_version` counts how many have run.
  * Append new ones, never edit or reorder applied ones.
@@ -384,6 +415,7 @@ export const MIGRATIONS: readonly ((db: DatabaseSync) => void)[] = [
   (db) => db.exec(SCHEMA_V7),
   (db) => db.exec(SCHEMA_V8),
   (db) => db.exec(SCHEMA_V9),
+  (db) => db.exec(SCHEMA_V10),
 ];
 
 /** How many migrations the database has had: its `PRAGMA user_version`. */

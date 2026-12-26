@@ -25,6 +25,8 @@ export type PaseoProject = z.infer<typeof paseoProjectSchema>;
  * list was first read with the link in place.
  */
 const projectLinkSchema = z.object({
+  /** Explicit creation target for this folder. Absent for the implicit project board. */
+  isDefault: z.literal(true).optional(),
   paseoProjectId: paseoProjectIdSchema,
   name: z.string().nullable(),
   rootPath: z.string().nullable(),
@@ -54,9 +56,11 @@ export type StoredSessionAccess = "default" | SessionAccess;
 
 /**
  * A task project: the taskbook's own, created by the user. Its board is its items, keyed
- * `<key>-<number>`. Any number of Paseo projects link to it; a Paseo project links to at most one.
+ * `<key>-<number>`. A project board has one folder. Meta boards may share any number of folders.
  */
+export const boardKindSchema = z.enum(["project", "meta"]);
 export const projectSchema = z.object({
+  kind: boardKindSchema,
   id: taskProjectIdSchema,
   /** Unique among projects without regard to case; never `all`, `own` or `current`. */
   name: z.string(),
@@ -70,7 +74,7 @@ export const projectSchema = z.object({
   /** In the order they were linked. */
   links: z.array(projectLinkSchema),
   /**
-   * Default board access for sessions whose own project is this one and whose access is `"default"`.
+   * Extra access for sessions in directly associated folders whose access is `"default"`.
    * Directed and non-transitive; archived targets stay here until restored or removed.
    */
   defaultAccess: sessionAccessSchema,
@@ -111,7 +115,7 @@ export function nameProblem(name: string, others: readonly string[]): string | n
  */
 export type ProjectResolution =
   | { kind: "linked"; project: Project }
-  /** The folder is in a Paseo project that no task project links to. */
+  /** The folder has no project board. It can still belong to meta boards. */
   | { kind: "unlinked"; paseoProjectId: PaseoProjectId }
   /** The folder's Paseo project is linked to a project the user archived, which is out of reach until restored. */
   | { kind: "archived"; project: Project; paseoProjectId: PaseoProjectId }
@@ -124,7 +128,9 @@ export type ProjectResolution =
  */
 export function projectOfPaseo(projects: readonly Project[], paseoProjectId: PaseoProjectId | null): ProjectResolution {
   if (paseoProjectId === null) return { kind: "none" };
-  const project = projects.find((candidate) => candidate.links.some((link) => link.paseoProjectId === paseoProjectId));
+  const project = projects.find(
+    (candidate) => candidate.kind === "project" && candidate.links.some((link) => link.paseoProjectId === paseoProjectId),
+  );
   if (!project) return { kind: "unlinked", paseoProjectId };
   return project.archivedAt === null ? { kind: "linked", project } : { kind: "archived", project, paseoProjectId };
 }
@@ -132,19 +138,54 @@ export function projectOfPaseo(projects: readonly Project[], paseoProjectId: Pas
 /** Whether an access reaches beyond the own project. */
 export const isWidened = (access: SessionAccess): boolean => access.all || access.added.length > 0;
 
-/**
- * Resolves a session's effective `SessionAccess` from its stored choice and its own project:
- * an explicit override applies as-is; `"default"` takes the own project's `defaultAccess` (with
- * archived default targets omitted, so refusals, `/ptask` and the Access row never inherit dead
- * archived targets), or `OWN_ONLY` when the session has no active own project.
- */
+/** A linked resolution always names a single-folder project board. */
+function folderOf(own: ProjectResolution): PaseoProjectId | undefined {
+  if (own.kind === "none") return undefined;
+  return own.kind === "linked" ? own.project.links[0]?.paseoProjectId : own.paseoProjectId;
+}
+
+/** Preferred destination only. Callers still check the session's access. */
+export function defaultBoard(projects: readonly Project[], own: ProjectResolution): Project | null {
+  const folder = folderOf(own);
+  const preferred = projects.find(
+    (board) => board.archivedAt === null && board.links.some((link) => link.paseoProjectId === folder && link.isDefault),
+  );
+  return preferred ?? (own.kind === "linked" ? own.project : null);
+}
+
+/** An inaccessible preference needs an explicit destination. */
+export function reachableDefault(access: SessionAccess, own: ProjectResolution, projects: readonly Project[]): Project | null {
+  const preferred = defaultBoard(projects, own);
+  return preferred && accessCovers(access, own, preferred) ? preferred : null;
+}
+
+/** Ownership rule shared by the editor and store. Archiving doesn't break associations. */
+export function canParent(projects: readonly Project[], epicBoardId: TaskProjectId, taskBoardId: TaskProjectId): boolean {
+  if (epicBoardId === taskBoardId) return true;
+  const parent = projects.find((board) => board.id === epicBoardId);
+  const child = projects.find((board) => board.id === taskBoardId);
+  return (
+    parent?.kind === "meta" &&
+    child?.kind === "project" &&
+    parent.links.some((link) => link.paseoProjectId === child.links[0]?.paseoProjectId)
+  );
+}
+
+/** Default sessions get each direct board and its explicit grants. Never traverse grants or other folders. */
 export function effectiveAccess(stored: StoredSessionAccess, own: ProjectResolution, projects: readonly Project[]): SessionAccess {
   if (stored !== "default") return stored;
-  if (own.kind !== "linked") return OWN_ONLY;
-  const defaults = own.project.defaultAccess;
-  if (defaults.all) return defaults;
-  const active = new Set(activeProjects(projects).map((project) => project.id));
-  return { all: false, added: defaults.added.filter((id) => id !== own.project.id && active.has(id)) };
+  const folder = folderOf(own);
+  const home = own.kind === "linked" ? own.project : null;
+  const active = activeProjects(projects);
+  const targets = new Set<TaskProjectId>();
+  const direct = active.filter((board) => board.kind === "meta" && board.links.some((link) => link.paseoProjectId === folder));
+  for (const board of home ? [home, ...direct] : direct) {
+    if (board.defaultAccess.all) return board.defaultAccess;
+    targets.add(board.id);
+    for (const id of board.defaultAccess.added) targets.add(id);
+  }
+  const available = new Set(active.map((board) => board.id));
+  return { all: false, added: [...targets].filter((id) => id !== home?.id && available.has(id)) };
 }
 
 /**

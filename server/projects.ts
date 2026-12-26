@@ -146,9 +146,9 @@ export function noProjectReason(resolution: Exclude<ProjectResolution, { kind: "
     case "none":
       return `Your cwd ${cwd} is in no Paseo project, so this session has no task project.`;
     case "unlinked":
-      return "This session's folder is linked to no task project; the user can link it or create a project in the Paseo app.";
+      return "This session's folder has no project board. The user can create one in the Paseo app.";
     case "archived":
-      return `This session's folder is linked to the archived project ${resolution.project.name}; the user can restore it or link the folder to another project in the Paseo app.`;
+      return `This session's folder is linked to the archived project ${resolution.project.name}. The user can restore it in the Paseo app.`;
     default:
       // A new cause must get its own wording here.
       return resolution satisfies never;

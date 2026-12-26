@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { TaskStore } from "../server/store.ts";
 import { searchAttachments } from "../shared/attach.ts";
 import { attachedTicket, ticketPrompt, USER } from "../shared/tasks.ts";
-import { tempStores } from "./helpers.ts";
+import { paseoId, tempStores } from "./helpers.ts";
 
 const temp = tempStores();
 
@@ -139,4 +139,15 @@ describe("tickets", () => {
     );
     expect(prompt).not.toContain("access");
   });
+});
+
+it("includes only the cross-board epic key in tickets whose recipient may lack access", async () => {
+  const { store, alpha, inbox } = await temp.board();
+  await store.linkProjectReleasing(inbox, paseoId("prj_a"), { places: new Map(), actor: USER });
+  const epic = await store.create({ title: "Private roadmap", kind: "epic", projectId: inbox }, USER);
+  const task = await store.create({ title: "Work", projectId: alpha, parentId: epic.id }, USER);
+  for (const text of [ticketPrompt(task, "", epic), attachedTicket(task, epic)]) {
+    expect(text).toContain(epic.key);
+    expect(text).not.toContain(epic.title);
+  }
 });

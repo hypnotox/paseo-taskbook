@@ -1,5 +1,7 @@
+import type { ProjectTree } from "paseo-plugin-core/contracts/better-projects";
 import {
   activeProjects,
+  defaultBoard,
   type PaseoProject,
   type PaseoProjectId,
   type Project,
@@ -10,6 +12,7 @@ import {
 } from "../shared/projects";
 import { type ArchivedProjectCounts, suggestKey, takenKeys } from "../shared/tasks";
 import { addedBeyondOwn } from "./access";
+import { creationFolders, keyHint } from "./better-projects";
 
 /** How a new item gets its project, which every item needs, where the place it is created from may name none. */
 export type NewItemStart =
@@ -44,9 +47,9 @@ export function existingProject(projects: readonly Project[], wanted: TaskProjec
 export type FolderEntry =
   /** The folder's project: its tasks. */
   | { kind: "project"; project: Project }
-  /** A Paseo project without a link: link it to a project, or create one for it. */
+  /** No project board. Offer creation and meta board links. */
   | { kind: "link"; paseoProjectId: PaseoProjectId }
-  /** A Paseo project linked to an archived project: restore that one, or link the folder to another. */
+  /** The archived project board reserves this folder. It can still join meta boards. */
   | { kind: "archived"; project: Project; paseoProjectId: PaseoProjectId }
   /** No Paseo project, so nothing to link, but the session has something of its own to show: items it holds, or a widened access. */
   | { kind: "session" }
@@ -86,21 +89,21 @@ export interface EntryFace {
 
 /**
  * The face of a folder's entry while the session works on no item of its own. `openTasks` is the
- * number of open tasks in the folder's project.
+ * number of open tasks across the boards listed in the dialog.
  */
 export function entryFace(entry: Exclude<FolderEntry, { kind: "hidden" }>, openTasks: number): EntryFace {
   switch (entry.kind) {
     case "project":
-      return { icon: "ListTodo", label: openTasks > 0 ? `Tasks ${openTasks}` : "Tasks", title: "Add or edit this project's tasks" };
+      return { icon: "ListTodo", label: openTasks > 0 ? `Tasks ${openTasks}` : "Tasks", title: "Add or edit tasks for this folder" };
     case "session":
-      return { icon: "ListTodo", label: "Tasks", title: "This folder has no task project; see what this session works on" };
+      return { icon: "ListTodo", label: openTasks > 0 ? `Tasks ${openTasks}` : "Tasks", title: "See tasks on accessible boards" };
     case "link":
-      return { icon: "Link", label: "Link project", title: "Link this folder to a task project" };
+      return { icon: "Link", label: "Link board", title: "Create a board or link this folder to a meta board" };
     case "archived":
       return {
         icon: "Archive",
         label: `${entry.project.name} archived`,
-        title: `This folder's task project ${entry.project.name} is archived: restore it, or link the folder to another project`,
+        title: `This folder’s project board ${entry.project.name} is archived. Restore it or link a meta board`,
       };
     default:
       // A new entry must say here how it reads.
@@ -127,7 +130,7 @@ export function accessFace(
     return {
       ...face,
       label: `${face.label} · all`,
-      title: `${face.title}. This session's agent can work on every project; change that under Access in this dialog, or with /pboard own`,
+      title: `${face.title}. This session's agent can work on every board. Change access here or with /pboard own`,
     };
   }
   const keys = addedBeyondOwn(access, ownProjectId).flatMap((id) => projects.find((project) => project.id === id)?.key ?? []);
@@ -136,48 +139,30 @@ export function accessFace(
   return {
     ...face,
     label: `${face.label} · +${keys.slice(0, PILL_KEYS).join(" ")}${rest > 0 ? ` +${rest}` : ""}`,
-    title: `${face.title}. This session's agent also works on ${keys.join(", ")}; change that under Access in this dialog, or with /pboard`,
+    title: `${face.title}. This session's agent also works on ${keys.join(", ")}. Change access here or with /pboard`,
   };
 }
 
-/** A row of the folder picker: a Paseo project that can be linked to the project the picker is for. */
-export interface FolderRow {
-  folder: PaseoProject;
-  /** The other project the folder is linked to, archived or not, which picking it takes the link from; null when it has no link. */
-  linkedTo: Project | null;
+/** A project board replaces its sole folder. Meta boards add folders without taking any links away. */
+export function folderRows(listed: readonly PaseoProject[], projects: readonly Project[], target: Project, tree: ProjectTree | null) {
+  if (target.kind === "project") return creationFolders(tree, listed, projects);
+  const linked = new Set(target.links.map((link) => link.paseoProjectId));
+  return listed.filter((folder) => !linked.has(folder.id)).map((folder) => ({ folder, hint: keyHint(tree, folder.id, projects) }));
 }
 
-/** What the picker says under a folder that picking would move; null for a folder without a link. */
-export function moveNote({ linkedTo }: FolderRow): string | null {
-  if (!linkedTo) return null;
-  const holder = linkedTo.archivedAt === null ? linkedTo.name : `the archived project ${linkedTo.name}`;
-  return `Linked to ${holder}; picking it moves the link`;
+export function linkableMetaBoards(projects: readonly Project[], folder: PaseoProjectId): Project[] {
+  return activeProjects(projects).filter(
+    (project) => project.kind === "meta" && !project.links.some((link) => link.paseoProjectId === folder),
+  );
 }
 
-/** The project that holds a folder's link now; null when linking the folder takes it from none. */
-function holderOf(resolution: ProjectResolution): Project | null {
-  switch (resolution.kind) {
-    case "linked":
-    case "archived":
-      return resolution.project;
-    case "unlinked":
-    case "none":
-      return null;
-    default:
-      // A new cause must say here whether the picker names a project the link moves from.
-      return resolution satisfies never;
+/** A meta board accepts or clears a preference. Picking the project board clears any preference. */
+export function folderDefault(projects: readonly Project[], project: Project, folder: PaseoProjectId) {
+  const current = defaultBoard(projects, projectOfPaseo(projects, folder));
+  if (current?.id === project.id) {
+    return { current, action: project.kind === "meta" ? { label: "Reset default", id: null } : null };
   }
-}
-
-/**
- * The folders the picker offers for the project `target`: Paseo's projects in its order, without
- * those `target` is linked to already.
- */
-export function folderRows(listed: readonly PaseoProject[], projects: readonly Project[], target: TaskProjectId): FolderRow[] {
-  return listed.flatMap((folder) => {
-    const linkedTo = holderOf(projectOfPaseo(projects, folder.id));
-    return linkedTo?.id === target ? [] : [{ folder, linkedTo }];
-  });
+  return { current, action: { label: "Make default", id: project.kind === "meta" ? project.id : null } };
 }
 
 /** One of a project's links as the projects list shows it. */
@@ -186,7 +171,7 @@ export interface LinkRow {
   /** The folder's last-known name and root path; null where Paseo's list was never read with the link in place. */
   name: string | null;
   rootPath: string | null;
-  /** Paseo no longer lists the folder, so the link leads nowhere and can only be removed. */
+  /** Paseo no longer lists this folder. Replace the link on a project board or remove it on a meta board. */
   dangling: boolean;
 }
 
@@ -194,6 +179,12 @@ export interface LinkRow {
 export function linkRows(project: Project, listed: readonly PaseoProject[] | null): LinkRow[] {
   const known = listed === null ? null : new Set(listed.map((folder) => folder.id));
   return project.links.map((link) => ({ ...link, dangling: known !== null && !known.has(link.paseoProjectId) }));
+}
+
+/** A saved meta preference is inactive until its board is restored. */
+export function archivedFolderLabel(link: Project["links"][number]): string {
+  const folder = link.rootPath ?? link.name ?? link.paseoProjectId;
+  return link.isDefault ? `${folder} (default on restore)` : folder;
 }
 
 /** An archived project as the projects list shows it: apart from the others, with its item counts and Restore. */

@@ -1,11 +1,27 @@
 import { describe, expect, it } from "vitest";
+import { effectiveAccessIn, listedProjects } from "../client/access";
 import { dialogItems } from "../client/dialog-items";
+import { OWN_ONLY, projectOfPaseo, reachableDefault } from "../shared/projects.ts";
 import { USER } from "../shared/tasks.ts";
-import { tempStores } from "./helpers.ts";
+import { link, paseoId, tempStores } from "./helpers.ts";
 
 const temp = tempStores();
 
 describe("session dialog", () => {
+  it("shows a new workspace its associated boards without inheriting session overrides or sibling tasks", async () => {
+    const { store, alpha, beta, inbox } = await temp.board();
+    await link(store, inbox, "prj_a");
+    await link(store, inbox, "prj_b");
+    await store.setDefaultBoard(paseoId("prj_a"), inbox);
+    for (const projectId of [alpha, beta, inbox]) await store.create({ projectId, title: "Find me" }, USER);
+    const { projects, tasks } = await store.snapshot();
+    const own = projectOfPaseo(projects, paseoId("prj_a"));
+    const access = effectiveAccessIn({ a1: OWN_ONLY }, undefined, own, projects);
+    const listed = listedProjects(access, own, projects);
+    expect(dialogItems(tasks, undefined, listed, "Find").groups.map(({ project }) => project.id)).toEqual([alpha, inbox]);
+    expect(reachableDefault(access, own, projects)?.id).toBe(inbox);
+  });
+
   it("keeps assigned work distinct from listed projects and orders each project by urgency", async () => {
     const { store, alpha, beta, gamma } = await temp.board();
     const assigned = await store.create({ projectId: alpha, title: "Assigned" }, USER);

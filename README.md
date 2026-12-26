@@ -1,11 +1,11 @@
 # paseo-taskbook
 
-A task board for each of your projects in [Paseo](https://paseo.sh), in the Paseo apps on desktop and phone, shared with your agents. Write down an idea mid-prompt without putting it in the prompt, plan work as tasks and epics, and hand an item to an agent with `/ptask WEB-12` or by attaching it to a message. Agents read and change the same board through `task_*` tools.
+Manage work in the [Paseo](https://paseo.sh) apps on desktop and phone. Capture an idea mid-prompt, plan tasks and epics, and hand work to an agent with `/ptask WEB-12` or by attaching a ticket. Agents use the same boards through `task_*` tools.
 
-Each project has its own board, and every item belongs to one project. A project is the taskbook's own, with its own name and key. Paseo's projects, which are folders such as two checkouts of one repository, are linked to it, and sessions in any linked folder work on the same board. There are three kinds of item:
+Create a **project board** for one Paseo project or a **meta board** for shared work or standalone ideas. Every item belongs to one board and keeps its key wherever you view it.
 
 - **Tasks:** Backlog → Todo → In progress → Review → Done, or Cancelled. **Review means the work is finished and waits for you**: agents set it, you set Done or send it back.
-- **Epics** group the tasks of one board, with the task statuses and a progress count.
+- **Epics** group related tasks, with the task statuses and a progress count.
 - **Notes** are ideas written down quickly, to turn into tasks or epics later: Open → Processed, or Discarded.
 
 Part of [paseo-plugins](https://github.com/hypnotox/paseo-plugins), a catalog of published Paseo plugins.
@@ -37,45 +37,48 @@ Taskbook works independently. When an agent opens, its bundled core joins the [s
 
 Open **Tasks** in the sidebar or choose **Open task board** in the Command Center. The sidebar counts items in Review across all projects.
 
-- **Find work.** Choose **Tasks**, **Notes**, **Archived** or **Projects**. Each tab keeps its own search. The project selector includes empty boards. Longer project lists have a search field for names, keys and folders.
+- **Find work.** Choose **Tasks**, **Notes**, **Archived** or **Boards**. Each tab keeps its own search. The board selector includes empty boards. Longer lists have a search field for names, keys and folders.
 - **Review tasks.** Review comes first. Press **By status** to group by epic and **By epic** to switch back. Done and Cancelled start collapsed. Searching for a key or text reveals matches even in closed groups. Clear the search to return to the previous groups.
 - **Open an item** by pressing its title. On wide screens the list stays beside the details. On a phone, use **Back** to return to the list. Press the status badge on a row or in the details to choose a new status from a dropdown. **Edit** opens the full form. **Archive** takes the item off the board (see [Archive](#archive)).
 - **Change several items.** In **Tasks** or **Notes**, press **Select**, then check rows or use **Select all**. This includes matching rows in expanded groups and matching epic headers. Collapsing a group deselects its hidden rows. **Move to** changes status immediately. **Archive** asks for confirmation because it clears assignments. If any item fails, the whole selection stays unchanged.
-- **Capture an idea.** Choose **New task** or **New note**. If the board needs a project, choose one or create your first. Enter a title and press **Add**. Open **Details** to add a description, choose a status, change the destination or set up an epic. Restored drafts open with their details visible.
-- **Work from a session.** The pill above the composer shows the current item's key or **Tasks** with the project's open count. Open it to capture an item, search the listed work, expand [**Access**](#pboard) or go to the **Board**. Assignments come first, followed by open tasks and epics in the session's project and any individually added projects. With all-project access, use **Board** for work beyond assignments and the folder's own project.
-- **Hand off work.** Open an item in the session dialog to **Assign to this session**, **Take over**, **Unassign** or **Insert in prompt**. Inserting adds a reference like `WEB-12 ("Title")` to the composer. If the session lacks access, the disabled assignment controls identify the missing project. The New workspace page also has a **Tasks** field for the chosen folder (see [Projects](#projects)).
+- **Capture an idea.** Choose **New task** or **New note**. Choose a destination board if prompted. Enter a title and press **Add**. Open **Details** to add a description, choose a status, change the destination or set up an epic. Restored drafts open with their details visible.
+- **Work from a session.** The pill above the composer shows the current item's key or **Tasks** with an open task count. Open it to capture an item, search the listed work, expand [**Access**](#pboard) or go to the **Board**. Assignments come first, followed by open tasks and epics on accessible boards.
+- **Hand off work.** Open an item in the session dialog to **Assign to this session**, **Take over**, **Unassign** or **Insert in prompt**. Inserting adds a reference like `WEB-12 ("Title")` to the composer. If the session lacks access, the disabled assignment controls identify the missing project. The New workspace page also has a **Tasks** field for the chosen folder (see [Boards](#boards)).
 - **Drafts:** the editor keeps unsaved text in the daemon, so a plugin reload, an app restart or an accidental close loses at most the last half second of typing, and the desktop app and the phone share it. Reopening the item restores it with **Discard** to go back; Save, Delete and Discard clear it.
 - **History:** an item's changes show newest first with who made them (you, a session, or Paseo). The apps cannot revert a change; the old values stay in the database's event records (see [Your data](#your-data)). A deleted item is gone with its history.
 
-### Projects
+### Boards
 
-**Projects** lists each active project with its key and counts of items and linked folders. Search by name, key or folder. Choose **Show tasks** to open that board with a clear task search. Choose **Manage** to see the next numbers, linked paths and settings for one project.
+Open **Boards → New board**. Boards are created manually. Give each a name and a unique key. You can rename it or change its key later in **Manage**.
 
-- **Create one** with **New project** there: give it a name; the key is suggested from the name and can be changed (see [Keys](#keys)). A name is unique without regard to case, and `all`, `own` and `current` are not allowed.
-- **Link a folder** lists Paseo's projects with their root paths, because two checkouts can share a name. A project takes any number of folders. A folder has one project: picking one that is linked to another project moves it. The list says which project a folder is linked to, and whether that project is archived.
-- **Unlink** removes a folder's link. A link to a folder Paseo no longer lists shows what was last known of it and has **Remove**.
-- **Linking, moving or removing a link releases** the items that the folder's sessions hold and that their access no longer covers once their own project changes, the same everywhere you link a folder (here, in a session's pill and on the New workspace page, also with **New project** for a folder). When that would release items, the app lists them first and asks **Really link?** (or unlink, move the link, create and link); otherwise it changes the link at once. Items of a session Paseo no longer knows are released too. The agents that lost items get a short message, which waits for a running turn; if one could not be told, the change stands and the app says which. If Paseo cannot say where a session that holds items is, nothing changes and the app names that session.
-- **Rename** and **Change key** change the project for all its items at once.
-- **Default access** configures which other projects sessions in this project reach by default: **Own project**, **All projects**, or **Selected** (directed and non-transitive: A → B does not grant B → A, and A → B → C does not grant A → C). Sessions whose access has not been overridden follow it live. Narrowing it asks first when it would release items held by those sessions, releases them, and notifies their agents; widening releases nothing. An archived target stays listed as archived until you restore or remove it.
-- **Archive** takes the project and all its items off the board until you restore it. Its items are then shown nowhere in the apps: not on the board, in the pickers, under **Archived**, or in the composer's attachment search. Agents cannot reach it either (see [Agent tools](#agent-tools)). Items that sessions hold in it are released, and no session that continues another gets them back; if the project had widened default access and linked folders, cross-project items held via that default are previewed, released, and their agents told in the same step. The automatic archive leaves its items alone meanwhile. A project cannot be deleted.
-- **Archived projects** are listed apart, below the others, each with its item counts, any configured default access, and **Restore**. Restoring brings the project back as it was: every item on the board or in the archive as before, with its folders and default access intact. An archived project keeps its name and keys, so no other project can take them.
+| Board | Paseo projects | How to use it |
+|---|---|---|
+| Project | Exactly one | Pick a folder without a project board. **Replace folder** changes which folder owns this board. |
+| Meta | Any number, including none | Start empty. Use **Manage → Link a folder** to associate projects. A folder can join several meta boards, even without a project board. |
 
-In a folder that is a Paseo project without a link, the session's pill reads **Link project**, and so does the field on the New workspace page. Both open the same choice: **Link to project** links the folder to an existing project, and **New project** creates one, named after the folder unless you change it, and links the folder in the same step. Sessions already running in the folder work on the project from then on. A folder that is in no Paseo project has nothing to link, so there the pill shows only while the session holds an item or its [access](#pboard) reaches beyond its own project; its dialog then lists the added projects' items, and **New task** and **New note** start in the first added project. The New workspace field appears once a folder is chosen.
+For a folder without a project board, you can also create a board or link an existing meta board from the session pill or New workspace. Search the directory by board name, key or folder. **Show tasks** opens a board with a clear task search.
 
-A folder linked to an archived project keeps its link, but its sessions have no project. There the pill and the New workspace field name the archived project and offer **Restore**, or linking the folder to another project. That moves the link, and restoring the archived project later does not bring it back.
+**Shared planning.** Suppose a Launch meta board links the Web and API folders. Launch has its own tasks, epics and notes. Turn on **Include project tasks** or **Include project notes** to see Web and API items alongside them. The combined view includes each active project board once. New items still start on Launch. Other meta boards linked to Web stay separate.
+
+**Where new work goes.** In a session, new items start on the folder’s project board. Use **Make default** beside a folder on a meta board to send new work there instead. For example, link two checkouts to one meta board and make it the default for both. **Reset default** returns to the project board. If there’s no accessible default, choose a board when creating an item. This preference never grants access.
+
+**What agents can reach.** A session starts with the active boards linked to its folder. Sharing Launch gives Web agents access to Launch, while API stays separate. **Default access** on each linked board can grant additional boards to sessions in all its linked folders. These grants work one way and stop after one step. See [session overrides](#pboard).
+
+**Removing links.** Unlinking a meta board or replacing a project board’s folder can detach tasks from epics and release assignments that agents lose access to. The app lists affected relationships and assignments for confirmation. Tasks stay on their boards. Reconnecting a folder does not recreate lost relationships. If Paseo cannot locate a holder, the change fails. Agents that lose assignments get a notice, and the app reports any delivery failure.
+
+**Archive** hides a board and its items and releases its assignments. It also removes that board’s access grants until **Restore**. Archived boards keep their names, keys, links and each item’s archive state. An archived project board reserves its folder. An archived meta board’s saved creation preference resumes on restore unless replaced. Board deletion is unavailable.
+
+**Upgrading existing boards.** A board with one linked folder becomes a project board. Other boards become meta boards. Existing shared boards stay the creation default for each linked folder. Keys, items and history stay in place.
 
 #### With Better Projects
 
-When [Better Projects](https://github.com/hypnotox/paseo-better-projects) also runs in this app on the same host, Taskbook can use its project keys and tree. Both plugins still work independently.
+When [Better Projects](https://github.com/hypnotox/paseo-better-projects) runs in the same app on the same host, Taskbook can suggest a folder’s key when it is available. You can edit the suggestion before creating the board.
 
-- In **Projects → New project**, choose an unlinked folder with an available key to fill in the name and key. You can edit both before **Create and link**. Creating a project from a folder’s **Link project** dialog uses the same suggestion. An incompatible or reserved key falls back to the usual name-based suggestion.
-- **Link project** highlights an existing board matching the folder’s key, including a former key. **Link a folder** puts matches first. You choose what to link. Changing a key later leaves the other plugin’s key and existing links alone.
-- **Projects → Manage** shows the nearest linked parent and children through virtual folders and projects with no active board. Select a parent in **Tasks** or **Notes** and turn on **Include descendants** to see all linked descendants, each board once. Rows show their project and new items still start in the parent. **Archived** keeps its own single-project or all-projects filter.
-- For agent access, open the source board’s **Default access → Selected** and add the parent or individual children. **Add direct children** adds the remaining direct children together when there are several. These are one-time selections. Moving a project or linking a new child leaves those selections alone. Set the other direction separately if needed.
+**Boards → Manage** shows a project board’s nearest parent and children through virtual folders and projects without active boards. In **Tasks** or **Notes**, select a project board and choose **Include descendants** to include its subtree. **Archived** keeps its own single-board or all-boards filter. Selecting a parent or **Add direct children** under **Default access → Selected** saves those specific grants. Later tree changes leave them alone.
 
 ### Epics and notes
 
-- **Epics:** **New task → Details → Epic**; **Task** and **Epic** turn an item into the other while it has no tasks. Put a task in an epic of the same board under **Epic** in its editor. Progress counts done tasks out of all but cancelled ones (`Epic · 3/7`); [archived tasks](#archive) count when they are done. A task moved to another board leaves its epic, and an epic that moves or is deleted leaves its tasks without one.
+- **Epics.** Choose **New task → Details → Epic**. A task can have one epic, either on its own board or, for a project task, on an associated meta board. For example, a Launch epic can group a Web task and an API task. Progress counts done tasks across those boards, excluding cancelled tasks, unfinished archived tasks and tasks on archived boards. Moves preserve eligible relationships. Deleting an epic leaves its tasks in place without it. An epic with tasks must stay an epic.
 - **Notes:** capture one with **New note** in a session's dialog, on the board, or in the Command Center. Processing links a note to the tasks and epics it produced (**Produced**, with **Link**); they show `From note WEB-n3`. `/ptask WEB-n3` hands a note to an agent to work through with you.
 
 ### Attachments
@@ -99,8 +102,8 @@ Items leave the board in two ways:
 
 A task's or epic's key is its project's key and a number, `WEB-12`; a note's has an `n`, `WEB-n3`. **Numbers are never reused**, not after a delete or a move.
 
-- **Project keys are upper-case:** `web-12` is not a key, and `/ptask` and the tools refuse it. The note marker may be typed `N`.
-- **A new project gets a suggested key** from its name: the initials of a multi-word name (`paseo-continuity` → `PC`), else its first three letters (`webshop` → `WEB`). Change it when you create the project, or later with **Change key** under **Projects** on the board: 1–10 letters and digits, starting with a letter.
+- **Board keys are upper-case:** `web-12` is not a key, and `/ptask` and the tools refuse it. The note marker may be typed `N`.
+- **A new board gets a suggested key** from its name: the initials of a multi-word name (`paseo-continuity` → `PC`), else its first three letters (`webshop` → `WEB`). Change it when you create the board, or later with **Change key** under **Boards** on the board: 1–10 letters and digits, starting with a letter.
 - **Old keys keep working.** A project keeps its former keys reserved, and an item moved to another project keeps answering to its old key.
 
 ## Handing items to agents
@@ -121,20 +124,19 @@ A task's or epic's key is its project's key and a number, `WEB-12`; a note's has
 
 ### /pboard
 
-A session's agent works on the projects in the session's access: by default its own project (the one its folder is linked to) plus whatever **Default access** that project configures, or an explicit per-session override set with `/pboard` or by expanding **Access** in the session's dialog: **Project default** (shown when the project has a widened default or the session is pinned to its own project), **Own project**, **All projects**, or **Selected**, which shows the added projects as chips with a remove action and a list to add one from. Removing the last chip leaves **Own project** selected (following the project's default when no separate **Project default** chip is shown, or staying pinned to own-only when one is), and an archived project explicitly added to the session shows as an archived chip until you remove it.
+Expand **Access** in a session’s dialog or use `/pboard` to set its reach. **Folder default** follows [board associations and grants](#boards) as they change. **Selected** shows additional boards as removable chips. An archived selection stays listed but is unavailable until restored.
 
 | Command | The agent works on |
 |---|---|
-| `/pboard default` | its own project's configured default access (live) |
-| `/pboard own` | its own project only (overrides project default) |
-| `/pboard all` | every project |
-| `/pboard WEB` | its own project and WEB |
-| `/pboard WEB API` | its own project, WEB and API |
+| `/pboard default` | All active boards linked to this folder and their explicit grants |
+| `/pboard own` | Only the folder’s project board, or no boards if it has none |
+| `/pboard all` | Every active board |
+| `/pboard WEB API` | The project board if present, plus exactly WEB and API |
 
 - **Each command sets the whole access:** `/pboard WEB` after `/pboard WEB API` drops API. Keys can be current or former and typed in any case. `own`, `default` and `all` are commands only in lower case, so `/pboard ALL` or `/pboard DEFAULT` names a project with that key. Naming the session's own project keeps it in the access after its folder is linked to another project.
 - **A command it cannot carry out changes nothing:** no argument, `own`, `default` or `all` together with keys, an unknown key, or an archived project that is not in the access already. The reason and the usage show as a toast, and the command goes back into the composer. An archived project already in the session's access stays in it and covers nothing until you restore it.
 - **Narrowing releases.** The items the session holds in projects it no longer reaches are released in the same step, and their history says why. The Access row lists them first and asks **Really change the access?**. If the session holds items and Paseo cannot say where it is, nothing changes and the toast says why.
-- **It applies to the one session** and takes effect at the agent's next tool call. The agent gets a short message with its access and any items it lost, which waits for a running turn. Whenever a session's effective access reaches beyond its own project (via `/pboard` or its project's default), the session's pill ends in **· all** or in the added keys, such as **· +WEB API**, and how many more there are.
+- **It applies to the one session** and takes effect at the agent's next tool call. The agent gets a short message with its access and any items it lost, which waits for a running turn. Whenever a session's effective access reaches beyond its own project (via `/pboard` or the folder default), the session's pill ends in **· all** or in the added keys, such as **· +WEB API**, and how many more there are.
 - **It stays until you change it,** over a plugin reload and a daemon restart. A session that continues another through `handoff_session` starts with its predecessor's access. Sessions that the agent creates through Paseo do not get it.
 - **Only you can run it.** Agents have no tool for it. As a new session's first message the app cannot run it, so the agent receives the text and asks you to send it again.
 - **This is a guardrail against agents wandering across projects, not access control:** the database is a file an agent could read.
@@ -154,23 +156,21 @@ Every interactive session gets these tools and a few lines in its system prompt 
 | `task_list` | Lists items, newest change first: by default the session project's tasks and epics in Backlog, Todo or In progress (Review excluded). `kind`, `status`, `mine` and `project` narrow or widen it; `archived` lists the archived items instead, in any status. |
 | `task_search` | Finds items whose key, title or description contains every query word, in every status and kind, archived ones too. |
 | `task_read` | One item by key with its description, assignee, epic or tasks and progress, produced items, former keys, last changes, and attached files with their paths. |
-| `task_create` | Adds a task, epic or note to the session's project, or to another project in its access. |
+| `task_create` | Adds a task, epic or note to the creation default or a named accessible board. |
 | `task_update` | Changes the fields passed, including `assign` (`me`, `none` or a session id), `parent`, a note's `produced` links and `project`, which moves the item. Taking a held item needs `takeover`. |
 | `task_attach` | Copies a local file to an item. |
 | `task_delete` | Deletes an item for good, with its files. |
-| `task_projects` | Shows the projects in the session's access with their keys, counts of open tasks and notes, and linked folders, an archived one marked as out of reach, or says why the session has none. |
+| `task_projects` | Shows accessible boards, their types, keys, open counts, linked folders and creation default, an archived one marked as out of reach, or says why the session has none. |
 
 **The tools work on the projects in the session's [access](#pboard)** and nothing else, also for the items the session holds. Other projects' items are not listed or found, a key of one is refused with the `/ptask` or `/pboard` command that would let the agent reach it, and so is naming another project; `all` in `task_list` and `task_search` means every project in the access. A related item of another project, such as what a note produced, shows as its key alone. An item moves only between projects in the access, and an agent cannot hand an item to a session whose access lacks its project; it tells you the `/pboard` or `/ptask` command to type in that session instead.
 
-**With projects added by [`/pboard`](#pboard) or its project's [Default access](#projects)** `project` names them too, and `task_projects` lists them. **With `all` access** the tools work on every project: `project` takes `all` or any project's key or name in `task_list` and `task_search`, `task_search` covers every project by default, `task_create` and a move take any project, and `task_projects` lists them all and marks the session's own.
-
-**A session without a project**, because its folder is in no Paseo project, or is not linked, or its project is archived, works on the projects you added to its access only. Without any, every tool answers with that reason, and the session can reach and hold nothing until you link the folder, restore the project, or run `/pboard KEY`, `/pboard all` or `/ptask KEY`.
+The `project` argument accepts a board key or name. Explicit `current` means the folder’s project board. Without one, the default `task_list` covers the session’s reach. `task_create` uses the accessible creation default when you omit `project`. If no default is available, pass a board explicitly. With no accessible boards, the tools explain how to get access.
 
 **If a session's folder changes project on Paseo's side,** the items it holds outside its access are released at the agent's next tool call, and that answer says so.
 
 **An archived item is read-only for agents too.** They still list, find and read it, but `task_update`, `task_attach` and `task_delete` refuse it and say that you can restore it. Agents have no tool to archive or restore an item.
 
-An archived project is out of the tools' reach until you restore it, also with `all` access. They leave it and its items out of every list and search (`task_projects` still names an archived project explicitly added to a session's override, as out of reach, while archived targets of a project's default access are omitted until restored), and answer its name, or a key of one of its items, by saying that it is archived and that you can restore it. A session in a folder linked to it has no project of its own.
+An archived project is out of the tools' reach until you restore it, also with `all` access. They leave it and its items out of every list and search (`task_projects` still names an archived project explicitly added to a session's override, as out of reach, while archived targets of a project's default access are omitted until restored), and answer its name, or a key of one of its items, by saying that it is archived and that you can restore it. Other active boards linked to the folder stay available.
 
 ## Your data
 

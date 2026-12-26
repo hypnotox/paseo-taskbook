@@ -86,7 +86,7 @@ export function BoardScreen({ theme, host, layout, params }: PluginScreenProps) 
   const archived = useArchived(view === "archived", query, project, board.tasks);
 
   const combined = project !== null && includeFor === project;
-  const { choices, ids, descendantCount } = useMemo(
+  const { choices, ids, additionalCount } = useMemo(
     () => boardFilter(board.projects, hierarchy, project, combined),
     [board.projects, hierarchy, project, combined],
   );
@@ -218,7 +218,7 @@ export function BoardScreen({ theme, host, layout, params }: PluginScreenProps) 
               top();
             }}
             combined={combined}
-            descendants={descendantCount}
+            additionalCount={additionalCount}
             toggleCombined={() => {
               setIncludeFor(combined ? null : project);
               top();
@@ -280,7 +280,7 @@ export function BoardScreen({ theme, host, layout, params }: PluginScreenProps) 
             <View style={{ paddingVertical: 48, gap: 14, alignItems: "center" }}>
               <Icon name={searching ? "Search" : choices.length ? "ListTodo" : "FolderPlus"} color={colors.foregroundMuted} size={26} />
               <Text style={{ fontWeight: "600", fontSize: 17, color: colors.foreground, textAlign: "center" }}>
-                {searching ? "No matches" : choices.length ? `No ${view} here yet` : "Create a project to get started"}
+                {searching ? "No matches" : choices.length ? `No ${view} here yet` : "Create a board to get started"}
               </Text>
               {bulk.active ? null : searching ? (
                 <Button theme={theme} label="Clear search" onPress={() => setQueries({ ...queries, [view]: "" })} />
@@ -290,7 +290,7 @@ export function BoardScreen({ theme, host, layout, params }: PluginScreenProps) 
                 <Button
                   theme={theme}
                   kind="primary"
-                  label="New project"
+                  label="New board"
                   onPress={() => {
                     switchView("projects");
                     setCreatingProject(true);
@@ -348,7 +348,7 @@ export function BoardScreen({ theme, host, layout, params }: PluginScreenProps) 
           ) : board.status === "error" ? (
             <Text style={{ color: colors.statusDanger }}>{board.error}</Text>
           ) : (
-            <Text style={{ color: colors.foregroundMuted }}>Loading projects…</Text>
+            <Text style={{ color: colors.foregroundMuted }}>Loading boards…</Text>
           )}
         </Modal.Content>
       </Modal>
@@ -417,7 +417,7 @@ function EpicGroup(props: {
         </View>
       </View>
       {open && onToggle && tasks.length === 0 ? (
-        <Text style={{ marginLeft: CHEVRON, fontSize: 12, color: colors.foregroundMuted }}>No tasks</Text>
+        <Text style={{ marginLeft: CHEVRON, fontSize: 12, color: colors.foregroundMuted }}>No tasks in this view</Text>
       ) : null}
       {open
         ? tasks.map((task) => (

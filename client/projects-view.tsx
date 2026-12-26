@@ -19,18 +19,18 @@ import {
   withoutAdded,
 } from "./access";
 import { AddedChip } from "./access-row";
-import { creationFolders, type Hierarchy, keyHint } from "./better-projects";
+import { creationFolders, type Hierarchy } from "./better-projects";
 import { ChoiceSearch, FolderChoice, NewProjectForm } from "./project-forms";
 import {
   type ArchivedProjectRow,
+  archivedFolderLabel,
   existingProject,
-  type FolderRow,
+  folderDefault,
   folderRows,
   type LinkRow,
   linkRows,
   matchesFolder,
   matchesProject,
-  moveNote,
   projectsList,
 } from "./projects";
 import { ReleaseConfirm, useReleaseConfirmation } from "./release-confirm";
@@ -41,6 +41,7 @@ import {
   previewRelease,
   renameProject,
   restoreProject,
+  setDefaultBoard,
   setProjectDefaultAccess,
   setProjectKey,
   unlinkProject,
@@ -86,6 +87,35 @@ function usePaseoFolders(): PaseoFolders {
   return { folders, loading, error, reload: () => setRequest((n) => n + 1) };
 }
 
+/** Both the board directory and first-item creation can start with either kind of board. */
+export function NewBoardForm({
+  theme,
+  tree,
+  projects,
+  onCancel,
+  onCreated,
+}: {
+  theme: Theme;
+  tree: ProjectTree | null;
+  projects: readonly Project[];
+  onCancel(): void;
+  onCreated?(): void;
+}) {
+  const paseo = usePaseoFolders();
+  return (
+    <View style={{ gap: 8 }}>
+      <FolderStatus theme={theme} paseo={paseo} />
+      <NewProjectForm
+        theme={theme}
+        projects={projects}
+        sources={paseo.folders ? creationFolders(tree, paseo.folders, projects) : undefined}
+        onCreated={onCreated}
+        onCancel={onCancel}
+      />
+    </View>
+  );
+}
+
 interface ProjectsViewProps {
   theme: Theme;
   tree: ProjectTree | null;
@@ -106,7 +136,7 @@ interface ProjectsViewProps {
 /**
  * Every project, also one without items, with its key and its linked folders; the one place where
  * a project is renamed, re-keyed, linked, unlinked, archived and restored. Archived projects are
- * listed apart, below the others. Creating one is the board's New project.
+ * listed apart, below the others. Creating one is the board's New board.
  */
 export function ProjectsView({
   theme,
@@ -137,13 +167,11 @@ export function ProjectsView({
     <View style={{ gap: 8, marginTop: 6 }}>
       {paseo.error ? <Text style={{ fontSize: 14, color: colors.statusDanger }}>{paseo.error}</Text> : null}
       {list.active.length === 0 && list.archived.length === 0 ? (
-        <Text style={muted}>
-          {projects.length === 0 ? "No projects yet. Create one with New project." : "No project matches the search."}
-        </Text>
+        <Text style={muted}>{projects.length === 0 ? "No boards yet. Create one with New board." : "No board matches the search."}</Text>
       ) : null}
       {list.active.length ? (
         <View>
-          <Label theme={theme}>{`Active projects · ${list.active.length}`}</Label>
+          <Label theme={theme}>{`Active boards · ${list.active.length}`}</Label>
           {list.active.map((project) => (
             <View
               key={project.id}
@@ -163,7 +191,7 @@ export function ProjectsView({
                   <Text style={[muted, { fontWeight: "600" }]}>{project.key}</Text>
                 </View>
                 <Text style={muted}>
-                  {`${plural(counts.get(project.id) ?? 0, "item")} · ${plural(project.links.length, "linked folder")}`}
+                  {`${project.kind === "meta" ? "Meta" : "Project"} · ${plural(counts.get(project.id) ?? 0, "item")} · ${plural(project.links.length, "linked folder")}`}
                 </Text>
               </View>
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
@@ -176,21 +204,21 @@ export function ProjectsView({
       ) : null}
       {list.archived.length > 0 ? (
         <View style={{ marginTop: 6 }}>
-          <Label theme={theme}>{`Archived projects · ${list.archived.length}`}</Label>
+          <Label theme={theme}>{`Archived boards · ${list.archived.length}`}</Label>
           {list.archived.map((row) => (
             <ArchivedProjectCard key={row.project.id} theme={theme} row={row} projects={projects} />
           ))}
         </View>
       ) : null}
-      <Modal title="New project" open={creating} onOpenChange={onCreatingChange}>
+      <Modal title="New board" open={creating} onOpenChange={onCreatingChange}>
         <Modal.Content>
           {creating ? (
-            <NewProjectForm
+            <NewBoardForm
               theme={theme}
               projects={projects}
-              sources={creationFolders(tree, paseo.folders ?? [], projects)}
-              onCreated={() => onCreatingChange(false)}
+              tree={tree}
               onCancel={() => onCreatingChange(false)}
+              onCreated={() => onCreatingChange(false)}
             />
           ) : null}
         </Modal.Content>
@@ -231,7 +259,15 @@ function ProjectDialog({
   const [linking, setLinking] = useState(false);
   return (
     <Modal
-      title={linking ? "Link a folder" : "Manage project"}
+      title={
+        linking
+          ? project.kind === "meta"
+            ? "Link a folder"
+            : "Replace folder"
+          : project.kind === "meta"
+            ? "Manage meta board"
+            : "Manage project board"
+      }
       open
       onOpenChange={(open) => {
         if (!open) onClose();
@@ -266,7 +302,6 @@ function ProjectSettings({
 }: AccessProps & { links: readonly LinkRow[]; onLink(): void }) {
   const { colors } = theme;
   const toast = useToast();
-  const confirmation = useReleaseConfirmation(JSON.stringify(project.links));
   const [editing, setEditing] = useState<"name" | "key" | null>(null);
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [archiveBusy, setArchiveBusy] = useState(false);
@@ -287,15 +322,6 @@ function ProjectSettings({
       archiveGen.current += 1;
     };
   }, [archiveRevision]);
-
-  // The folder's sessions lose their own project, which can release items they hold.
-  const unlink = (link: LinkRow) =>
-    confirmation.request({ kind: "unlink", paseoProjectId: link.paseoProjectId }, "unlink", async () => {
-      confirmation.report(
-        `Unlinked ${link.rootPath ?? link.name ?? "the folder"} from ${project.name}`,
-        await unlinkProject(link.paseoProjectId),
-      );
-    });
 
   // Archiving takes the items from the sessions that hold them, and when default access is widened
   // also releases cross-project items held by `"default"` sessions in this project's linked folders.
@@ -377,49 +403,19 @@ function ProjectSettings({
           onClose={() => setEditing(null)}
         />
       ) : null}
-      <View style={{ gap: 10, borderTopWidth: 1, borderColor: colors.border, paddingTop: 12 }}>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-          <Text style={{ fontSize: 15, fontWeight: "600", color: colors.foreground }}>Linked folders</Text>
-          <Button theme={theme} icon="Link" label="Link a folder" onPress={onLink} />
-        </View>
-        {links.length === 0 ? (
-          <Text style={muted}>Link a folder so sessions there use this project. Several checkouts can share a project.</Text>
-        ) : null}
-        {links.map((link) => (
-          <View key={link.paseoProjectId} style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <Icon
-              name={link.dangling ? "TriangleAlert" : "Folder"}
-              size={14}
-              color={link.dangling ? colors.statusWarning : colors.foregroundMuted}
-            />
-            <View style={{ flex: 1, gap: 1 }}>
-              <Text style={{ fontSize: 14, color: colors.foreground }}>{link.rootPath ?? "Unknown path"}</Text>
-              <Text style={muted}>
-                {link.dangling ? `${link.name ?? "Unknown name"} · no longer a project in Paseo` : (link.name ?? "Unknown name")}
-              </Text>
-            </View>
-            <Button
-              theme={theme}
-              label={link.dangling ? "Remove" : "Unlink"}
-              disabled={confirmation.busy}
-              onPress={() => void unlink(link)}
-            />
-          </View>
-        ))}
-        <ReleaseConfirm theme={theme} confirmation={confirmation} />
-      </View>
+      <FolderLinks theme={theme} project={project} projects={projects} links={links} onLink={onLink} />
       <DefaultAccessSection theme={theme} project={project} projects={projects} parents={parents} childrenBoards={childrenBoards} />
       <View style={{ gap: 10, borderTopWidth: 1, borderColor: colors.border, paddingTop: 12 }}>
         {confirmArchive ? (
           <View style={{ gap: 8 }}>
             <Text style={muted}>
-              Archiving removes {project.name} and its items from the board and releases items held by sessions. You can restore the project
-              later.
+              Archiving hides {project.name} and its items and releases items held by sessions. You can restore the board later.
+              {project.kind === "project" ? " Its folder stays reserved." : null}
             </Text>
             {archiveReleased.length > 0 ? (
               <View style={{ gap: 4 }}>
                 <Text style={{ fontSize: 14, color: colors.foreground }}>
-                  This also releases items in other projects held through {project.name}’s default access.
+                  This also releases items in other boards held through {project.name}’s default access.
                 </Text>
                 {archiveReleased.map((item) => (
                   <Text key={item.key} style={{ fontSize: 14, color: colors.foreground }}>
@@ -446,15 +442,102 @@ function ProjectSettings({
   );
 }
 
+function FolderLinks({
+  theme,
+  project,
+  projects,
+  links,
+  onLink,
+}: {
+  theme: Theme;
+  project: Project;
+  projects: readonly Project[];
+  links: readonly LinkRow[];
+  onLink(): void;
+}) {
+  const { colors } = theme;
+  const muted = { fontSize: 14, color: colors.foregroundMuted };
+  const toast = useToast();
+  const confirmation = useReleaseConfirmation(JSON.stringify(project.links));
+  const meta = project.kind === "meta";
+  const unlink = (link: LinkRow) =>
+    confirmation.request({ kind: "unlink", id: project.id, paseoProjectId: link.paseoProjectId }, "unlink", async (detached) => {
+      confirmation.report(
+        `Unlinked ${link.rootPath ?? link.name ?? "the folder"} from ${project.name}`,
+        await unlinkProject(project.id, link.paseoProjectId, detached),
+      );
+    });
+
+  return (
+    <View style={{ gap: 10, borderTopWidth: 1, borderColor: colors.border, paddingTop: 12 }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <Text style={{ fontSize: 15, fontWeight: "600", color: colors.foreground }}>{meta ? "Linked folders" : "Linked folder"}</Text>
+        <Button theme={theme} icon="Link" label={meta ? "Link a folder" : "Replace folder"} onPress={onLink} />
+      </View>
+      <Text style={muted}>
+        {links.length
+          ? "New items go to the folder’s project board unless you choose a meta board as default."
+          : "Link folders to give their sessions access to this board. A folder can join several meta boards."}
+      </Text>
+      {links.map((link) => {
+        const { current, action } = folderDefault(projects, project, link.paseoProjectId);
+        return (
+          <View key={link.paseoProjectId} style={{ gap: 8 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <Icon
+                name={link.dangling ? "TriangleAlert" : "Folder"}
+                size={14}
+                color={link.dangling ? colors.statusWarning : colors.foregroundMuted}
+              />
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={{ fontSize: 14, color: colors.foreground }}>{link.rootPath ?? link.name ?? link.paseoProjectId}</Text>
+                <Text style={muted}>
+                  {link.dangling ? "No longer listed in Paseo" : `Default for new items · ${current?.name ?? "None"}`}
+                </Text>
+              </View>
+            </View>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+              {!link.dangling && action ? (
+                <Button
+                  theme={theme}
+                  label={action.label}
+                  disabled={confirmation.busy}
+                  onPress={() =>
+                    void confirmation.write(async () => {
+                      await setDefaultBoard(link.paseoProjectId, action.id);
+                      toast.show(current?.id === project.id ? "Reset default board" : `New items default to ${project.name}`, {
+                        variant: "success",
+                      });
+                    })
+                  }
+                />
+              ) : null}
+              {meta ? (
+                <Button
+                  theme={theme}
+                  label={link.dangling ? "Remove" : "Unlink"}
+                  disabled={confirmation.busy}
+                  onPress={() => void unlink(link)}
+                />
+              ) : null}
+            </View>
+          </View>
+        );
+      })}
+      <ReleaseConfirm theme={theme} confirmation={confirmation} />
+    </View>
+  );
+}
+
 const DEFAULT_CHOICES: readonly { choice: AccessChoice; label: string }[] = [
-  { choice: "own", label: "Own project" },
-  { choice: "all", label: "All projects" },
+  { choice: "own", label: "No extras" },
+  { choice: "all", label: "All boards" },
   { choice: "selected", label: "Selected" },
 ];
 
 /**
- * A project's default board access for sessions whose own project is this one and whose access was
- * not overridden. Uses its own release confirmation so it never collides with Linked folders.
+ * Extra access for sessions in this board's folders without an explicit override.
+ * Uses its own release confirmation so it never collides with Linked folders.
  */
 function DefaultAccessSection({ theme, project, projects, parents, childrenBoards }: AccessProps) {
   const { colors } = theme;
@@ -508,6 +591,10 @@ function DefaultAccessSection({ theme, project, projects, parents, childrenBoard
   return (
     <View style={{ gap: 10, borderTopWidth: 1, borderColor: colors.border, paddingTop: 12 }}>
       <Text style={{ fontSize: 15, fontWeight: "600", color: colors.foreground }}>Default access</Text>
+      <Text style={muted}>
+        Sessions start with all boards linked to their folder. Each linked board can grant extra access. These grants work one way and don’t
+        include another board’s grants.
+      </Text>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         {DEFAULT_CHOICES.map((entry) => (
           <Chip
@@ -542,15 +629,15 @@ function DefaultAccessSection({ theme, project, projects, parents, childrenBoard
             ) : null}
           </View>
           {addable.length === 0 ? (
-            <Text style={muted}>{chips.length === 0 ? "There is no other project to add." : "Every other project is added."}</Text>
+            <Text style={muted}>{chips.length === 0 ? "There is no other board to add." : "Every other board is added."}</Text>
           ) : showPicker ? (
             <View style={{ gap: 4 }}>
-              <Text style={muted}>{`Choose which other projects agents in ${project.name} can access by default.`}</Text>
+              <Text style={muted}>{`Choose the extra boards that ${project.name} grants by default.`}</Text>
               {parents.length || childrenBoards.length ? (
                 <Text style={muted}>Moving projects in Better Projects won’t change access.</Text>
               ) : null}
-              <ChoiceSearch theme={theme} count={addable.length} query={query} onChange={setQuery} placeholder="Search projects" />
-              {shown.length === 0 ? <Text style={muted}>No matching projects.</Text> : null}
+              <ChoiceSearch theme={theme} count={addable.length} query={query} onChange={setQuery} placeholder="Search boards" />
+              {shown.length === 0 ? <Text style={muted}>No matching boards.</Text> : null}
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
                 {childrenToAdd.length > 1 && !query.trim() ? (
                   <Chip
@@ -589,7 +676,7 @@ function ArchivedProjectCard({ theme, row, projects }: { theme: Theme; row: Arch
   const { project, onBoard, archived } = row;
   const muted = { fontSize: 14, color: colors.foregroundMuted };
   const counts = onBoard + archived === 0 ? "No items" : `${plural(onBoard, "item")} on its board · ${archived} archived`;
-  const folders = project.links.map((link) => link.rootPath ?? link.name ?? "a folder Paseo no longer lists");
+  const folders = project.links.map(archivedFolderLabel);
   const defaultSummary = projectDefaultSummary(project, projects);
 
   const restore = () => {
@@ -621,7 +708,9 @@ function ArchivedProjectCard({ theme, row, projects }: { theme: Theme; row: Arch
           <Text style={{ fontSize: 15, fontWeight: "600", color: colors.foregroundMuted, flexShrink: 1 }}>{project.name}</Text>
           <Text style={{ fontSize: 14, fontWeight: "700", color: colors.foregroundMuted }}>{project.key}</Text>
         </View>
-        <Text style={muted}>{`Archived ${project.archivedAt?.slice(0, 10) ?? ""} · ${counts}`}</Text>
+        <Text
+          style={muted}
+        >{`${project.kind === "meta" ? "Meta" : "Project"} · Archived ${project.archivedAt?.slice(0, 10) ?? ""} · ${counts}`}</Text>
         <Text style={muted}>{folders.length === 0 ? "No folder linked." : `Linked folders · ${folders.join(", ")}`}</Text>
         {defaultSummary ? <Text style={muted}>{`Default access on restore · ${defaultSummary}`}</Text> : null}
       </View>
@@ -696,42 +785,40 @@ interface PickerProps {
   onDone(): void;
 }
 
-/**
- * Paseo's projects with their root paths, because two checkouts can share a name. A folder linked
- * to another project says so, also when that project is archived, and picking it moves its link
- * here after a release preview.
- */
+function FolderStatus({ theme, paseo }: { theme: Theme; paseo: PaseoFolders }) {
+  if (paseo.error)
+    return (
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+        <Text style={{ fontSize: 14, color: theme.colors.statusDanger, flexShrink: 1 }}>{paseo.error}</Text>
+        <Button theme={theme} icon="RotateCcw" label="Try again" disabled={paseo.loading} onPress={paseo.reload} />
+      </View>
+    );
+  return paseo.loading ? <Text style={{ fontSize: 14, color: theme.colors.foregroundMuted }}>Reading Paseo folders…</Text> : null;
+}
+
+/** A matching Better Projects key prioritizes a folder only among the eligible choices. */
 function FolderPicker({ theme, project, projects, tree, paseo, onDone }: PickerProps) {
   const { colors } = theme;
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<PaseoProject["id"] | null>(null);
-  const confirmation = useReleaseConfirmation(query);
+  const confirmation = useReleaseConfirmation(JSON.stringify({ query, links: project.links }));
   const linking = confirmation.busy;
   const muted = { fontSize: 14, color: colors.foregroundMuted };
-  const rows = paseo.folders ? folderRows(paseo.folders, projects, project.id) : [];
-  const matches = new Map(
-    rows.flatMap(({ folder }) => {
-      const hint = keyHint(tree, folder.id, projects);
-      return hint?.owner?.id === project.id ? [[folder.id, hint.key] as const] : [];
-    }),
-  );
-  rows.sort((a, b) => Number(matches.has(b.folder.id)) - Number(matches.has(a.folder.id)));
-
-  const shown = rows.filter(({ folder }) => matchesFolder(folder, query, matches.get(folder.id)));
-
-  // The folder's sessions get another own project, which can release items they hold.
-  const pick = ({ folder, linkedTo }: FolderRow) => {
+  const rows = folderRows(paseo.folders ?? [], projects, project, tree);
+  const match = (row: (typeof rows)[number]) => row.hint?.owner?.id === project.id;
+  const shown = rows
+    .filter(({ folder, hint }) => matchesFolder(folder, query, hint?.key))
+    .sort((a, b) => Number(match(b)) - Number(match(a)));
+  const previous = project.kind === "project" ? project.links[0] : null;
+  const pick = (folder: PaseoProject) => {
     if (linking) return;
     setSelected(folder.id);
     void confirmation.request(
       { kind: "link", id: project.id, paseoProjectId: folder.id },
-      linkedTo ? "move the link" : "link",
-      async () => {
-        const outcome = await linkProject(project.id, folder.id);
-        const done = linkedTo
-          ? `Moved ${folder.rootPath} from ${linkedTo.name} to ${project.name}`
-          : `Linked ${folder.rootPath} to ${project.name}`;
-        confirmation.report(done, outcome);
+      previous ? "replace the folder" : "link",
+      async (detached) => {
+        const outcome = await linkProject(project.id, folder.id, detached);
+        confirmation.report(`Linked ${folder.rootPath} to ${project.name}`, outcome);
         onDone();
       },
     );
@@ -742,18 +829,20 @@ function FolderPicker({ theme, project, projects, tree, paseo, onDone }: PickerP
       <View style={{ flexDirection: "row" }}>
         <Button theme={theme} label="Back" icon="ArrowLeft" onPress={onDone} disabled={linking} />
       </View>
-      <Text style={muted}>Choose a Paseo folder for {project.name}. If it’s already linked to another project, its link moves here.</Text>
-      <ChoiceSearch theme={theme} count={rows.length} query={query} onChange={setQuery} placeholder="Search folders" />
-      {paseo.error ? (
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
-          <Text style={{ fontSize: 14, color: colors.statusDanger, flexShrink: 1 }}>{paseo.error}</Text>
-          <Button theme={theme} icon="RotateCcw" label="Try again" disabled={paseo.loading} onPress={paseo.reload} />
-        </View>
-      ) : null}
-      {paseo.folders === null && paseo.loading ? <Text style={muted}>Reading Paseo's projects…</Text> : null}
+      <Text style={muted}>
+        {previous
+          ? `Replace ${previous.rootPath ?? previous.name ?? previous.paseoProjectId} as the folder for ${project.name}. Only folders without a project board are available.`
+          : `Add a folder to ${project.name}. It keeps its other boards.`}
+      </Text>
+      <ChoiceSearch theme={theme} count={rows.length} query={query} onChange={setQuery} placeholder="Search folders or keys" />
+      <FolderStatus theme={theme} paseo={paseo} />
       {paseo.folders !== null && rows.length === 0 ? (
         <Text style={muted}>
-          {paseo.folders.length === 0 ? "Paseo has no projects to link." : `Every folder in Paseo is linked to ${project.name} already.`}
+          {paseo.folders.length === 0
+            ? "Paseo has no projects to link."
+            : previous
+              ? "Every folder already has a project board. Archived boards keep their folders."
+              : `Every folder in Paseo is linked to ${project.name} already.`}
         </Text>
       ) : null}
       {rows.length > 0 && shown.length === 0 ? <Text style={muted}>No matching folders.</Text> : null}
@@ -762,10 +851,9 @@ function FolderPicker({ theme, project, projects, tree, paseo, onDone }: PickerP
           <FolderChoice
             theme={theme}
             folder={row.folder}
-            hint={matches.has(row.folder.id) ? `Matches Better Projects ${matches.get(row.folder.id)}` : undefined}
-            warning={moveNote(row)}
+            hint={match(row) ? `Matches Better Projects ${row.hint?.key}` : undefined}
             disabled={linking}
-            onPress={() => pick(row)}
+            onPress={() => pick(row.folder)}
           />
           {selected === row.folder.id ? <ReleaseConfirm theme={theme} confirmation={confirmation} /> : null}
         </View>

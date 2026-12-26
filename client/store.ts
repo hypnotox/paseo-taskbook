@@ -17,6 +17,7 @@ import {
   claimTaskRpc,
   createProjectRpc,
   createTaskRpc,
+  type DetachedTask,
   type Draft,
   type DraftScope,
   deleteTaskRpc,
@@ -39,6 +40,7 @@ import {
   restoreProjectRpc,
   restoreTaskRpc,
   setAccessRpc,
+  setDefaultBoardRpc,
   setProjectDefaultAccessRpc,
   setProjectKeyRpc,
   type Task,
@@ -146,14 +148,18 @@ export function setProjectKey(id: TaskProjectId, key: string): Promise<Project> 
   return connected().rpc(setProjectKeyRpc, { id, key });
 }
 
-/** Links a folder to the project, moving its link when it had one to another project; can release items. */
-export function linkProject(id: TaskProjectId, paseoProjectId: PaseoProjectId): Promise<ProjectChange> {
-  return connected().rpc(linkProjectRpc, { id, paseoProjectId });
+export async function setDefaultBoard(paseoProjectId: PaseoProjectId, id: TaskProjectId | null): Promise<void> {
+  await connected().rpc(setDefaultBoardRpc, { paseoProjectId, id });
+}
+
+/** Add a meta membership or replace a project board's folder. */
+export function linkProject(id: TaskProjectId, paseoProjectId: PaseoProjectId, detached: DetachedTask[] = []): Promise<ProjectChange> {
+  return connected().rpc(linkProjectRpc, { id, paseoProjectId, detached });
 }
 
 /** Removes a folder's link; can release items. */
-export function unlinkProject(paseoProjectId: PaseoProjectId): Promise<ProjectChange> {
-  return connected().rpc(unlinkProjectRpc, { paseoProjectId });
+export function unlinkProject(id: TaskProjectId, paseoProjectId: PaseoProjectId, detached: DetachedTask[] = []): Promise<ProjectChange> {
+  return connected().rpc(unlinkProjectRpc, { id, paseoProjectId, detached });
 }
 
 /** Sets a project's default board access for `"default"` sessions in it; narrowing can release items. */

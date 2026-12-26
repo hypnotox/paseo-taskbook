@@ -289,7 +289,7 @@ describe("releasing items outside their holder's access", () => {
   });
 
   it("previews exactly what the change releases, and the preview writes nothing", async () => {
-    const { store, inbox, own, where } = await holding();
+    const { store, alpha, own, where } = await holding();
     const pushed: Snapshot[] = [];
     store.onChange((snapshot) => pushed.push(snapshot));
     const historyBefore = await store.history(own.id);
@@ -306,9 +306,9 @@ describe("releasing items outside their holder's access", () => {
     expect(pushed).toHaveLength(1);
 
     // The same for a change to links.
-    const linkPreview = await store.linkProjectReleasing(inbox, paseoId("prj_a"), { places: where, actor: USER, dryRun: true });
+    const linkPreview = await store.linkProjectReleasing(alpha, paseoId("new"), { places: where, actor: USER, dryRun: true });
     expect(keys(linkPreview.released)).toEqual(["ALP-1"]);
-    expect(linkPreview.result.links.map((link) => link.paseoProjectId)).toEqual(["prj_a"]);
+    expect(linkPreview.result.links.map((link) => link.paseoProjectId)).toEqual(["new"]);
     expect((await store.get(own.id))?.assignee?.agentId).toBe("a1");
   });
 
@@ -321,7 +321,7 @@ describe("releasing items outside their holder's access", () => {
     );
     expect((await store.access("a1")).access).toEqual(added(beta, gamma));
     await expect(
-      store.unlinkProjectReleasing(paseoId("prj_a"), { places: places({ a1: inFolder("prj_a") }), actor: USER }),
+      store.linkProjectReleasing(beta, paseoId("new"), { places: places({ a1: inFolder("prj_a") }), actor: USER }),
     ).rejects.toThrow(/session a2/);
     expect((await store.projects()).find((project) => project.name === "alpha")?.links).toHaveLength(1);
     expect(pushed).toEqual([]);
@@ -348,15 +348,18 @@ describe("releasing items outside their holder's access", () => {
     const inInbox = await heldItem(store, inbox, "a2");
     const where = places({ a1: inFolder("prj_a"), a2: inFolder("prj_a") });
 
-    // Linking alpha's folder to inbox: a1 loses alpha, a2 gains inbox as its own project.
+    // Both sessions retain their project board and gain direct access to inbox.
     const relinked = await store.linkProjectReleasing(inbox, paseoId("prj_a"), { places: where, actor: USER });
-    expect(keys(relinked.released)).toEqual([inAlpha.key]);
+    expect(keys(relinked.released)).toEqual([]);
+    expect((await store.get(inAlpha.id))?.assignee?.agentId).toBe("a1");
     expect((await store.get(inInbox.id))?.assignee?.agentId).toBe("a2");
 
-    const unlinked = await store.unlinkProjectReleasing(paseoId("prj_a"), { places: where, actor: USER });
+    const unlinked = await store.unlinkProjectReleasing(inbox, paseoId("prj_a"), { places: where, actor: USER });
     expect(unlinked.result.id).toBe(inbox);
     expect(keys(unlinked.released)).toEqual([inInbox.key]);
 
+    const replaced = await store.linkProjectReleasing(alpha, paseoId("new"), { places: where, actor: USER });
+    expect(keys(replaced.released)).toEqual([inAlpha.key]);
     const held = await heldItem(store, alpha, "a3");
     const created = await store.createProjectReleasing(
       { name: "fresh", paseoProjectId: paseoId("prj_a") },
@@ -628,14 +631,15 @@ describe("project default access", () => {
     const { store, alpha, beta, gamma } = await temp.board();
     await store.setProjectDefaultAccess(alpha, added(beta), noPlaces);
     const bet1 = await heldItem(store, beta, "a1", "b1");
-    // Unlinking alpha's folder drops a1's default access to beta and revokes BET-1.
+    // Replacing alpha's folder drops a1's default access to beta and revokes BET-1.
     const where = places({ a1: inFolder("prj_a") });
-    const unlinked = await store.unlinkProjectReleasing(paseoId("prj_a"), { places: where, actor: USER });
+    const unlinked = await store.linkProjectReleasing(alpha, paseoId("new"), { places: where, actor: USER });
     expect(keys(unlinked.released)).toEqual(["BET-1"]);
     expect((await store.get(bet1.id))?.assignee).toBeNull();
 
     // Linking prj_a to gamma (which also defaults to beta) lets a1 keep a newly held BET-2 when moved from alpha to gamma.
     await store.linkProjectReleasing(alpha, paseoId("prj_a"), { places: places({}), actor: USER });
+    await store.linkProjectReleasing(alpha, paseoId("new"), { places: where, actor: USER });
     await store.setProjectDefaultAccess(gamma, added(beta), noPlaces);
     const bet2 = await heldItem(store, beta, "a1", "b2");
     const moved = await store.linkProjectReleasing(gamma, paseoId("prj_a"), { places: where, actor: USER });

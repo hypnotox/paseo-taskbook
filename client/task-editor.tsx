@@ -10,7 +10,6 @@ import {
   type Draft,
   describeEvent,
   type ItemStatus,
-  isUnfinished,
   type Kind,
   keyLookup,
   parseKey,
@@ -23,7 +22,18 @@ import {
 } from "../shared/tasks";
 import { assignBlock, assigneeOf, type DialogSession, effectiveAccessIn } from "./access";
 import { AttachmentsSection } from "./attachments";
-import { DraftSaves, type DraftSink, DraftWriter, draftScopeOf, formOf, isTask, type NewTask, restoreFrom } from "./drafts";
+import {
+  DraftSaves,
+  type DraftSink,
+  DraftWriter,
+  draftScopeOf,
+  epicChoices,
+  formOf,
+  isTask,
+  type NewTask,
+  parentAfterMove,
+  restoreFrom,
+} from "./drafts";
 import { ProjectChoices } from "./project-forms";
 import { ReleaseConfirm, useReleaseConfirmation } from "./release-confirm";
 import {
@@ -52,7 +62,7 @@ interface EditorProps {
   /** Only the board's explicit New action should open the keyboard on mount. */
   autoFocus?: boolean;
   onDone(task: Task | null): void;
-  onCancel?(): void;
+  onCancel?: (() => void) | undefined;
   /** Shown for an existing item; puts a reference to it into the agent's prompt. */
   onInsert?: ((task: Task) => void) | undefined;
   /** Shown above the title field; "Title" when absent, for dialogs whose title names the item. */
@@ -109,7 +119,7 @@ export function TaskEditor(props: EditorProps) {
  * history names), which the pushed board leaves out. Reloaded whenever the item changes.
  */
 export function useItemsAround(item: Task | null): readonly Task[] {
-  const { tasks } = useBoard();
+  const { tasks, projects } = useBoard();
   const [related, setRelated] = useState<readonly Task[]>([]);
   const version = item ? JSON.stringify(item) : "";
   // biome-ignore lint/correctness/useExhaustiveDependencies: keyed by the item's id and serialised content; the object changes identity on each board push.
@@ -127,8 +137,9 @@ export function useItemsAround(item: Task | null): readonly Task[] {
   }, [item?.id, version]);
   return useMemo(() => {
     const onBoard = new Set(tasks.map((task) => task.id));
-    return [...tasks, ...related.filter((task) => !onBoard.has(task.id))];
-  }, [tasks, related]);
+    const active = new Set(activeProjects(projects).map((project) => project.id));
+    return [...tasks, ...related.filter((task) => active.has(task.projectId) && !onBoard.has(task.id))];
+  }, [tasks, projects, related]);
 }
 
 const schedule = (run: () => void, ms: number) => {
@@ -161,6 +172,10 @@ function TaskForm({
   const [status, setStatus] = useState<ItemStatus>(initial.status);
   const [projectId, setProjectId] = useState<TaskProjectId>(initial.projectId);
   const [parentId, setParentId] = useState<number | null>(initial.parentId);
+  const epics = useMemo(
+    () => (kind === "task" && (existing || expanded) ? epicChoices(projects, items, projectId, existing?.id ?? null, parentId) : []),
+    [projects, items, kind, existing, expanded, projectId, parentId],
+  );
   // Editing the form or changing the item's assignment invalidates a pending move confirmation.
   const confirmation = useReleaseConfirmation(
     JSON.stringify({
@@ -220,20 +235,21 @@ function TaskForm({
     writer.rebase(fields, isTask(stored) ? stored.updatedAt : null);
   };
 
-  // Only a task has an epic, and only one in its own project.
+  // Only a task has an epic.
   const changeKind = (next: Kind) => {
     setKind(next);
     if (next !== "task") setParentId(null);
   };
   const changeProject = (next: TaskProjectId) => {
     setProjectId(next);
-    const epic = items.find((item) => item.id === parentId);
-    if (epic && epic.projectId !== next) setParentId(null);
+    setParentId(parentAfterMove(projects, items, parentId, next));
   };
 
   const save = () => {
     if (!title.trim() || saving) return;
-    const fields = { kind, title, description, status, projectId, parentId: kind === "task" ? parentId : null };
+    // Let the store validate an unchanged parent against the destination, even if its board is archived.
+    const parent = kind === "task" ? parentId : null;
+    const fields = { kind, title, description, status, projectId, ...(parent === existing?.parentId ? {} : { parentId: parent }) };
     // The store's refusal, worded as a failed save.
     const saved = <T,>(write: () => Promise<T>) =>
       saves
@@ -311,7 +327,7 @@ function TaskForm({
           </View>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <Text style={{ flex: 1, minWidth: 100, fontSize: 14, color: theme.colors.foregroundMuted }}>
-              {`${destination?.name ?? "Unknown project"} · ${kind === "epic" ? "Epic · " : ""}${STATUS_LABEL[status]}`}
+              {`${destination?.name ?? "Unknown board"} · ${kind === "epic" ? "Epic · " : ""}${STATUS_LABEL[status]}`}
             </Text>
             <Button theme={theme} icon={expanded ? "ChevronUp" : "ChevronDown"} label="Details" onPress={() => setExpanded(!expanded)} />
             {onCancel ? <Button theme={theme} label="Cancel" onPress={onCancel} /> : null}
@@ -355,16 +371,7 @@ function TaskForm({
             </View>
           </View>
           <ProjectPicker theme={theme} projects={projects} value={projectId} onChange={changeProject} />
-          {kind === "task" ? (
-            <EpicPicker
-              theme={theme}
-              items={items}
-              selfId={existing?.id ?? null}
-              projectId={projectId}
-              value={parentId}
-              onChange={setParentId}
-            />
-          ) : null}
+          {kind === "task" ? <EpicPicker theme={theme} epics={epics} value={parentId} onChange={setParentId} /> : null}
         </>
       ) : null}
       {existing ? (
@@ -401,34 +408,18 @@ function TaskForm({
 /** A chip label cut to fit a phone's width. */
 const short = (text: string, max = 32) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
-/** A task's epic: none, or one of the unfinished epics on the board in the task's project (plus the current one). */
-function EpicPicker(props: {
-  theme: Theme;
-  items: readonly Task[];
-  /** The item being edited, which cannot be its own epic (an epic turning into a task). */
-  selfId: number | null;
-  projectId: TaskProjectId;
-  value: number | null;
-  onChange(parentId: number | null): void;
-}) {
-  const { theme, items, selfId, projectId, value, onChange } = props;
-  const epics = items
-    .filter(
-      (item) =>
-        item.kind === "epic" &&
-        item.id !== selfId &&
-        item.projectId === projectId &&
-        // `items` also holds archived epics the task's history names, which may be unfinished.
-        ((isUnfinished(item) && item.archivedAt === null) || item.id === value),
-    )
-    .sort((a, b) => a.number - b.number);
+function EpicPicker(props: { theme: Theme; epics: readonly Task[]; value: number | null; onChange(parentId: number | null): void }) {
+  const { theme, epics, value, onChange } = props;
   return (
     <View>
       <Label theme={theme}>Epic</Label>
       {epics.length === 0 && value === null ? (
-        <Text style={{ fontSize: 12, color: theme.colors.foregroundMuted }}>No open epics in this project</Text>
+        <Text style={{ fontSize: 12, color: theme.colors.foregroundMuted }}>No open epics available</Text>
       ) : (
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          {value !== null && !epics.some((epic) => epic.id === value) ? (
+            <Text style={{ fontSize: 12, color: theme.colors.foregroundMuted }}>Current epic unavailable</Text>
+          ) : null}
           <Chip theme={theme} label="None" selected={value === null} onPress={() => onChange(null)} />
           {epics.map((epic) => (
             <Chip
@@ -628,12 +619,7 @@ export function AssigneeLine(props: { theme: Theme; task: Task; session?: Dialog
   // The session can take only items its access covers; the daemon checks again and its refusal shows.
   const blocked =
     session && !mine
-      ? assignBlock(
-          task,
-          effectiveAccessIn(board.sessionAccess, session.agentId, session.ownProjectId, board.projects),
-          session.ownProjectId,
-          board.projects,
-        )
+      ? assignBlock(task, effectiveAccessIn(board.sessionAccess, session.agentId, session.own, board.projects), session.own, board.projects)
       : null;
   const [confirmTakeover, setConfirmTakeover] = useState(false);
   const run = (assignee: Assignee | null, takeover = false) =>
@@ -664,7 +650,7 @@ export function AssigneeLine(props: { theme: Theme; task: Task; session?: Dialog
   );
 }
 
-/** The task's project: the current one shown as a chip; pressing it lists every project that is not archived to pick from. */
+/** The current board opens a choice of all active boards. */
 function ProjectPicker(props: {
   theme: Theme;
   projects: readonly Project[];
@@ -673,7 +659,7 @@ function ProjectPicker(props: {
 }) {
   const { theme, value, onChange } = props;
   const [open, setOpen] = useState(false);
-  const current = props.projects.find((p) => p.id === value)?.name ?? "Unknown project";
+  const current = props.projects.find((p) => p.id === value)?.name ?? "Unknown board";
   const projects = activeProjects(props.projects);
   const pick = (projectId: TaskProjectId) => {
     onChange(projectId);
@@ -681,7 +667,7 @@ function ProjectPicker(props: {
   };
   return (
     <View>
-      <Label theme={theme}>Project</Label>
+      <Label theme={theme}>Board</Label>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
         <Chip theme={theme} icon="Folder" label={current} selected onPress={() => setOpen(!open)} />
         <Text style={{ fontSize: 12, color: theme.colors.foregroundMuted }}>{open ? "pick one below" : "change"}</Text>

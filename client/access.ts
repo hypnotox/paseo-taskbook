@@ -20,9 +20,9 @@ import type { AccessRequest, Assignee, ReleasedItem, Task } from "../shared/task
  * the pushed board and can differ from it for a moment.
  */
 
-/** The session a pill's dialog belongs to: who it is, and its own project as the pill resolved it, null for none. */
+/** Keep the folder even when it has only meta boards. */
 export interface DialogSession extends Assignee {
-  ownProjectId: TaskProjectId | null;
+  own: ProjectResolution;
 }
 
 /** The session as an assignment names it. */
@@ -32,14 +32,14 @@ export const assigneeOf = ({ agentId, title }: DialogSession): Assignee => ({ ag
 export const storedAccessIn = (sessionAccess: Readonly<Record<string, SessionAccess>>, agentId: string): StoredSessionAccess =>
   sessionAccess[agentId] ?? "default";
 
-/** A session's effective access resolved against its own project and the current projects. */
+/** A new workspace has no agent ID and starts with its folder's defaults. */
 export function effectiveAccessIn(
   sessionAccess: Readonly<Record<string, SessionAccess>>,
-  agentId: string,
-  ownProjectId: TaskProjectId | null,
+  agentId: string | undefined,
+  own: ProjectResolution,
   projects: readonly Project[],
 ): SessionAccess {
-  return effectiveAccess(storedAccessIn(sessionAccess, agentId), ownResolution(projects, ownProjectId), projects);
+  return effectiveAccess(agentId === undefined ? "default" : storedAccessIn(sessionAccess, agentId), own, projects);
 }
 
 /**
@@ -61,15 +61,10 @@ export type AccessChoice = "own" | "all" | "selected";
 /** The choices in a session's Access row, including `"default"` when applicable. */
 export type SessionAccessChoice = "default" | AccessChoice;
 
-/**
- * Whether the session's Access row shows the separate "Project default" chip alongside "Own
- * project": whenever the own project has a widened default access, or the session has an explicit
- * own-only override (so `/pboard own` is always visible and reversible back to `"default"`).
- */
-export function showDefaultChoice(stored: StoredSessionAccess, own: Project | null): boolean {
-  if (own === null) return false;
-  if (isAccessWidened(own.defaultAccess)) return true;
-  return stored !== "default" && !stored.all && addedBeyondOwn(stored, own.id).length === 0;
+/** Offer an explicit folder default whenever it widens access or the session is pinned to its project. */
+export function showDefaultChoice(stored: StoredSessionAccess, ownProjectId: TaskProjectId | null, defaults: SessionAccess): boolean {
+  if (isAccessWidened(defaults)) return true;
+  return ownProjectId !== null && stored !== "default" && !stored.all && addedBeyondOwn(stored, ownProjectId).length === 0;
 }
 
 /**
@@ -83,10 +78,15 @@ export function accessChoice(access: SessionAccess, ownProjectId: TaskProjectId 
 }
 
 /** The choice a session's Access row shows, accounting for `"default"` vs explicit overrides. */
-export function sessionAccessChoice(stored: StoredSessionAccess, own: Project | null, selecting: boolean): SessionAccessChoice {
+export function sessionAccessChoice(
+  stored: StoredSessionAccess,
+  ownProjectId: TaskProjectId | null,
+  hasDefaultChip: boolean,
+  selecting: boolean,
+): SessionAccessChoice {
   if (selecting) return "selected";
-  if (stored === "default") return showDefaultChoice(stored, own) ? "default" : "own";
-  return accessChoice(stored, own?.id ?? null, false);
+  if (stored === "default") return hasDefaultChip ? "default" : "own";
+  return accessChoice(stored, ownProjectId, false);
 }
 
 /** The `SessionAccess` a project-default choice sets at once; null for Selected, which waits for a project. */
@@ -97,8 +97,7 @@ export function accessOfChoice(choice: AccessChoice): SessionAccess | null {
 
 /**
  * The `AccessRequest` a session's Access row choice sets at once; null for Selected. When the
- * separate Project default chip is hidden (`!hasDefaultChip`), choosing Own project sets `"default"`
- * so the session keeps following future project defaults instead of pinning itself.
+ * Folder default chip is hidden, choosing Project board only keeps following folder defaults.
  */
 export function requestOfSessionChoice(choice: SessionAccessChoice, hasDefaultChip: boolean): AccessRequest | null {
   if (choice === "default") return "default";
@@ -110,7 +109,7 @@ export function requestOfSessionChoice(choice: SessionAccessChoice, hasDefaultCh
 /** Short summary of a project's configured default access, or null when it is own-project-only. */
 export function projectDefaultSummary(project: Project, projects: readonly Project[]): string | null {
   if (!isAccessWidened(project.defaultAccess)) return null;
-  if (project.defaultAccess.all) return "every project";
+  if (project.defaultAccess.all) return "every board";
   const targets = addedProjects(project.defaultAccess, project.id, projects);
   if (targets.length === 0) return null;
   return targets
@@ -172,12 +171,6 @@ export function requestAfterRemove(
   return accessRequest(next);
 }
 
-/** The own project as `accessCovers` reads it. */
-function ownResolution(projects: readonly Project[], ownProjectId: TaskProjectId | null): ProjectResolution {
-  const own = projects.find((project) => project.id === ownProjectId && project.archivedAt === null);
-  return own ? { kind: "linked", project: own } : { kind: "none" };
-}
-
 /**
  * Why the dialog's "Assign to this session" and "Take over" are off for `task`: the project the
  * session's access lacks, and where to add it; null when the access covers the item. The daemon
@@ -186,26 +179,22 @@ function ownResolution(projects: readonly Project[], ownProjectId: TaskProjectId
 export function assignBlock(
   task: Pick<Task, "projectId">,
   access: SessionAccess,
-  ownProjectId: TaskProjectId | null,
+  own: ProjectResolution,
   projects: readonly Project[],
 ): string | null {
   const project = projects.find((candidate) => candidate.id === task.projectId);
-  if (!project || accessCovers(access, ownResolution(projects, ownProjectId), project)) return null;
+  if (!project || accessCovers(access, own, project)) return null;
   return `This session's access lacks ${project.name} (${project.key}); add it under Access to assign this item here.`;
 }
 
-/**
- * The projects whose open items the dialog lists: the own project first, then the added ones that
- * are not archived. With `all` only the own project, as without added projects.
- */
-export function listedProjects(access: SessionAccess, own: Project | null, projects: readonly Project[]): Project[] {
-  const added = addedProjects(access, own?.id ?? null, projects).filter((project) => project.archivedAt === null);
-  return own ? [own, ...added] : added;
+/** The session's active boards, with its own project board first. */
+export function listedProjects(access: SessionAccess, resolution: ProjectResolution, projects: readonly Project[]): Project[] {
+  const own = resolution.kind === "linked" ? resolution.project : null;
+  const others = access.all
+    ? activeProjects(projects).filter((project) => project.id !== own?.id)
+    : activeProjects(addedProjects(access, own?.id ?? null, projects));
+  return own ? [own, ...others] : others;
 }
-
-/** Where the dialog's New task and New note start: the own project, else the first added project; null for neither. */
-export const newItemProject = (access: SessionAccess, own: Project | null, projects: readonly Project[]): Project | null =>
-  listedProjects(access, own, projects)[0] ?? null;
 
 /** How a released item reads in a confirmation: key, title and the session that holds it. */
 export const releasedLine = ({ key, title, assignee }: ReleasedItem) => `${key} · ${title} (${assignee.title ?? "untitled session"})`;

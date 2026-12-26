@@ -200,7 +200,7 @@ function TaskView(props: {
       </View>
 
       <View style={{ gap: 4 }}>
-        <Fact theme={theme} label="Project">
+        <Fact theme={theme} label="Board">
           {task.projectName}
         </Fact>
         {epic ? <Fact theme={theme} label="Epic">{`${epic.key} · ${epic.title}`}</Fact> : null}

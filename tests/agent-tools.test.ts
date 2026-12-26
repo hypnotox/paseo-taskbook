@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { TaskStore } from "../server/store.ts";
 import { MAX_ATTACHMENT_BYTES } from "../shared/attachments.ts";
 import { USER } from "../shared/tasks.ts";
-import { link, sessionTools, tempStores, unlink } from "./helpers.ts";
+import { link, paseoId, sessionTools, tempStores } from "./helpers.ts";
 
 const temp = tempStores();
 
@@ -121,6 +121,33 @@ describe("task_read", () => {
 });
 
 describe("task_create and task_update", () => {
+  it("uses the folder's creation default only when project is omitted", async () => {
+    const { store, inbox } = await temp.board();
+    const call = tools(store);
+    await link(store, inbox, "prj_a");
+    await store.setDefaultBoard(paseoId("prj_a"), inbox);
+    expect((await call("task_create", { title: "Shared", kind: "epic" })).text).toMatch(/^Created:\nT-1:/);
+    expect((await call("task_create", { title: "Local", project: "current", parent: "T-1" })).text).toContain("epic: T-1 [backlog] Shared");
+    expect((await call("task_list")).text).not.toContain("Shared");
+    expect((await call("task_projects")).text).toContain(
+      "inbox (T): meta board, 0 open tasks, 0 open notes; folders: /work/alpha · creation default",
+    );
+    await store.setDefaultBoard(paseoId("prj_a"), null);
+    expect((await call("task_create", { title: "Local note", kind: "note" })).text).toMatch(/^Created:\nALP-n1:/);
+  });
+
+  it("requires a target in a folder with only meta boards until a default is set", async () => {
+    const { store, gamma, inbox } = await temp.board();
+    await link(store, gamma, "prj_gone");
+    await link(store, inbox, "prj_c");
+    const call = tools(store, "/work/gamma");
+    expect((await call("task_create", { title: "Where?" })).isError).toBe(true);
+    expect((await call("task_create", { title: "Here", project: "T" })).text).toMatch(/^Created:\nT-1:/);
+    await store.setDefaultBoard(paseoId("prj_c"), inbox);
+    expect((await call("task_create", { title: "Next" })).text).toMatch(/^Created:\nT-2:/);
+    expect((await call("task_projects")).text).toContain("creation default");
+  });
+
   it("create a note and a task in an epic, and remove the epic with parent none", async () => {
     const { store } = await temp.board();
     const call = tools(store);
@@ -278,14 +305,12 @@ describe("the project argument", () => {
   });
 
   it("fails for current in a session without a project, by cause, and takes a named project once the session has the grant", async () => {
-    const { store } = await temp.board();
-    await unlink(store, "prj_c");
+    const { store, gamma } = await temp.board();
+    await link(store, gamma, "prj_gone");
     const unlinked = tools(store, "/work/gamma");
     const noLink = await unlinked("task_list");
     expect(noLink.isError).toBe(true);
-    expect(noLink.text).toMatch(
-      /^This session's folder is linked to no task project; the user can link it or create a project in the Paseo app\./,
-    );
+    expect(noLink.text).toMatch(/^This session's folder has no project board\. The user can create one in the Paseo app\./);
     expect(noLink.text).toContain("/pboard all");
 
     const outside = tools(store, "/tmp/scratch");
@@ -319,41 +344,41 @@ describe("the project argument", () => {
 
 describe("task_projects", () => {
   it("lists the projects with key, counts and linked folders, and marks the session's own", async () => {
-    const { store, alpha } = await temp.board();
-    await link(store, alpha, "prj_b");
-    await link(store, alpha, "prj_gone");
+    const { store, inbox } = await temp.board();
+    await link(store, inbox, "prj_a");
+    await link(store, inbox, "prj_b");
+    await link(store, inbox, "prj_gone");
     const call = await widened(store);
     await call("task_create", { title: "one" });
     await call("task_create", { title: "two", status: "done" });
     await call("task_create", { title: "idea", kind: "note" });
     const { text } = await call("task_projects");
     expect(text.split("\n")).toEqual([
-      "alpha (ALP): 1 open task, 1 open note; folders: /work/alpha, /work/beta, a folder Paseo does not list ← your project",
-      "beta (BET): 0 open tasks, 0 open notes; no linked folder",
-      "gamma (GAM): 0 open tasks, 0 open notes; folders: /work/gamma",
-      "inbox (T): 0 open tasks, 0 open notes; no linked folder",
+      "alpha (ALP): project board, 1 open task, 1 open note; folders: /work/alpha ← your project · creation default",
+      "beta (BET): project board, 0 open tasks, 0 open notes; folders: /work/beta",
+      "gamma (GAM): project board, 0 open tasks, 0 open notes; folders: /work/gamma",
+      "inbox (T): meta board, 0 open tasks, 0 open notes; folders: /work/alpha, /work/beta, a folder Paseo does not list",
     ]);
   });
 
   it("says why a session has no project", async () => {
-    const { store } = await temp.board();
-    await unlink(store, "prj_c");
+    const { store, gamma } = await temp.board();
+    await link(store, gamma, "prj_gone");
     await store.setAccess("a1", { all: true });
     const unlinked = (await tools(store, "/work/gamma")("task_projects")).text.split("\n");
-    expect(unlinked).toHaveLength(5);
+    expect(unlinked).toHaveLength(6);
     expect(unlinked.join("\n")).not.toContain("your project");
-    expect(unlinked[4]).toBe(
-      "This session's folder is linked to no task project; the user can link it or create a project in the Paseo app.",
-    );
+    expect(unlinked[4]).toContain("No accessible creation default");
+    expect(unlinked[5]).toBe("This session's folder has no project board. The user can create one in the Paseo app.");
     const outside = (await tools(store, "/tmp/scratch")("task_projects")).text.split("\n");
-    expect(outside[4]).toBe("Your cwd /tmp/scratch is in no Paseo project, so this session has no task project.");
+    expect(outside[5]).toBe("Your cwd /tmp/scratch is in no Paseo project, so this session has no task project.");
   });
 
   it("says when there is no project at all", async () => {
     const { text } = await (await widened(temp.open()))("task_projects");
     expect(text.split("\n")).toEqual([
       "There are no projects yet; the user creates them in the Paseo app.",
-      "This session's folder is linked to no task project; the user can link it or create a project in the Paseo app.",
+      "This session's folder has no project board. The user can create one in the Paseo app.",
     ]);
   });
 });
@@ -596,8 +621,7 @@ describe("an archived project", () => {
 
   it("leaves a session in one of its folders without a project, named with what the user can do", async () => {
     const { store, call: fromAlpha } = await archivedBeta();
-    const reason =
-      "This session's folder is linked to the archived project beta; the user can restore it or link the folder to another project in the Paseo app.";
+    const reason = "This session's folder is linked to the archived project beta. The user can restore it in the Paseo app.";
     // Without an access beyond its own project, every tool answers with the cause, and with what the user can do.
     const confined = tools(store, "/work/beta/src", "a3");
     const answer = `${reason} Without a project of its own or added projects, this session can reach and hold no item. The user can widen it to a project by typing /pboard KEY, or to every project by typing /pboard all, or hand it an item by typing /ptask KEY; you cannot run these commands.`;
@@ -610,16 +634,17 @@ describe("an archived project", () => {
     const call = tools(store, "/work/beta/src");
     expect(await call("task_create", { title: "new" })).toEqual({
       isError: true,
-      text: `${reason} Name a project instead of "current"; task_projects lists them.`,
+      text: `${reason} No accessible creation default. Pass a board key as project. task_projects lists them.`,
     });
     expect((await call("task_projects")).text.split("\n")).toEqual([
-      "alpha (ALP): 1 open task, 1 open note; folders: /work/alpha",
-      "gamma (GAM): 0 open tasks, 0 open notes; folders: /work/gamma",
-      "inbox (T): 0 open tasks, 0 open notes; no linked folder",
+      "alpha (ALP): project board, 1 open task, 1 open note; folders: /work/alpha",
+      "gamma (GAM): project board, 0 open tasks, 0 open notes; folders: /work/gamma",
+      "inbox (T): meta board, 0 open tasks, 0 open notes; no linked folder",
+      "No accessible creation default. Pass a board key as project to task_create.",
       reason,
     ]);
-    // Another project still works by name, and so does the folder once it is linked elsewhere.
+    // Another project still works by name.
     expect((await call("task_list", { project: "alpha" })).text).toMatch(/^1 item/);
-    expect((await fromAlpha("task_projects")).text).toContain("← your project");
+    expect((await fromAlpha("task_projects")).text).toContain("← your project · creation default");
   });
 });

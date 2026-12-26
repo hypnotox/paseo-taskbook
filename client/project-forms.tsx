@@ -2,17 +2,16 @@ import { Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { errorMessage } from "paseo-plugin-core";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { activeProjects, nameProblem, type PaseoProject, type PaseoProjectId, type Project, type TaskProjectId } from "../shared/projects";
+import { nameProblem, type PaseoProject, type PaseoProjectId, type Project, type TaskProjectId } from "../shared/projects";
 import { cleanKey, formatKey } from "../shared/tasks";
 import { type KeyHint, keyHint, projectKeyInput, useBetterProjects } from "./better-projects";
-import { matchesFolder, matchesProject, suggestedKey } from "./projects";
+import { linkableMetaBoards, matchesFolder, matchesProject, suggestedKey } from "./projects";
 import { ReleaseConfirm, useReleaseConfirmation } from "./release-confirm";
 import { createProject, linkProject, restoreProject } from "./store";
 import { Button, Chip, inputStyle, Label, type Theme } from "./ui";
 
 /**
- * A Paseo project whose sessions have no task project, as the place that offers linking it knows
- * it: one without a link, or one linked to an archived project.
+ * A Paseo folder with no active project board. It may already have linked meta boards.
  */
 export interface LinkableFolder {
   paseoProjectId: PaseoProjectId;
@@ -57,14 +56,12 @@ export function FolderChoice({
   theme,
   folder,
   hint,
-  warning,
   disabled,
   onPress,
 }: {
   theme: Theme;
   folder: PaseoProject;
   hint?: string | undefined;
-  warning?: string | null;
   disabled: boolean;
   onPress(): void;
 }) {
@@ -86,12 +83,11 @@ export function FolderChoice({
         opacity: disabled ? 0.5 : 1,
       })}
     >
-      <Icon name={warning ? "TriangleAlert" : "Folder"} size={16} color={warning ? colors.statusWarning : colors.foregroundMuted} />
+      <Icon name="Folder" size={16} color={colors.foregroundMuted} />
       <View style={{ flex: 1, gap: 4 }}>
         <Text style={{ fontSize: 14, fontWeight: "600", color: colors.foreground }}>{folder.name}</Text>
         <Text style={{ fontSize: 14, color: colors.foregroundMuted }}>{folder.rootPath}</Text>
         {hint ? <Text style={{ fontSize: 14, color: colors.accent }}>{hint}</Text> : null}
-        {warning ? <Text style={{ fontSize: 14, color: colors.foreground }}>{warning}</Text> : null}
       </View>
     </Pressable>
   );
@@ -100,55 +96,123 @@ export function FolderChoice({
 interface NewProjectProps {
   theme: Theme;
   projects: readonly Project[];
-  /** The folder the project is created for: its name is suggested, and it is linked in the same step, moving a link it has. */
+  /** The pill and New workspace create and link a board to this folder in one step. */
   folder?: LinkableFolder | undefined;
   hint?: KeyHint | null;
-  sources?: readonly { folder: PaseoProject; hint: KeyHint }[];
-  onCreated?(project: Project): void;
+  sources?: readonly { folder: PaseoProject; hint: KeyHint | null }[] | undefined;
+  onCreated?: ((project: Project) => void) | undefined;
   onCancel?(): void;
 }
 
-/**
- * The form for a new project: a name, and a key suggested from it that the user can change. The
- * store decides what is valid; the name is checked here as well, so a taken one shows while typing.
- */
-export function NewProjectForm({
-  theme,
-  projects,
-  folder: fixed,
-  hint: fixedHint = null,
-  sources = [],
-  onCreated,
-  onCancel,
-}: NewProjectProps) {
-  const { colors } = theme;
+/** Choose a board type and resolve its folder before accepting any board details. */
+export function NewProjectForm({ theme, projects, folder, hint = null, sources, onCreated, onCancel }: NewProjectProps) {
+  const [kind, setKind] = useState<Project["kind"]>("project");
   const [chosen, setChosen] = useState<PaseoProjectId | null>(null);
   const [query, setQuery] = useState("");
-  const shown = sources.filter(({ folder, hint }) => matchesFolder(folder, query, hint.key));
-  const source = sources.find((s) => s.folder.id === chosen);
-  const paseoProjectId = fixed?.paseoProjectId ?? source?.folder.id;
-  const hint = source?.hint ?? fixedHint;
-  const [name, setName] = useState(fixed?.name ?? "");
+  const type = folder?.archived ? "meta" : kind;
+  const source = type === "project" ? sources?.find((s) => s.folder.id === chosen) : undefined;
+  const shown = sources?.filter(({ folder, hint }) => matchesFolder(folder, query, hint?.key)) ?? [];
+  const paseoProjectId = folder?.paseoProjectId ?? source?.folder.id;
+  const muted = { fontSize: 14, color: theme.colors.foregroundMuted };
+
+  return (
+    <View style={{ gap: 12 }}>
+      {folder?.archived ? (
+        <Label theme={theme}>New meta board</Label>
+      ) : (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+          <Chip theme={theme} label="Project board" selected={type === "project"} onPress={() => setKind("project")} />
+          <Chip theme={theme} label="Meta board" selected={type === "meta"} onPress={() => setKind("meta")} />
+        </View>
+      )}
+      {type === "project" && !paseoProjectId ? (
+        <View style={{ gap: 8 }}>
+          <Text style={muted}>Choose one Paseo folder without a project board. Archived boards keep their folders.</Text>
+          <ChoiceSearch theme={theme} count={sources?.length ?? 0} query={query} onChange={setQuery} placeholder="Search folders or keys" />
+          {sources && shown.length === 0 ? (
+            <Text style={muted}>{sources.length ? "No matching folders." : "No available folders."}</Text>
+          ) : null}
+          {shown.map(({ folder, hint }) => (
+            <FolderChoice
+              key={folder.id}
+              theme={theme}
+              folder={folder}
+              hint={hint && !hint.owner ? `Suggested key · ${hint.key}` : undefined}
+              disabled={false}
+              onPress={() => setChosen(folder.id)}
+            />
+          ))}
+          {onCancel ? <Button theme={theme} label="Cancel" onPress={onCancel} /> : null}
+        </View>
+      ) : (
+        <>
+          {source ? (
+            <View style={{ gap: 8 }}>
+              <Text style={muted}>{source.folder.rootPath}</Text>
+              <Button theme={theme} label="Choose another folder" onPress={() => setChosen(null)} />
+            </View>
+          ) : null}
+          <Text style={muted}>
+            {type === "project"
+              ? "This board belongs to one folder. You can replace the folder in Manage."
+              : folder
+                ? "This folder joins the meta board. You can link other folders in Manage."
+                : "Start with no folders. Link any number of folders in Manage."}
+          </Text>
+          <BoardDetails
+            key={`${type}:${paseoProjectId ?? ""}`}
+            theme={theme}
+            projects={projects}
+            kind={type}
+            initialName={folder?.name ?? source?.folder.name ?? ""}
+            paseoProjectId={paseoProjectId}
+            hint={source?.hint ?? hint}
+            onCreated={onCreated}
+            onCancel={onCancel}
+          />
+        </>
+      )}
+    </View>
+  );
+}
+
+function BoardDetails({
+  theme,
+  projects,
+  kind,
+  initialName,
+  paseoProjectId,
+  hint,
+  onCreated,
+  onCancel,
+}: {
+  theme: Theme;
+  projects: readonly Project[];
+  kind: Project["kind"];
+  initialName: string;
+  paseoProjectId: PaseoProjectId | undefined;
+  hint: KeyHint | null;
+  onCreated: NewProjectProps["onCreated"];
+  onCancel: NewProjectProps["onCancel"];
+}) {
+  const { colors } = theme;
+  const [name, setName] = useState(initialName);
   // The key as the user typed it; null while it follows the name.
   const [typedKey, setTypedKey] = useState<string | null>(null);
-  const input = { name, key: projectKeyInput(typedKey, hint), paseoProjectId };
+  const input = { kind, name, key: projectKeyInput(typedKey, hint), paseoProjectId };
   const confirmation = useReleaseConfirmation(JSON.stringify(input));
   const saving = confirmation.busy;
   const suggestion = projectKeyInput(null, hint) ?? suggestedKey(name, projects);
-  const problem =
-    chosen && !source
-      ? "That folder or key is no longer available. Reopen New project to choose again."
-      : name.trim()
-        ? nameProblem(
-            name,
-            projects.map((project) => project.name),
-          )
-        : null;
+  const problem = name.trim()
+    ? nameProblem(
+        name,
+        projects.map((project) => project.name),
+      )
+    : null;
   // An emptied key field asks for the suggestion again.
   const key = cleanKey(typedKey?.trim() ? typedKey : suggestion);
   const muted = { fontSize: 14, color: colors.foregroundMuted };
 
-  // Linking the folder gives its sessions another own project, which can release items they hold.
   const create = () => {
     if (saving || !name.trim() || problem) return;
     const commit = async () => {
@@ -166,9 +230,8 @@ export function NewProjectForm({
 
   return (
     <View style={{ gap: 12 }}>
-      {source ? <Text style={muted}>{`Link to ${source.folder.rootPath}`}</Text> : null}
       <View>
-        <Label theme={theme}>Project name</Label>
+        <Label theme={theme}>Board name</Label>
         <TextInput
           autoFocus
           value={name}
@@ -211,44 +274,18 @@ export function NewProjectForm({
           theme={theme}
           kind="primary"
           icon="Plus"
-          label={paseoProjectId ? "Create and link" : "Create project"}
+          label={paseoProjectId ? "Create and link" : "Create meta board"}
           disabled={saving || !name.trim() || problem !== null}
           onPress={create}
         />
         {onCancel ? <Button theme={theme} label="Cancel" onPress={onCancel} /> : null}
       </View>
-      {!chosen && !name && !typedKey && sources.length ? (
-        <View style={{ gap: 8 }}>
-          <Label theme={theme}>Or start from Better Projects</Label>
-          <ChoiceSearch theme={theme} count={sources.length} query={query} onChange={setQuery} placeholder="Search folders or keys" />
-          {shown.length === 0 ? <Text style={muted}>No matching folders.</Text> : null}
-          {shown.map(({ folder, hint }) => (
-            <FolderChoice
-              key={folder.id}
-              theme={theme}
-              folder={folder}
-              hint={`Suggested key · ${hint.key}`}
-              disabled={saving}
-              onPress={() => {
-                setChosen(folder.id);
-                setName(folder.name);
-              }}
-            />
-          ))}
-        </View>
-      ) : null}
       <ReleaseConfirm theme={theme} confirmation={confirmation} />
     </View>
   );
 }
 
-/**
- * What a folder without a task project offers: linking it to an existing project, or a new project
- * for it, named after the folder and linked in the same step. A folder linked to an archived
- * project names that project and offers Restore first; linking it elsewhere moves its link.
- * Sessions in the folder work on the project from then on, so the place that shows this shows the
- * project's tasks next.
- */
+/** Offer a project board or an additional meta board in a folder without an active project board. */
 export function LinkFolder({
   theme,
   hostId,
@@ -262,13 +299,11 @@ export function LinkFolder({
 }) {
   const { colors } = theme;
   const toast = useToast();
-  // An archived project takes no folder; every project still counts for a new one's name and key.
-  const choices = activeProjects(projects);
+  const choices = linkableMetaBoards(projects, folder.paseoProjectId);
   const [query, setQuery] = useState("");
   const hint = keyHint(useBetterProjects(hostId), folder.paseoProjectId, projects);
-  const match = hint?.owner?.archivedAt === null ? hint.owner : null;
-  // Beside Restore, the new-project form opens only when asked for.
-  const [creating, setCreating] = useState(choices.length === 0 && folder.archived === null);
+  const match = choices.find((board) => board.id === hint?.owner?.id);
+  const [creating, setCreating] = useState(projects.length === 0);
   const confirmation = useReleaseConfirmation(JSON.stringify({ paseoProjectId: folder.paseoProjectId, creating, query }));
   const others = choices.filter((project) => project.id !== match?.id);
   const shown = others.filter((project) => matchesProject(project, query));
@@ -286,7 +321,6 @@ export function LinkFolder({
       .finally(() => setRestoring(false));
   };
 
-  // The folder's sessions get another own project, which can release items they hold.
   const link = (project: Project) => {
     if (confirmation.busy) return;
     void confirmation.request({ kind: "link", id: project.id, paseoProjectId: folder.paseoProjectId }, "link", async () => {
@@ -298,8 +332,8 @@ export function LinkFolder({
     <View style={{ gap: 12 }}>
       <Text style={muted}>
         {archived
-          ? `${where} is linked to the archived project ${archived.name}, so its sessions have no task project. Restore ${archived.name}, or link the folder to another project.`
-          : `${where} is linked to no task project. Sessions in a linked folder work on that project's board.`}
+          ? `${where} belongs to the archived project board ${archived.name}. You can still link meta boards.`
+          : `${where} has no project board. Sessions here can use each linked board and the extra access it grants by default.`}
       </Text>
       {archived ? (
         <View style={{ flexDirection: "row" }}>
@@ -314,22 +348,21 @@ export function LinkFolder({
         </View>
       ) : null}
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-        <Chip
-          theme={theme}
-          icon="Link"
-          label={archived ? "Link to another project" : "Link to project"}
-          selected={!creating}
-          onPress={() => setCreating(false)}
-        />
-        <Chip theme={theme} icon="FolderPlus" label="New project" selected={creating} onPress={() => setCreating(true)} />
+        {choices.length > 0 ? (
+          <Chip theme={theme} icon="Link" label="Link meta board" selected={!creating} onPress={() => setCreating(false)} />
+        ) : null}
+        <Chip theme={theme} icon="FolderPlus" label="New board" selected={creating} onPress={() => setCreating(true)} />
       </View>
       {creating ? (
-        <NewProjectForm theme={theme} projects={projects} folder={folder} hint={hint} />
-      ) : choices.length === 0 ? (
-        <Text style={muted}>
-          {archived ? "There is no other project. Create one with New project." : "There is no project yet. Create one with New project."}
-        </Text>
-      ) : (
+        <NewProjectForm
+          theme={theme}
+          projects={projects}
+          folder={folder}
+          hint={hint}
+          onCreated={() => setCreating(false)}
+          onCancel={() => setCreating(false)}
+        />
+      ) : choices.length > 0 ? (
         <View>
           {match && hint ? (
             <View style={{ gap: 8, marginBottom: 10 }}>
@@ -341,9 +374,9 @@ export function LinkFolder({
           ) : null}
           {others.length ? (
             <View style={{ gap: 8 }}>
-              <Label theme={theme}>{match ? "Other projects" : "Project for this folder"}</Label>
-              <ChoiceSearch theme={theme} count={others.length} query={query} onChange={setQuery} placeholder="Search projects" />
-              {shown.length === 0 ? <Text style={muted}>No matching projects.</Text> : null}
+              <Label theme={theme}>{match ? "Other meta boards" : "Meta boards"}</Label>
+              <ChoiceSearch theme={theme} count={others.length} query={query} onChange={setQuery} placeholder="Search meta boards" />
+              {shown.length === 0 ? <Text style={muted}>No matching meta boards.</Text> : null}
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
                 {shown.map((project) => (
                   <Chip
@@ -359,7 +392,7 @@ export function LinkFolder({
           ) : null}
           <ReleaseConfirm theme={theme} confirmation={confirmation} />
         </View>
-      )}
+      ) : null}
     </View>
   );
 }
@@ -403,14 +436,18 @@ export function ProjectChoices({
             })}
           >
             <Text style={{ flex: 1, fontSize: 15, color: colors.foreground, fontWeight: checked ? "600" : "400" }}>
-              {project?.name ?? "All projects"}
+              {project?.name ?? "All boards"}
             </Text>
-            {project ? <Text style={{ fontSize: 12, color: colors.foregroundMuted }}>{project.key}</Text> : null}
+            {project ? (
+              <Text
+                style={{ fontSize: 12, color: colors.foregroundMuted }}
+              >{`${project.kind === "meta" ? "Meta" : "Project"} · ${project.key}`}</Text>
+            ) : null}
             {checked ? <Icon name="Check" size={16} color={colors.accent} /> : null}
           </Pressable>
         );
       })}
-      {!shown.length && query.trim() ? <Text style={{ fontSize: 14, color: colors.foregroundMuted }}>No matching projects</Text> : null}
+      {!shown.length && query.trim() ? <Text style={{ fontSize: 14, color: colors.foregroundMuted }}>No matching boards</Text> : null}
     </View>
   );
 }

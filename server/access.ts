@@ -11,6 +11,7 @@ import {
   type ProjectResolution,
   projectOfPaseo,
   projectText,
+  reachableDefault,
   type SessionAccess,
   type StoredSessionAccess,
   sameName,
@@ -43,7 +44,7 @@ export interface Access {
   cwd: string;
   /** The session's own project, or why it has none. */
   own: ProjectResolution;
-  /** The session's access from `/pboard` or a handoff. */
+  /** Folder defaults or an explicit override. */
   session: SessionAccess;
   /** Every project, archived ones too, as this call read them. */
   projects: readonly Project[];
@@ -237,8 +238,15 @@ export function scopeOf(access: Access, reference: string | undefined): Scope {
   return named.kind === "project" ? named : WHOLE_REACH;
 }
 
-/** The one project a new item goes to or an item moves to: a project in the session's access. */
-export function targetOf(access: Access, reference: string): Project {
+/** Only task_create can omit its destination. An explicit "current" always means the project board. */
+export function targetOf(access: Access, reference: string | undefined): Project {
+  if (reference === undefined) {
+    mustReachSomething(access);
+    const preferred = reachableDefault(access.session, access.own, access.projects);
+    if (preferred) return preferred;
+    const reason = access.own.kind === "linked" ? "" : `${noProjectReason(access.own, access.cwd)} `;
+    throw new Error(`${reason}No accessible creation default. Pass a board key as project. task_projects lists them.`);
+  }
   const named = namedBy(access, reference);
   switch (named.kind) {
     case "project":

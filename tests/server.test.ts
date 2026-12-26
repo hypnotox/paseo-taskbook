@@ -37,6 +37,7 @@ import {
   restoreProjectRpc,
   restoreTaskRpc,
   setAccessRpc,
+  setDefaultBoardRpc,
   setProjectDefaultAccessRpc,
   setProjectKeyRpc,
   type Task,
@@ -439,10 +440,13 @@ describe("projects, managed from the apps", () => {
     await settle();
     expect(pushed.at(-1)?.projects.map((project) => [project.name, project.links.length])).toEqual([
       ["Docs", 1],
-      ["Shop", 0],
+      ["Shop", 1],
     ]);
-    expect((await call<ProjectChange>(unlinkProjectRpc, { paseoProjectId: "prj_a" })).project).toMatchObject({ id: other.id, links: [] });
-    await expect(call(unlinkProjectRpc, { paseoProjectId: "prj_a" })).rejects.toThrow(/not linked/);
+    expect((await call<ProjectChange>(unlinkProjectRpc, { id: other.id, paseoProjectId: "prj_a" })).project).toMatchObject({
+      id: other.id,
+      links: [],
+    });
+    await expect(call(unlinkProjectRpc, { id: other.id, paseoProjectId: "prj_a" })).rejects.toThrow(/not linked/);
   });
 
   it("are created and linked to a folder in one step, never pushed without the link", async () => {
@@ -456,14 +460,35 @@ describe("projects, managed from the apps", () => {
     expect(withProject.length).toBeGreaterThan(0);
     for (const snapshot of withProject) expect(snapshot.projects.map((project) => project.links.length)).toEqual([1]);
 
-    // A second project for the same folder takes its link, as linking does.
-    const second = (await call<ProjectChange>(createProjectRpc, { name: "alpha 2", paseoProjectId: "prj_a" })).project;
-    expect(second.links.map((link) => link.paseoProjectId)).toEqual(["prj_a"]);
+    await expect(call(createProjectRpc, { name: "other", paseoProjectId: "prj_a" })).rejects.toThrow(/already/);
+    const second = (await call<ProjectChange>(createProjectRpc, { name: "alpha 2", kind: "meta", paseoProjectId: "prj_a" })).project;
+    await call(setDefaultBoardRpc, { paseoProjectId: "prj_a", id: second.id });
     await settle();
-    expect(pushed.at(-1)?.projects.map((project) => [project.name, project.links.length])).toEqual([
-      ["alpha", 0],
-      ["alpha 2", 1],
+    expect(pushed.at(-1)?.projects.map((board) => [board.name, board.links.length, board.links[0]?.isDefault])).toEqual([
+      ["alpha", 1, undefined],
+      ["alpha 2", 1, true],
     ]);
+  });
+
+  it("requires a fresh preview if the epic relationships change before unlink", async () => {
+    const { call } = start(ready(0));
+    const folder = { paseoProjectId: "prj_a" };
+    const project = (await call<ProjectChange>(createProjectRpc, { name: "App", ...folder })).project;
+    const meta = (await call<ProjectChange>(createProjectRpc, { name: "Launch", kind: "meta", ...folder })).project;
+    const epic = await call<Task>(createTaskRpc, { kind: "epic", title: "Launch", projectId: meta.id });
+    const add = () => call<Task>(createTaskRpc, { title: "One", projectId: project.id, parentId: epic.id });
+    const first = await add();
+    const unlink = { id: meta.id, ...folder };
+    const preview = () => call<{ detached: ProjectChange["detached"] }>(previewReleaseRpc, { kind: "unlink", ...unlink });
+    const { detached } = await preview();
+    expect(detached).toEqual([{ key: first.key, epic: epic.key }]);
+    const second = await add();
+    await expect(call(unlinkProjectRpc, { ...unlink, detached })).rejects.toThrow(/Preview/);
+    const fresh = await preview();
+    expect(fresh.detached).toHaveLength(2);
+    await call(unlinkProjectRpc, { ...unlink, detached: fresh.detached });
+    for (const child of [first, second])
+      expect(await call(getTaskRpc, { id: child.id })).toMatchObject({ task: { parentId: null, projectId: project.id } });
   });
 
   it("are not created when the link to the folder fails", async () => {
@@ -827,96 +852,84 @@ describe("the apps' changes that release items for lost access", () => {
     return { ...started, messages, alpha, beta, gamma, item, hold, preview, keysOf, lastEvent };
   }
 
-  it("unlinking a folder previews what the unlink then releases, as the user's, and tells each agent once", async () => {
-    const { call, messages, hold, preview, keysOf, item, lastEvent } = await board();
-    await call(setAccessRpc, { agentId: "a1", access: { keys: ["BET"] } });
+  it("previews and releases only assignments lost by unlinking a meta board, with one notice", async () => {
+    const { call, messages, beta, hold, preview, keysOf, item, lastEvent } = await board();
+    const link = { id: beta.id, paseoProjectId: "prj_a" };
+    await call(linkProjectRpc, link);
     await hold("ALP-1");
     await hold("BET-1");
-
-    const previewed = await preview({ kind: "unlink", paseoProjectId: "prj_a" });
-    expect(previewed).toEqual({ ok: true, released: [{ key: "ALP-1", title: "alpha task", assignee: first }] });
-    // A preview writes nothing.
-    expect((await item("ALP-1")).assignee).toEqual(first);
-    expect(messages.sent).toEqual([]);
-
-    const unlinked = await call<ProjectChange>(unlinkProjectRpc, { paseoProjectId: "prj_a" });
-    expect(previewed.ok && keysOf(unlinked)).toEqual(keysOf(previewed as { released: ReleasedItem[] }));
-    expect(unlinked).toMatchObject({ project: { key: "ALP", links: [] }, untold: [] });
-    expect((await item("ALP-1")).assignee).toBeNull();
-    expect(await lastEvent("ALP-1")).toMatchObject({ type: "revoked", actor: { kind: "user" } });
-    // An added project does not depend on the folder.
+    const previewed = await preview({ kind: "unlink", ...link });
+    expect(previewed).toEqual({ ok: true, released: [{ key: "BET-1", title: "beta task", assignee: first }] });
     expect((await item("BET-1")).assignee).toEqual(first);
+    expect(messages.sent).toEqual([]);
+    const unlinked = await call<ProjectChange>(unlinkProjectRpc, link);
+    expect(keysOf(unlinked)).toEqual(["BET-1"]);
+    expect(unlinked).toMatchObject({ project: { key: "BET", links: [] }, untold: [] });
+    expect((await item("BET-1")).assignee).toBeNull();
+    expect(await lastEvent("BET-1")).toMatchObject({ type: "revoked", actor: { kind: "user" } });
+    expect((await item("ALP-1")).assignee).toEqual(first);
     expect(messages.sent).toEqual([
       [
         "a1",
-        releaseNotice("The user changed which task project this session's folder is linked to, and that folder has no task project now.", [
-          "ALP-1",
+        releaseNotice("The user changed the Paseo projects associated with board beta (BET). Use task_projects to check current access.", [
+          "BET-1",
         ]),
         { activeTurnBehavior: "queue" },
       ],
     ]);
   });
 
-  it("linking a folder to another project releases its sessions' items of the old one, and those of a session Paseo no longer knows", async () => {
-    const { call, messages, beta, hold, preview, keysOf, item } = await board();
+  it("replacing a project board's folder releases lost work and a session Paseo no longer knows", async () => {
+    const { call, messages, alpha, hold, preview, keysOf, item } = await board();
     await hold("ALP-1");
-    // A session Paseo does not know holds an item of a project it added.
     await call(setAccessRpc, { agentId: "gone", access: { keys: ["GAM"] } });
     await hold("GAM-1", { agentId: "gone", title: "old session" });
-
-    const previewed = await preview({ kind: "link", id: beta.id, paseoProjectId: "prj_a" });
+    const replacement = { id: alpha.id, paseoProjectId: "prj_b" };
+    const previewed = await preview({ kind: "link", ...replacement });
     expect(previewed.ok && keysOf(previewed)).toEqual(["ALP-1", "GAM-1"]);
-    const linked = await call<ProjectChange>(linkProjectRpc, { id: beta.id, paseoProjectId: "prj_a" });
+    const linked = await call<ProjectChange>(linkProjectRpc, replacement);
     expect(keysOf(linked)).toEqual(["ALP-1", "GAM-1"]);
-    expect(linked.project.links.map((link) => link.paseoProjectId)).toEqual(["prj_a"]);
+    expect(linked.project.links.map((link) => link.paseoProjectId)).toEqual(["prj_b"]);
     for (const ref of ["ALP-1", "GAM-1"]) expect((await item(ref)).assignee).toBeNull();
-    // Only a session Paseo knows is told, of its new own project.
-    expect(messages.sent.map(([agentId, text]) => [agentId, text])).toEqual([
+    expect(messages.sent.map(([agentId]) => agentId)).toEqual(["a1"]);
+    expect(linked.untold).toEqual([]);
+  });
+
+  it("an additive link keeps the own board and still releases a session moved out of reach by Paseo", async () => {
+    const second = { agentId: "a2", title: "second session" };
+    const sessions: Record<string, FakeSession> = { a1: "first session", a2: "second session" };
+    const { call, messages, alpha, beta, hold, item } = await board(sessions);
+    await call(createTaskRpc, { title: "another alpha task", projectId: alpha.id });
+    await hold("ALP-1", second);
+    await hold("ALP-2");
+    sessions.a2 = { title: "second session", cwd: "/work/gamma" };
+    await call(linkProjectRpc, { id: beta.id, paseoProjectId: "prj_a" });
+    expect(messages.sent.map(([id, text]) => [id, text])).toEqual([
       [
-        "a1",
-        releaseNotice("The user changed which task project this session's folder is linked to, and its own project is now beta (BET).", [
+        "a2",
+        releaseNotice("The user changed the Paseo projects associated with board beta (BET). Use task_projects to check current access.", [
           "ALP-1",
         ]),
       ],
     ]);
-    expect(linked.untold).toEqual([]);
+    expect((await item("ALP-2")).assignee).toEqual(first);
   });
 
-  it("tells only the sessions in the relinked folder that their own project changed", async () => {
-    const second = { agentId: "a2", title: "second session" };
-    const sessions: Record<string, FakeSession> = { a1: "first session", a2: "second session" };
-    const { call, messages, alpha, beta, hold } = await board(sessions);
-    await call(createTaskRpc, { title: "another alpha task", projectId: alpha.id });
-    await hold("ALP-1", second);
-    await hold("ALP-2");
-    // On Paseo's side, a2's workspace moves to a folder without a task project; the backstop has not run yet.
-    sessions.a2 = { title: "second session", cwd: "/work/gamma" };
-    await call(linkProjectRpc, { id: beta.id, paseoProjectId: "prj_a" });
-    expect(messages.sent.map(([agentId, text]) => [agentId, text])).toEqual([
-      ["a2", releaseNotice("The user changed which task project another folder is linked to.", ["ALP-1"])],
-      [
-        "a1",
-        releaseNotice("The user changed which task project this session's folder is linked to, and its own project is now beta (BET).", [
-          "ALP-2",
-        ]),
-      ],
-    ]);
-  });
-
-  it("creating a project for a folder previews and releases as linking does; one without a folder releases nothing", async () => {
-    const { call, hold, preview, keysOf, item } = await board();
+  it("creating an associated meta board keeps held work and creating a second project board fails even in preview", async () => {
+    const { call, hold, preview, item } = await board();
     await hold("ALP-1");
-    const input = { name: "delta", paseoProjectId: "prj_a" };
-    const previewed = await preview({ kind: "create", project: input });
-    expect(previewed.ok && keysOf(previewed)).toEqual(["ALP-1"]);
-    expect((await call<ProjectChange>(createProjectRpc, input)).released.map((released) => released.key)).toEqual(["ALP-1"]);
-    expect((await item("ALP-1")).assignee).toBeNull();
+    const project = { name: "delta", paseoProjectId: "prj_a" };
+    await expect(preview({ kind: "create", project })).rejects.toThrow(/already/);
+    const meta = { ...project, kind: "meta" };
+    expect(await preview({ kind: "create", project: meta })).toEqual({ ok: true, released: [] });
+    expect((await call<ProjectChange>(createProjectRpc, meta)).released).toEqual([]);
+    expect((await item("ALP-1")).assignee).toEqual(first);
     expect(await preview({ kind: "create", project: { name: "epsilon" } })).toEqual({ ok: true, released: [] });
   });
 
   it("fails a change to a link without writing anything, naming the session, when Paseo cannot say where a holder is", async () => {
     const sessions = { a1: { title: "first session", cwd: "/work/alpha", workspaceId: "w1" } };
-    const { call, messages, hold, preview, item, watch } = await board(sessions, ["w1"]);
+    const { call, messages, beta, hold, preview, item, watch } = await board(sessions, ["w1"]);
     // An added project needs no answer from Paseo to be assigned.
     await call(setAccessRpc, { agentId: "a1", access: { keys: ["BET"] } });
     await hold("BET-1");
@@ -924,8 +937,8 @@ describe("the apps' changes that release items for lost access", () => {
     await settle();
     const before = pushed.length;
     const failure = "Could not find where the session a1 is: workspace w1 lookup failed";
-    await expect(preview({ kind: "unlink", paseoProjectId: "prj_a" })).rejects.toThrow(failure);
-    await expect(call(unlinkProjectRpc, { paseoProjectId: "prj_a" })).rejects.toThrow(failure);
+    await expect(preview({ kind: "unlink", id: beta.id, paseoProjectId: "prj_a" })).rejects.toThrow(failure);
+    await expect(call(unlinkProjectRpc, { id: beta.id, paseoProjectId: "prj_a" })).rejects.toThrow(failure);
     await expect(call(createProjectRpc, { name: "delta", paseoProjectId: "prj_a" })).rejects.toThrow(failure);
     await settle();
     expect(pushed.length).toBe(before);
@@ -941,9 +954,9 @@ describe("the apps' changes that release items for lost access", () => {
   });
 
   it("keeps a change whose notice could not be sent, and names the session that was not told", async () => {
-    const { call, hold, item } = await board({ a1: "first session" }, [], ["a1"]);
+    const { call, alpha, hold, item } = await board({ a1: "first session" }, [], ["a1"]);
     await hold("ALP-1");
-    const unlinked = await call<ProjectChange>(unlinkProjectRpc, { paseoProjectId: "prj_a" });
+    const unlinked = await call<ProjectChange>(linkProjectRpc, { id: alpha.id, paseoProjectId: "prj_b" });
     expect(unlinked).toMatchObject({ released: [{ key: "ALP-1" }], untold: ["first session"] });
     expect((await item("ALP-1")).assignee).toBeNull();
   });
@@ -1169,9 +1182,7 @@ describe("session hooks", () => {
     // Without a project for the folder, the block points at the tool that knows the state later on.
     const none = "This session's folder has no task project now; task_projects reports the current state.";
     expect(await guidance()).toContain(none);
-    const { id } = (await call<ProjectChange>(createProjectRpc, { name: "Web shop", key: "WS" })).project;
-    expect(await guidance()).toContain(none);
-    await call(linkProjectRpc, { id, paseoProjectId: "prj_a" });
+    const { id } = (await call<ProjectChange>(createProjectRpc, { name: "Web shop", key: "WS", paseoProjectId: "prj_a" })).project;
     expect(await guidance()).toContain("This session's project is Web shop, key WS.");
     // The session works on its own project; only the user can widen it, and a /pboard that arrives as text was not run.
     const reach = async () => (await guidance())?.match(/The task_\* tools list, search, create and update items in (.*?); task_list/)?.[1];
@@ -1204,7 +1215,7 @@ describe("session hooks", () => {
     expect(await reach()).toBe(OWN_ONLY);
     // Without a project for the folder, the tools work in the added projects only.
     await call(setAccessRpc, { agentId: "a1", access: { keys: ["BET"] } });
-    await call(unlinkProjectRpc, { paseoProjectId: "prj_a" });
+    await call(linkProjectRpc, { id, paseoProjectId: "prj_new" });
     expect(await guidance()).toContain(none);
     expect(await reach()).toBe("only the added project beta (BET)");
     // Without any project, that is the state for now, which task_projects explains.
@@ -1298,7 +1309,7 @@ describe("session hooks", () => {
     expect(sent).toEqual([
       [
         "a3",
-        releaseNotice("The user archived project gamma (GAM), so this session's folder has no task project now.", ["BET-3"]),
+        releaseNotice("The user archived project gamma (GAM), so its access grants no longer apply.", ["BET-3"]),
         { activeTurnBehavior: "queue" },
       ],
     ]);

@@ -11,7 +11,6 @@ import {
   effectiveAccessIn,
   isWidened,
   listedProjects,
-  newItemProject,
   projectDefaultSummary,
   requestAfterRemove,
   requestOfSessionChoice,
@@ -22,7 +21,17 @@ import {
   withAdded,
   withoutAdded,
 } from "../client/access.ts";
-import { effectiveAccess, OWN_ONLY, type Project, type SessionAccess, taskProjectIdSchema } from "../shared/projects.ts";
+import {
+  effectiveAccess,
+  OWN_ONLY,
+  type Project,
+  type ProjectResolution,
+  paseoProjectIdSchema,
+  projectOfPaseo,
+  reachableDefault,
+  type SessionAccess,
+  taskProjectIdSchema,
+} from "../shared/projects.ts";
 
 /*
  * The app's decisions about a session's access and a project's default access (`client/access.ts`):
@@ -32,12 +41,13 @@ import { effectiveAccess, OWN_ONLY, type Project, type SessionAccess, taskProjec
 
 const project = (name: string, archivedAt: string | null = null, defaultAccess: SessionAccess = OWN_ONLY): Project => ({
   id: taskProjectIdSchema.parse(`tp_${name}`),
+  kind: "project",
   name,
   key: name.slice(0, 3).toUpperCase(),
   formerKeys: [],
   next: 1,
   nextNote: 1,
-  links: [],
+  links: [{ paseoProjectId: paseoProjectIdSchema.parse(name), name, rootPath: null }],
   defaultAccess,
   archivedAt,
 });
@@ -47,6 +57,9 @@ const beta = project("beta");
 const gamma = project("gamma");
 const old = project("old", "2026-12-01T00:00:00.000Z");
 const projects = [alpha, beta, gamma, old];
+const linked = (project: Project): ProjectResolution => ({ kind: "linked", project });
+const none = { kind: "none" } as const;
+const meta: Project = { ...project("meta"), kind: "meta", links: alpha.links.map((link) => ({ ...link, isDefault: true })) };
 const added = (...shown: Project[]): SessionAccess => ({ all: false, added: shown.map((one) => one.id) });
 
 describe("whether a session's access is widened", () => {
@@ -68,10 +81,10 @@ describe("whether a session's access is widened", () => {
     expect(storedAccessIn({ a1: { all: true }, a2: OWN_ONLY }, "a2")).toEqual(OWN_ONLY);
     expect(storedAccessIn({ a1: { all: true } }, "a3")).toBe("default");
     // Unoverridden session gets its own project's active default targets (archived targets omitted).
-    expect(effectiveAccessIn({}, "a3", alphaWithBeta.id, [alphaWithBeta, beta, gamma, old])).toEqual(added(beta));
-    expect(effectiveAccessIn({}, "a3", alphaWithAll.id, [alphaWithAll, beta, gamma])).toEqual({ all: true });
+    expect(effectiveAccessIn({}, "a3", linked(alphaWithBeta), [alphaWithBeta, beta, gamma, old])).toEqual(added(beta));
+    expect(effectiveAccessIn({}, "a3", linked(alphaWithAll), [alphaWithAll, beta, gamma])).toEqual({ all: true });
     // Explicit OWN_ONLY override suppresses the project's default access.
-    expect(effectiveAccessIn({ a2: OWN_ONLY }, "a2", alphaWithBeta.id, [alphaWithBeta, beta, gamma, old])).toEqual(OWN_ONLY);
+    expect(effectiveAccessIn({ a2: OWN_ONLY }, "a2", linked(alphaWithBeta), [alphaWithBeta, beta, gamma, old])).toEqual(OWN_ONLY);
     // Without an own project, "default" resolves to OWN_ONLY.
     expect(effectiveAccess("default", { kind: "none" }, [alphaWithBeta, beta])).toEqual(OWN_ONLY);
   });
@@ -87,28 +100,25 @@ describe("the Access row", () => {
     expect(accessChoice({ all: true }, alpha.id, true)).toBe("selected");
   });
 
-  it("shows the Project default chip only when the own project has a widened default or the session is pinned to own-only", () => {
-    const widenedAlpha = project("alpha", null, added(beta));
-    expect(showDefaultChoice("default", alpha)).toBe(false);
-    expect(showDefaultChoice({ all: true }, alpha)).toBe(false);
-    expect(showDefaultChoice(added(beta), alpha)).toBe(false);
-    // An explicit OWN_ONLY override on a plain project still exposes Project default so it can be unpinned.
-    expect(showDefaultChoice(OWN_ONLY, alpha)).toBe(true);
-    // A project with widened default always shows Project default.
-    expect(showDefaultChoice("default", widenedAlpha)).toBe(true);
-    expect(showDefaultChoice(OWN_ONLY, widenedAlpha)).toBe(true);
-    expect(showDefaultChoice({ all: true }, widenedAlpha)).toBe(true);
-    // Without an own project there is no Project default chip.
-    expect(showDefaultChoice("default", null)).toBe(false);
-    expect(showDefaultChoice(OWN_ONLY, null)).toBe(false);
+  it("distinguishes folder defaults from explicit access, including folders with meta boards only", () => {
+    expect(showDefaultChoice("default", alpha.id, OWN_ONLY)).toBe(false);
+    expect(showDefaultChoice({ all: true }, alpha.id, OWN_ONLY)).toBe(false);
+    expect(showDefaultChoice(added(beta), alpha.id, OWN_ONLY)).toBe(false);
+    expect(showDefaultChoice(OWN_ONLY, alpha.id, OWN_ONLY)).toBe(true);
+    for (const stored of ["default", OWN_ONLY, { all: true }] as const) {
+      expect(showDefaultChoice(stored, alpha.id, added(beta))).toBe(true);
+      expect(showDefaultChoice(stored, null, added(meta))).toBe(true);
+    }
+    expect(showDefaultChoice("default", null, OWN_ONLY)).toBe(false);
+    expect(showDefaultChoice(OWN_ONLY, null, OWN_ONLY)).toBe(false);
 
-    expect(sessionAccessChoice("default", alpha, false)).toBe("own");
-    expect(sessionAccessChoice("default", widenedAlpha, false)).toBe("default");
-    expect(sessionAccessChoice(OWN_ONLY, widenedAlpha, false)).toBe("own");
-    expect(sessionAccessChoice("default", widenedAlpha, true)).toBe("selected");
+    expect(sessionAccessChoice("default", alpha.id, false, false)).toBe("own");
+    expect(sessionAccessChoice("default", alpha.id, true, false)).toBe("default");
+    expect(sessionAccessChoice(OWN_ONLY, alpha.id, true, false)).toBe("own");
+    expect(sessionAccessChoice("default", null, true, true)).toBe("selected");
   });
 
-  it("maps choices and last-chip removal according to whether the Project default chip is shown", () => {
+  it("maps choices and last-chip removal according to whether the Folder default chip is shown", () => {
     expect(requestOfSessionChoice("default", true)).toBe("default");
     expect(requestOfSessionChoice("own", true)).toBe("own");
     // In 3-chip mode, Own project returns to "default" so the session keeps following future project defaults.
@@ -123,7 +133,7 @@ describe("the Access row", () => {
 
   it("summarizes a project's configured default access, noting archived targets", () => {
     expect(projectDefaultSummary(alpha, projects)).toBeNull();
-    expect(projectDefaultSummary(project("alpha", null, { all: true }), projects)).toBe("every project");
+    expect(projectDefaultSummary(project("alpha", null, { all: true }), projects)).toBe("every board");
     expect(projectDefaultSummary(project("alpha", null, added(beta, old)), projects)).toBe("beta (BET), old (OLD, archived)");
   });
 
@@ -168,30 +178,43 @@ describe("the Access row", () => {
 
 describe("the session's dialog", () => {
   it("lists the own project's open items, then those of the added projects that are not archived", () => {
-    expect(listedProjects(added(beta, old, alpha), alpha, projects)).toEqual([alpha, beta]);
-    expect(listedProjects(OWN_ONLY, alpha, projects)).toEqual([alpha]);
-    // With all, the own project's, as without added projects.
-    expect(listedProjects({ all: true }, alpha, projects)).toEqual([alpha]);
-    expect(listedProjects(added(gamma, beta), null, projects)).toEqual([gamma, beta]);
-    expect(listedProjects(OWN_ONLY, null, projects)).toEqual([]);
+    expect(listedProjects(added(beta, old, alpha), linked(alpha), projects)).toEqual([alpha, beta]);
+    expect(listedProjects(OWN_ONLY, linked(alpha), projects)).toEqual([alpha]);
+    expect(listedProjects({ all: true }, linked(beta), projects)).toEqual([beta, alpha, gamma]);
+    expect(listedProjects({ all: true }, none, projects)).toEqual([alpha, beta, gamma]);
+    expect(listedProjects(added(gamma, beta), none, projects)).toEqual([gamma, beta]);
+    expect(listedProjects(OWN_ONLY, none, projects)).toEqual([]);
   });
 
-  it("creates in the own project, else in the first added project", () => {
-    expect(newItemProject(added(beta), alpha, projects)).toBe(alpha);
-    expect(newItemProject(added(old, gamma, beta), null, projects)).toBe(gamma);
-    expect(newItemProject({ all: true }, null, projects)).toBeNull();
+  it("uses a reachable creation default and never chooses the first added board", () => {
+    const own = linked(alpha);
+    expect(reachableDefault(added(beta), own, projects)).toBe(alpha);
+    expect(reachableDefault(added(old, gamma, beta), none, projects)).toBeNull();
+    expect(reachableDefault({ all: true }, none, projects)).toBeNull();
+    expect(reachableDefault(added(meta), own, [...projects, meta])).toBe(meta);
+    expect(reachableDefault(OWN_ONLY, own, [...projects, meta])).toBeNull();
+  });
+
+  it("resolves meta access, default creation and assignment without a project board", () => {
+    const boards = [beta, meta];
+    const own = projectOfPaseo(boards, paseoProjectIdSchema.parse("alpha"));
+    const access = effectiveAccessIn({}, "a3", own, boards);
+    expect(listedProjects(access, own, boards)).toEqual([meta]);
+    expect(reachableDefault(access, own, boards)).toBe(meta);
+    expect(assignBlock({ projectId: meta.id }, access, own, boards)).toBeNull();
+    expect(effectiveAccessIn({ a3: OWN_ONLY }, "a3", own, boards)).toEqual(OWN_ONLY);
   });
 
   it("turns off assigning an item outside the session's access and names the project it lacks", () => {
     const inBeta = { projectId: beta.id };
-    expect(assignBlock(inBeta, OWN_ONLY, alpha.id, projects)).toBe(
+    expect(assignBlock(inBeta, OWN_ONLY, linked(alpha), projects)).toBe(
       "This session's access lacks beta (BET); add it under Access to assign this item here.",
     );
-    expect(assignBlock({ projectId: alpha.id }, OWN_ONLY, alpha.id, projects)).toBeNull();
-    expect(assignBlock(inBeta, added(beta), alpha.id, projects)).toBeNull();
-    expect(assignBlock(inBeta, { all: true }, null, projects)).toBeNull();
+    expect(assignBlock({ projectId: alpha.id }, OWN_ONLY, linked(alpha), projects)).toBeNull();
+    expect(assignBlock(inBeta, added(beta), linked(alpha), projects)).toBeNull();
+    expect(assignBlock(inBeta, { all: true }, none, projects)).toBeNull();
     // A folder without a project covers nothing of its own.
-    expect(assignBlock({ projectId: alpha.id }, OWN_ONLY, null, projects)).toMatch(/lacks alpha \(ALP\)/);
+    expect(assignBlock({ projectId: alpha.id }, OWN_ONLY, none, projects)).toMatch(/lacks alpha \(ALP\)/);
   });
 });
 

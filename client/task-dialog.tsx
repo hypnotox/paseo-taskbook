@@ -2,12 +2,12 @@ import type { PluginHostProps } from "@getpaseo/plugin/client";
 import { Modal, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Text, useWindowDimensions, View } from "react-native";
-import { OWN_ONLY, type Project } from "../shared/projects";
+import { type ProjectResolution, reachableDefault, type TaskProjectId } from "../shared/projects";
 import type { Assignee, Task } from "../shared/tasks";
-import { effectiveAccessIn, listedProjects, newItemProject } from "./access";
+import { effectiveAccessIn, listedProjects } from "./access";
 import { AccessRow } from "./access-row";
 import { dialogItems } from "./dialog-items";
-import { type LinkableFolder, LinkFolder } from "./project-forms";
+import { type LinkableFolder, LinkFolder, ProjectChoices } from "./project-forms";
 import { DialogMenu, type MenuProps, StatusMenuLayer } from "./status-dropdown";
 import { useBoard } from "./store";
 import { TaskEditor } from "./task-editor";
@@ -21,12 +21,8 @@ interface DialogProps {
   hostId: string;
   open: boolean;
   onOpenChange(open: boolean): void;
-  /**
-   * The folder's project: new items start in it, and its open tasks are listed. Null for a folder
-   * without a task project: the dialog then shows the items the session holds, the projects its
-   * access adds, and `folder` when given.
-   */
-  project: Project | null;
+  /** The selected folder, including those with only meta boards. */
+  own: ProjectResolution;
   /**
    * The session's or the chosen folder when it is a Paseo project without a link, or linked to an
    * archived project: the dialog offers linking it, and restoring that project.
@@ -48,7 +44,7 @@ export function TaskDialog(props: DialogProps) {
 }
 
 /** Updating the floating menu leaves its trigger in the same mounted children. */
-function DialogFrame({ open, onOpenChange, project, layout, children }: DialogProps & { children: ReactNode }) {
+function DialogFrame({ open, onOpenChange, own, layout, children }: DialogProps & { children: ReactNode }) {
   const [menu, setMenu] = useState<MenuProps | null>(null);
   const changeOpen = (next: boolean) => {
     // A compact sheet can already be dismissed when Paseo reports the change.
@@ -56,7 +52,7 @@ function DialogFrame({ open, onOpenChange, project, layout, children }: DialogPr
     onOpenChange(next);
   };
   return (
-    <Modal title={project ? `Tasks · ${project.name}` : "Tasks"} open={open} onOpenChange={changeOpen}>
+    <Modal title={own.kind === "linked" ? `Tasks · ${own.project.name}` : "Tasks"} open={open} onOpenChange={changeOpen}>
       <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
         <DialogMenu.Provider value={setMenu}>{children}</DialogMenu.Provider>
         {menu ? <StatusMenuLayer {...menu} /> : null}
@@ -69,7 +65,7 @@ function DialogBody({
   theme,
   hostId,
   onOpenChange,
-  project,
+  own,
   folder,
   onInsert,
   onOpenBoard,
@@ -82,11 +78,15 @@ function DialogBody({
   const [detail, setDetail] = useState<number | null>(null);
   const [query, setQuery] = useState("");
   const [draftKey, setDraftKey] = useState(0);
+  const [picked, setPicked] = useState<TaskProjectId | null>(null);
+  const project = own.kind === "linked" ? own.project : null;
   const projectId = project?.id ?? null;
-  const access = session ? effectiveAccessIn(board.sessionAccess, session.agentId, projectId, board.projects) : OWN_ONLY;
-  const listed = useMemo(() => listedProjects(access, project, board.projects), [access, project, board.projects]);
-  const newIn = newItemProject(access, project, board.projects);
   const agentId = session?.agentId;
+  const { listed, preferred } = useMemo(() => {
+    const access = effectiveAccessIn(board.sessionAccess, agentId, own, board.projects);
+    return { listed: listedProjects(access, own, board.projects), preferred: reachableDefault(access, own, board.projects) };
+  }, [board.sessionAccess, agentId, own, board.projects]);
+  const newIn = preferred ?? listed.find((board) => board.id === picked);
   const { assigned, groups } = useMemo(() => dialogItems(board.tasks, agentId, listed, query), [board.tasks, agentId, listed, query]);
   const task = detail === null ? null : board.tasks.find((item) => item.id === detail);
   // An archived or deleted item leaves the pushed board. Restoring it should not reopen its detail.
@@ -128,20 +128,30 @@ function DialogBody({
             ) : null}
           </View>
         ) : null}
+        {!newIn && listed.length > 0 ? (
+          <View style={{ gap: 6 }}>
+            <Label theme={theme}>Choose a board for a new task or note</Label>
+            <ProjectChoices theme={theme} projects={listed} onPick={setPicked} />
+          </View>
+        ) : null}
         {newIn ? (
           <TaskEditor
             key={`${newIn.id}-${note ? "note" : "task"}-${draftKey}`}
             theme={theme}
             projects={board.projects}
             target={{ projectId: newIn.id, note }}
-            onDone={() => setDraftKey((k) => k + 1)}
+            onCancel={preferred ? undefined : () => setPicked(null)}
+            onDone={() => {
+              setPicked(null);
+              setDraftKey((k) => k + 1);
+            }}
           />
         ) : null}
-        {session ? <AccessRow theme={theme} session={session} own={project} /> : null}
+        {session ? <AccessRow theme={theme} session={{ ...session, own }} /> : null}
         {project ? null : folder ? (
           <LinkFolder key={folder.paseoProjectId} hostId={hostId} theme={theme} projects={board.projects} folder={folder} />
         ) : listed.length === 0 ? (
-          <Text style={muted}>This session's folder has no task project.</Text>
+          <Text style={muted}>This session has no accessible boards.</Text>
         ) : null}
         {query || assigned.length + groups.length > 0 ? (
           <TextInput
@@ -179,7 +189,7 @@ function DialogBody({
             projects={board.projects}
             task={task}
             editHeading={`Editing ${task.key}`}
-            session={session ? { ...session, ownProjectId: projectId } : undefined}
+            session={session ? { ...session, own } : undefined}
             onClosed={back}
             onBack={back}
             onInsert={

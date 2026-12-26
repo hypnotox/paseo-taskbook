@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { TaskStore } from "../server/store.ts";
 import { OWN_ONLY, type TaskProjectId } from "../shared/projects.ts";
 import { SYSTEM, USER } from "../shared/tasks.ts";
-import { fakePaseo, session, sessionTools, tempStores, unlink } from "./helpers.ts";
+import { fakePaseo, link, paseoId, session, sessionTools, tempStores } from "./helpers.ts";
 
 /*
  * The confinement table of `docs/topics/agents.md`, row by row: a session in its own project only,
@@ -88,11 +88,11 @@ const CAUSES = [
   },
   {
     cause: "its folder's Paseo project has no link",
-    arrange: async (store: TaskStore) => {
-      await unlink(store, "prj_c");
+    arrange: async (store: TaskStore, gamma: TaskProjectId) => {
+      await link(store, gamma, "prj_gone");
       return "/work/gamma";
     },
-    reason: "This session's folder is linked to no task project; the user can link it or create a project in the Paseo app.",
+    reason: "This session's folder has no project board. The user can create one in the Paseo app.",
   },
   {
     cause: "its folder's project is archived",
@@ -100,10 +100,58 @@ const CAUSES = [
       await store.archiveProject(gamma, USER);
       return "/work/gamma";
     },
-    reason:
-      "This session's folder is linked to the archived project gamma; the user can restore it or link the folder to another project in the Paseo app.",
+    reason: "This session's folder is linked to the archived project gamma. The user can restore it in the Paseo app.",
   },
 ] as const;
+
+describe("a shared meta board", () => {
+  it("does not grant access through a creation preference or silently fall back to another board", async () => {
+    const { store, inbox } = await temp.board();
+    await link(store, inbox, "prj_a");
+    await store.setDefaultBoard(paseoId("prj_a"), inbox);
+    await store.setAccess("a1", OWN_ONLY);
+    const call = sessionTools(store);
+    const refused = await call("task_create", { title: "Accidental" });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain("task_projects");
+    expect(await store.list()).toEqual([]);
+    expect((await call("task_projects")).text).toContain("No accessible creation default");
+    expect((await call("task_create", { title: "Local", project: "current" })).text).toContain("ALP-1");
+    await store.setAccess("a1", "default");
+    expect((await call("task_create", { title: "Shared" })).text).toContain("T-1");
+  });
+
+  it("counts sibling tasks, but withholds details and prevents detaching them via an epic", async () => {
+    const { store, inbox, alpha, beta } = await temp.board();
+    await link(store, inbox, "prj_a");
+    await link(store, inbox, "prj_b");
+    const epic = await store.create({ title: "Shared", projectId: inbox, kind: "epic" }, USER);
+    const local = await store.create({ title: "Local", projectId: alpha, parentId: epic.id }, USER);
+    const sibling = await store.create({ title: "Private", projectId: beta, status: "done", parentId: epic.id }, USER);
+    const call = sessionTools(store);
+    const read = await call("task_read", { key: epic.key });
+    expect(read.text).toContain("progress: 1/2 done");
+    expect(read.text).toContain("ALP-1 [backlog] Local");
+    expect(read.text).not.toMatch(/Private|\[done\]/);
+    expect((await call("task_read", { key: sibling.key })).isError).toBe(true);
+    expect((await call("task_search", { query: "Private" })).text).toMatch(/^Nothing/);
+    const before = written();
+    for (const result of [await call("task_update", { key: epic.key, project: "ALP" }), await call("task_delete", { key: epic.key })]) {
+      expect(result.isError).toBe(true);
+      expect(result.text).toContain("outside this session's access");
+      expect(result.text).not.toMatch(/Private|BET-1/);
+    }
+    expect(written()).toEqual(before);
+    expect((await store.get(local.id))?.parentId).toBe(epic.id);
+    expect((await store.get(sibling.id))?.parentId).toBe(epic.id);
+    await store.setAccess("a1", { all: true });
+    await store.archiveProject(beta, USER);
+    expect((await call("task_delete", { key: epic.key })).isError).toBe(true);
+    await store.restoreProject(beta);
+    expect((await call("task_delete", { key: epic.key })).isError).toBe(false);
+    expect((await store.get(sibling.id))?.parentId).toBeNull();
+  });
+});
 
 describe("a session in its own project only", () => {
   it("lists its project, and all is its project too; other projects are refused with the command that adds them", async () => {
@@ -197,7 +245,7 @@ describe("a session in its own project only", () => {
   it("is shown its own project only by task_projects, and told how the others open", async () => {
     const call = sessionTools((await board()).store);
     expect((await call("task_projects")).text.split("\n")).toEqual([
-      "alpha (ALP): 1 open task, 1 open note; folders: /work/alpha ← your project",
+      "alpha (ALP): project board, 1 open task, 1 open note; folders: /work/alpha ← your project · creation default",
       "Other projects are not listed: this session works on these only. The user can widen this session to another project by typing /pboard KEY with that project's key, or to every project by typing /pboard all; you cannot run either command.",
     ]);
   });
@@ -267,8 +315,8 @@ describe("a session with added projects", () => {
   it("is shown its own and the added projects by task_projects", async () => {
     const { call } = await added();
     expect((await call("task_projects")).text.split("\n")).toEqual([
-      "alpha (ALP): 1 open task, 1 open note; folders: /work/alpha ← your project",
-      "beta (BET): 3 open tasks, 1 open note; folders: /work/beta",
+      "alpha (ALP): project board, 1 open task, 1 open note; folders: /work/alpha ← your project · creation default",
+      "beta (BET): project board, 3 open tasks, 1 open note; folders: /work/beta",
       "Other projects are not listed: this session works on these only. The user can widen this session to another project by typing /pboard BET KEY with that project's key, or to every project by typing /pboard all; you cannot run either command.",
     ]);
   });
@@ -281,8 +329,8 @@ describe("a session with added projects", () => {
     expect((await call("task_list", { project: "all" })).text).toMatch(/^5 items: task\/epic, projects alpha, beta, /);
     // Listed, since the commands the tools print keep its key.
     expect((await call("task_projects")).text.split("\n")).toEqual([
-      "alpha (ALP): 1 open task, 1 open note; folders: /work/alpha ← your project",
-      "beta (BET): 3 open tasks, 1 open note; folders: /work/beta",
+      "alpha (ALP): project board, 1 open task, 1 open note; folders: /work/alpha ← your project · creation default",
+      "beta (BET): project board, 3 open tasks, 1 open note; folders: /work/beta",
       "gamma (GAM): in this session's access, archived, out of reach until the user restores it",
       "Other projects are not listed: this session works on these only. The user can widen this session to another project by typing /pboard GAM BET KEY with that project's key, or to every project by typing /pboard all; you cannot run either command.",
     ]);
@@ -515,12 +563,16 @@ describe.each(CAUSES)("a session without a project because $cause", ({ arrange, 
     expect((await call("task_read", { key: "ALP-1" })).text).toBe(
       outside("ALP-1", "alpha (ALP)", "only the added project beta (BET)", "/pboard BET ALP"),
     );
-    const unnamed = { isError: true, text: `${reason} Name a project instead of "current"; task_projects lists them.` };
+    const unnamed = {
+      isError: true,
+      text: `${reason} No accessible creation default. Pass a board key as project. task_projects lists them.`,
+    };
     expect(await call("task_create", { title: "new" })).toEqual(unnamed);
     expect((await call("task_create", { title: "new", project: "beta" })).text).toMatch(/^Created:\nBET-5: new/);
     expect((await call("task_projects")).text.split("\n")).toEqual([
-      "beta (BET): 4 open tasks, 1 open note; folders: /work/beta",
+      "beta (BET): project board, 4 open tasks, 1 open note; folders: /work/beta",
       "Other projects are not listed: this session works on these only. The user can widen this session to another project by typing /pboard BET KEY with that project's key, or to every project by typing /pboard all; you cannot run either command.",
+      "No accessible creation default. Pass a board key as project to task_create.",
       reason,
     ]);
   });
@@ -535,17 +587,23 @@ describe.each(CAUSES)("a session without a project because $cause", ({ arrange, 
     expect((await call("task_search", { query: "beta" })).text).toMatch(/^4 items: "beta" in all projects/);
     expect((await call("task_read", { key: "ALP-1" })).isError).toBe(false);
 
-    const unnamed = { isError: true, text: `${reason} Name a project instead of "current"; task_projects lists them.` };
+    const unnamed = {
+      isError: true,
+      text: `${reason} No accessible creation default. Pass a board key as project. task_projects lists them.`,
+    };
     expect(await call("task_create", { title: "new" })).toEqual(unnamed);
-    expect(await call("task_update", { key: "BET-3", project: "current" })).toEqual(unnamed);
+    expect(await call("task_update", { key: "BET-3", project: "current" })).toEqual({
+      isError: true,
+      text: `${reason} Name a project instead of "current"; task_projects lists them.`,
+    });
     expect((await call("task_create", { title: "new", project: "beta" })).text).toMatch(/^Created:\nBET-5: new/);
     expect((await call("task_update", { key: "BET-3", project: "alpha" })).text).toMatch(/^Updated:\nALP-3: beta held/);
 
     const projects = (await call("task_projects")).text.split("\n");
     expect(projects.at(-1)).toBe(reason);
     expect(projects.slice(0, 2)).toEqual([
-      "alpha (ALP): 2 open tasks, 1 open note; folders: /work/alpha",
-      "beta (BET): 3 open tasks, 1 open note; folders: /work/beta",
+      "alpha (ALP): project board, 2 open tasks, 1 open note; folders: /work/alpha",
+      "beta (BET): project board, 3 open tasks, 1 open note; folders: /work/beta",
     ]);
   });
 });
@@ -604,10 +662,10 @@ describe("a session with all", () => {
   it("is listed every project by task_projects, with its own marked", async () => {
     const { call } = await granted();
     expect((await call("task_projects")).text.split("\n")).toEqual([
-      "alpha (ALP): 1 open task, 1 open note; folders: /work/alpha ← your project",
-      "beta (BET): 3 open tasks, 1 open note; folders: /work/beta",
-      "gamma (GAM): 1 open task, 0 open notes; folders: /work/gamma",
-      "inbox (T): 0 open tasks, 0 open notes; no linked folder",
+      "alpha (ALP): project board, 1 open task, 1 open note; folders: /work/alpha ← your project · creation default",
+      "beta (BET): project board, 3 open tasks, 1 open note; folders: /work/beta",
+      "gamma (GAM): project board, 1 open task, 0 open notes; folders: /work/gamma",
+      "inbox (T): meta board, 0 open tasks, 0 open notes; no linked folder",
     ]);
   });
 

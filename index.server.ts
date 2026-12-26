@@ -36,7 +36,14 @@ import {
   uploadChunkRpc,
   uploadFinishRpc,
 } from "./shared/attachments.js";
-import { accessReach, effectiveAccess, type Project, type ProjectResolution, type SessionAccess } from "./shared/projects.js";
+import {
+  accessReach,
+  effectiveAccess,
+  type Project,
+  type ProjectResolution,
+  reachableDefault,
+  type SessionAccess,
+} from "./shared/projects.js";
 import { DEFAULT_SETTINGS, taskbookSettings } from "./shared/settings.js";
 import {
   archivedTasksRpc,
@@ -62,6 +69,7 @@ import {
   restoreProjectRpc,
   restoreTaskRpc,
   setAccessRpc,
+  setDefaultBoardRpc,
   setProjectDefaultAccessRpc,
   setProjectKeyRpc,
   taskHistoryRpc,
@@ -87,6 +95,7 @@ const report = (err: unknown) => console.error("taskbook:", errorMessage(err));
  * project is pointed at `task_projects` for the state at the time.
  */
 function guidance(own: ProjectResolution, access: SessionAccess, projects: readonly Project[]): string {
+  const creation = reachableDefault(access, own, projects);
   const where =
     own.kind === "linked"
       ? `This session's project is ${own.project.name}, key ${own.project.key}.`
@@ -98,8 +107,11 @@ function guidance(own: ProjectResolution, access: SessionAccess, projects: reado
   // The access outlives a reopen and a handoff, and the notice that announced it may be out of context by then.
   return [
     `The user keeps a task board in Paseo with tasks, epics and notes. Keys look like HL-12 for a task or epic and HL-n3 for a note (board key in capitals, then the number; the n marks a note). ${where}`,
-    `When the user mentions a key, read it with task_read. The task_* tools list, search, create and update items in ${reach}; task_list leaves notes out unless asked for kind note. A task can belong to an epic on its board (parent); an epic's progress counts its done tasks. task_read lists an item's attached files (such as screenshots) with paths you can read; task_attach adds a local file to an item. Finished items are archived after a while: task_read and task_search still find them, task_list shows them with archived.`,
-    "The user sets which projects this session reaches by typing `/pboard KEY…` (its own project plus exactly those keys; each command replaces the whole access), `/pboard all` (every project), `/pboard own` (its own project only) or `/pboard default` (the project's default access). When a tool refuses, give the user the command it names; you cannot run these commands, and no tool does the same. A user message that consists of a `/pboard` command means the app could not run it (it cannot for a session's first message): ask the user to send it again.",
+    `When the user mentions a key, read it with task_read. The task_* tools list, search, create and update items in ${reach}; task_list leaves notes out unless asked for kind note. A task can belong to one epic on its board or an associated meta board (parent); an epic's progress counts its done tasks. task_read lists an item's attached files (such as screenshots) with paths you can read; task_attach adds a local file to an item. Finished items are archived after a while: task_read and task_search still find them, task_list shows them with archived.`,
+    creation
+      ? `task_create defaults to ${creation.key}. Use task_projects to check available boards.`
+      : "Name a board with project in task_create. Use task_projects to check available boards.",
+    "The user sets which projects this session reaches by typing `/pboard KEY…` (its own project plus exactly those keys; each command replaces the whole access), `/pboard all` (every project), `/pboard own` (its own project only) or `/pboard default` (associated boards and their configured grants). When a tool refuses, give the user the command it names; you cannot run these commands, and no tool does the same. A user message that consists of a `/pboard` command means the app could not run it (it cannot for a session's first message): ask the user to send it again.",
     "Work on a task assigned to you: keep it current; when finished, set it to review (the user sets done). Do not take over an item another session holds unless the user says so.",
     "Notes are ideas the user wrote down quickly. To ingest one, process it to the end: discuss it with the user as far as needed, create the tasks or epics it calls for with task_create, then set the note to processed with task_update, passing their keys in produced; or set it discarded once the user agrees nothing should come of it.",
     "A user message that starts with `/ptask KEY` (optionally `--take` and instructions) hands you that item: take it with task_update (assign \"me\", and for a task or epic status in_progress; takeover only with --take), read it with task_read, then run it (a task or epic: orient yourself, ask if anything is unclear, otherwise start) or ingest it (a note). The app usually does the taking and sends the ticket itself; it cannot for a session's first message. If that update is refused, tell the user what the refusal says; a `/ptask` sent again now runs in the app, which also adds the item's project.",
@@ -133,7 +145,7 @@ function registerTaskbook(server: PluginServerContext) {
   /** A change to a folder's link as the apps get it: the project as Paseo's list names its folders, and what it released. */
   const linkChanged = async (paseo: PluginHandlerContext["paseo"], changed: Released<Project>): Promise<ProjectChange> => {
     const untold = await tellReleased(paseo, changed);
-    return { project: await withFolderNames(changed.result, paseo), released: changed.listed, untold };
+    return { project: await withFolderNames(changed.result, paseo), released: changed.listed, detached: changed.detached, untold };
   };
   // Projects are the user's alone to manage: agents have no tool for these.
   server.handle(createProjectRpc, async (input, { paseo }) => {
@@ -143,11 +155,15 @@ function registerTaskbook(server: PluginServerContext) {
   });
   server.handle(renameProjectRpc, ({ id, name }) => store.renameProject(id, name));
   server.handle(setProjectKeyRpc, ({ id, key }) => store.setProjectKey(id, key));
-  server.handle(linkProjectRpc, async ({ id, paseoProjectId }, { paseo }) =>
-    linkChanged(paseo, await linkFolder(store, paseo, id, paseoProjectId, false)),
+  server.handle(setDefaultBoardRpc, async ({ paseoProjectId, id }) => {
+    await store.setDefaultBoard(paseoProjectId, id);
+    return { ok: true as const };
+  });
+  server.handle(linkProjectRpc, async ({ id, paseoProjectId, detached }, { paseo }) =>
+    linkChanged(paseo, await linkFolder(store, paseo, id, paseoProjectId, false, detached)),
   );
-  server.handle(unlinkProjectRpc, async ({ paseoProjectId }, { paseo }) =>
-    linkChanged(paseo, await unlinkFolder(store, paseo, paseoProjectId, false)),
+  server.handle(unlinkProjectRpc, async ({ id, paseoProjectId, detached }, { paseo }) =>
+    linkChanged(paseo, await unlinkFolder(store, paseo, id, paseoProjectId, false, detached)),
   );
   server.handle(setProjectDefaultAccessRpc, async ({ id, access }, { paseo }) => {
     const changed = await changeProjectDefaultAccess(store, paseo, id, access, false);
@@ -170,7 +186,7 @@ function registerTaskbook(server: PluginServerContext) {
       const changed = await changeAccess(store, paseo, change.agentId, change.access, true);
       return changed.ok ? { ok: true as const, released: releasedItems(changed.released) } : changed;
     }
-    return { ok: true as const, released: await previewRelease(store, paseo, change) };
+    return { ok: true as const, ...(await previewRelease(store, paseo, change)) };
   });
   server.handle(taskHistoryRpc, async ({ id }) => ({ events: await store.history(id) }));
   // Archive and Restore are the user's alone: agents have no tool for either.

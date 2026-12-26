@@ -1,11 +1,42 @@
 import { describe, expect, it } from "vitest";
-import { DraftSaves, DraftWriter, draftScopeOf, formOf, restoreFrom, type Schedule } from "../client/drafts.ts";
+import {
+  DraftSaves,
+  DraftWriter,
+  draftScopeOf,
+  epicChoices,
+  formOf,
+  parentAfterMove,
+  restoreFrom,
+  type Schedule,
+} from "../client/drafts.ts";
 import { taskProjectIdSchema } from "../shared/projects.ts";
 import type { Draft, FormFields } from "../shared/tasks.ts";
 import { USER } from "../shared/tasks.ts";
-import { tempStores } from "./helpers.ts";
+import { link, tempStores } from "./helpers.ts";
 
 const temp = tempStores();
+
+it("offers local epics first, then eligible meta epics, keeping a closed parent for a valid destination", async () => {
+  const { store, alpha, beta, gamma, inbox } = await temp.board();
+  await link(store, inbox, "prj_a");
+  await link(store, inbox, "prj_b");
+  const shared = await store.create({ title: "Release", kind: "epic", projectId: inbox }, USER);
+  const done = await store.create({ title: "Planning", kind: "epic", projectId: inbox, status: "done" }, USER);
+  const local = await store.create({ title: "Site", kind: "epic", projectId: alpha }, USER);
+  const other = await store.create({ title: "Server", kind: "epic", projectId: beta }, USER);
+  const items = [done, shared, other, local];
+  const projects = await store.projects();
+  expect(epicChoices(projects, items, alpha, null, null)).toEqual([local, shared]);
+  expect(epicChoices(projects, items, beta, other.id, done.id)).toEqual([shared, done]);
+  expect(epicChoices(projects, items, gamma, null, done.id)).toEqual([]);
+  expect(epicChoices(projects, items, inbox, null, null)).toEqual([shared]);
+  const archived = projects.map((p) => (p.id === inbox ? { ...p, archivedAt: "2026-03-04" } : p));
+  expect(epicChoices(archived, items, alpha, null, done.id)).toEqual([local]);
+  expect(parentAfterMove(projects, items, done.id, beta)).toBe(done.id);
+  expect(parentAfterMove(projects, items, done.id, gamma)).toBeNull();
+  expect(parentAfterMove(projects, items, local.id, beta)).toBeNull();
+  expect(parentAfterMove(projects, [], done.id, beta)).toBe(done.id);
+});
 
 /** A project id for the client's draft logic, which needs no store. */
 const PROJECT = taskProjectIdSchema.parse("tp_test");

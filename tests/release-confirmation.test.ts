@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type ConfirmationSnapshot, type PreviewResult, ReleaseConfirmationController } from "../client/release-confirmation.ts";
-import { taskProjectIdSchema } from "../shared/projects.ts";
+import { paseoProjectIdSchema, taskProjectIdSchema } from "../shared/projects.ts";
 import type { ReleasedItem, ReleasingChange } from "../shared/tasks.ts";
 
 const project = (id: string) => taskProjectIdSchema.parse(id);
@@ -18,6 +18,26 @@ function deferred<T>() {
 }
 
 describe("ReleaseConfirmationController", () => {
+  it("waits for confirmation for epic detachments alone and commits only the previewed links", async () => {
+    const detached = [{ key: "PT-1", epic: "PP-1" }];
+    const controller = new ReleaseConfirmationController(
+      async () => ({ ok: true, released: [], detached }),
+      () => {},
+      () => {},
+    );
+    const confirmed: unknown[] = [];
+    await controller.request(
+      { kind: "unlink", id: project("pp"), paseoProjectId: paseoProjectIdSchema.parse("folder") },
+      "unlink",
+      async (links) => {
+        confirmed.push(links);
+      },
+    );
+    expect(confirmed).toEqual([]);
+    expect(controller.snapshot().pending?.detached).toEqual(detached);
+    controller.confirm();
+    expect(confirmed).toEqual([detached]);
+  });
   it("commits immediately when the preview releases nothing, and waits for confirm when it does", async () => {
     const errors: string[] = [];
     const snapshots: ConfirmationSnapshot[] = [];

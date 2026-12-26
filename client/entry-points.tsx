@@ -12,7 +12,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { type Project, paseoProjectIdOf, projectOfPaseo } from "../shared/projects";
 import { isUnfinished, OPEN_STATUSES, type Task } from "../shared/tasks";
-import { effectiveAccessIn, isWidened } from "./access";
+import { effectiveAccessIn, isWidened, listedProjects } from "./access";
 import { BOARD_SCREEN } from "./board-screen";
 import { onNotice } from "./notices";
 import type { LinkableFolder } from "./project-forms";
@@ -57,40 +57,20 @@ function ReviewBadge({ count, color }: { count: number; color: string }) {
 /** How an item is named in a prompt; agents read it with task_read. */
 const reference = (task: Task) => `${task.key} ("${task.title}")`;
 
-/** What the dialog of a pill or a New workspace field is opened with. */
-interface DialogTarget {
-  project: Project | null;
-  folder: LinkableFolder | undefined;
+/** Offer linking or restore even when the folder already has access to meta boards. */
+function linkableFolder(entry: FolderEntry, name: string, rootPath: string | null): LinkableFolder | undefined {
+  if (entry.kind !== "link" && entry.kind !== "archived") return undefined;
+  return { paseoProjectId: entry.paseoProjectId, name, rootPath, archived: entry.kind === "archived" ? entry.project : null };
 }
 
-/** An entry of a place that shows one. */
-type ShownEntry = Exclude<FolderEntry, { kind: "hidden" }>;
-
-/** The dialog for a folder's entry. `name` and `rootPath` are what the place knows of the folder's Paseo project. */
-function dialogTarget(entry: ShownEntry, name: string, rootPath: string | null): DialogTarget {
-  switch (entry.kind) {
-    case "project":
-      return { project: entry.project, folder: undefined };
-    case "link":
-      return { project: null, folder: { paseoProjectId: entry.paseoProjectId, name, rootPath, archived: null } };
-    case "archived":
-      return { project: null, folder: { paseoProjectId: entry.paseoProjectId, name, rootPath, archived: entry.project } };
-    case "session":
-      return { project: null, folder: undefined };
-    default:
-      // A new entry must say here what its dialog shows.
-      return entry satisfies never;
-  }
+/** A folder with accessible boards opens Tasks, including a folder with only meta boards. */
+function tasksFace(entry: Exclude<FolderEntry, { kind: "hidden" }>, listed: readonly Project[], tasks: readonly Task[]) {
+  const ids = new Set(listed.map((board) => board.id));
+  const count = tasks.filter((task) => ids.has(task.projectId) && task.kind === "task" && OPEN_STATUSES.includes(task.status)).length;
+  return entryFace(ids.size > 0 && entry.kind !== "project" ? { kind: "session" } : entry, count);
 }
 
-/**
- * The pill above each agent's composer: the key of the item this session works on, else the
- * project's open-task count (tasks only, not epics or notes); pressing it opens the dialog. The
- * project is the one linked to the workspace's Paseo project. A Paseo project without a link gets
- * a pill that offers linking it, and one linked to an archived project a pill that names it and
- * offers Restore; a folder in no Paseo project gets none, unless the session holds an item or its
- * access reaches beyond its own project (`all`, or added projects), which every pill marks.
- */
+/** The active assignment takes precedence over the count of open tasks within reach. */
 export function TasksPill({ workspaceId, agentId, theme, host, layout, openScreen }: PluginComposerPillItemProps) {
   const paseoProjectId = useWorkspace(workspaceId, (w) => w.projectId);
   const folderName = useWorkspace(workspaceId, (w) => w.projectDisplayName);
@@ -105,11 +85,11 @@ export function TasksPill({ workspaceId, agentId, theme, host, layout, openScree
   const assigned = board.tasks.filter((t) => t.assignee?.agentId === agentId && isUnfinished(t));
   const resolution = projectOfPaseo(board.projects, paseoProjectIdOf(paseoProjectId));
   const ownProjectId = resolution.kind === "linked" ? resolution.project.id : null;
-  const access = effectiveAccessIn(board.sessionAccess, agentId, ownProjectId, board.projects);
+  const access = effectiveAccessIn(board.sessionAccess, agentId, resolution, board.projects);
   const entry = folderEntry(resolution, assigned.length, board.status === "ready", isWidened(access, ownProjectId));
   if (entry.kind === "hidden") return null;
-  const { project, folder } = dialogTarget(entry, folderName ?? "", rootPath);
-  const count = board.tasks.filter((t) => t.projectId === project?.id && t.kind === "task" && OPEN_STATUSES.includes(t.status)).length;
+  const folder = linkableFolder(entry, folderName ?? "", rootPath);
+  const listed = listedProjects(access, resolution, board.projects);
   const first = assigned[0];
   // The item the session works on comes before what its folder offers.
   const shown = first
@@ -118,7 +98,7 @@ export function TasksPill({ workspaceId, agentId, theme, host, layout, openScree
         label: `${first.key}${assigned.length > 1 ? ` +${assigned.length - 1}` : ""}`,
         title: `Working on ${assigned.map((t) => t.key).join(", ")}`,
       }
-    : entryFace(entry, count);
+    : tasksFace(entry, listed, board.tasks);
   const face = accessFace(shown, access, ownProjectId, board.projects);
   return (
     <>
@@ -129,34 +109,33 @@ export function TasksPill({ workspaceId, agentId, theme, host, layout, openScree
         hostId={host.id}
         open={open}
         onOpenChange={setOpen}
-        project={project}
+        own={resolution}
         folder={folder}
         session={session}
         onInsert={composer ? (task) => composer.insertText(reference(task)) : undefined}
-        onOpenBoard={() => openScreen({ screenId: BOARD_SCREEN, params: project ? { project: project.id } : {} })}
+        onOpenBoard={() => openScreen({ screenId: BOARD_SCREEN, params: ownProjectId ? { project: ownProjectId } : {} })}
       />
     </>
   );
 }
 
-/**
- * A field in the New workspace setup, for the chosen Paseo project: Tasks with the linked task
- * project's dialog, Link project where it has no link, or the archived project's name where it is
- * linked to one. Hidden while no Paseo project is chosen.
- */
+/** The chosen folder's boards, using the default access of a new session. */
 export function NewWorkspaceTasks({ theme, layout }: PluginNewWorkspaceItemProps) {
   const { project: chosen, host } = useNewWorkspace();
   const board = useBoard();
   const [open, setOpen] = useState(false);
-  const entry = folderEntry(projectOfPaseo(board.projects, paseoProjectIdOf(chosen?.id)), 0, board.status === "ready");
+  const resolution = projectOfPaseo(board.projects, paseoProjectIdOf(chosen?.id));
+  const entry = folderEntry(resolution, 0, board.status === "ready");
   if (entry.kind === "hidden") return null;
-  const { project, folder } = dialogTarget(entry, chosen?.name ?? "", null);
-  const face = entryFace(entry, 0);
+  const folder = linkableFolder(entry, chosen?.name ?? "", null);
+  const access = effectiveAccessIn(board.sessionAccess, undefined, resolution, board.projects);
+  const listed = listedProjects(access, resolution, board.projects);
+  const face = tasksFace(entry, listed, board.tasks);
   // No text beside the field: as a sibling it would become a column of its own in the desktop's row of pickers.
   return (
     <>
       <Action title={face.label} icon={face.icon} onPress={() => setOpen(true)} />
-      <TaskDialog theme={theme} layout={layout} hostId={host.id} open={open} onOpenChange={setOpen} project={project} folder={folder} />
+      <TaskDialog theme={theme} layout={layout} hostId={host.id} open={open} onOpenChange={setOpen} own={resolution} folder={folder} />
     </>
   );
 }

@@ -31,14 +31,15 @@ export function boardGroups(
       return tasks[0] ? [{ id: status, status, label: STATUS_LABEL[status], open: open(status, isUnfinished(tasks[0])), tasks }] : [];
     });
   }
-  // Retain a parent as context when only a child matches. A task whose epic was archived stands alone.
+  // Retain a parent as context when only a child matches. Its board can also be outside the filter.
   const epics = relevant
     .filter((item) => item.kind === "epic")
     .sort((a, b) => byStatus(a, b) || a.key.localeCompare(b.key, undefined, { numeric: true }));
   const children = new Map<number, Task[]>(epics.map((epic) => [epic.id, []]));
   const loose: Task[] = [];
+  const outside: Task[] = [];
   for (const task of shown) {
-    if (task.kind === "task") (task.parentId === null ? loose : (children.get(task.parentId) ?? loose)).push(task);
+    if (task.kind === "task") (task.parentId === null ? loose : (children.get(task.parentId) ?? outside)).push(task);
   }
   const groups: Group[] = [];
   for (const epic of epics) {
@@ -47,6 +48,8 @@ export function boardGroups(
     const id = `epic-${epic.id}`;
     groups.push({ id, epic, label: epic.title, open: open(id, isUnfinished(epic)), tasks: tasks.sort(byStatus) });
   }
+  if (outside.length)
+    groups.push({ id: "outside", label: "Epic outside this view", open: open("outside", true), tasks: outside.sort(byStatus) });
   if (loose.length) groups.push({ id: "no-epic", label: "No epic", open: open("no-epic", true), tasks: loose.sort(byStatus) });
   return groups;
 }

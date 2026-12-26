@@ -31,8 +31,7 @@ interface Board {
 /** Creates the projects of `Board` in the store. */
 async function seedProjects(store: TaskStore): Promise<Omit<Board, "store">> {
   const linked = async (name: string, paseoProjectId: string) => {
-    const { id } = await store.createProject({ name });
-    await link(store, id, paseoProjectId);
+    const { id } = await createFor(store, { name, paseoProjectId: paseoId(paseoProjectId) });
     return id;
   };
   return {
@@ -62,8 +61,13 @@ export async function createFor(store: TaskStore, input: NewProject, places: Hol
 }
 
 /** Unlinks a folder as the apps do; see `link`. */
-export async function unlink(store: TaskStore, paseoProjectId: string, places: HolderPlaces = new Map()): Promise<Project> {
-  return (await store.unlinkProjectReleasing(paseoId(paseoProjectId), { places, actor: USER })).result;
+export async function unlink(
+  store: TaskStore,
+  id: TaskProjectId,
+  paseoProjectId: string,
+  places: HolderPlaces = new Map(),
+): Promise<Project> {
+  return (await store.unlinkProjectReleasing(id, paseoId(paseoProjectId), { places, actor: USER })).result;
 }
 
 export const session = (agentId: string) => ({ agentId, title: `session ${agentId}` });

@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { boardGroups, selectableItems } from "../client/board-list";
 import { USER } from "../shared/tasks.ts";
-import { tempStores } from "./helpers.ts";
+import { link, tempStores } from "./helpers.ts";
 
 const temp = tempStores();
 
@@ -34,4 +34,25 @@ it("reveals a matching child under its closed epic and keeps orphans discoverabl
   expect(boardGroups(tasks, "epic", "label", new Set())).toMatchObject([{ epic, open: true, tasks: [child] }]);
   expect(boardGroups(tasks, "epic", "", new Set())).toMatchObject([{ epic, open: false, tasks: [child, other] }]);
   expect(boardGroups([child], "epic", "label", new Set())).toMatchObject([{ open: true, tasks: [child] }]);
+});
+
+it("keeps a project task visible on its own and under its meta epic when combined", async () => {
+  const { store, alpha, inbox } = await temp.board();
+  await link(store, inbox, "prj_a");
+  const epic = await store.create({ title: "Launch", kind: "epic", projectId: inbox }, USER);
+  const child = await store.create({ title: "Publish", parentId: epic.id, projectId: alpha }, USER);
+  const loose = await store.create({ title: "Test", projectId: alpha }, USER);
+  const note = await store.create({ title: "Checklist", kind: "note", projectId: alpha }, USER);
+  const own = boardGroups([child, loose], "epic", "", new Set());
+  expect(own).toMatchObject([
+    { label: "Epic outside this view", open: true, tasks: [child] },
+    { label: "No epic", tasks: [loose] },
+  ]);
+  const items = [epic, child, loose, note];
+  const groups = boardGroups(items, "epic", "", new Set());
+  expect(selectableItems(groups, "")).toEqual([epic, child, loose]);
+  const matches = boardGroups(items, "epic", child.key, new Set());
+  expect(matches).toMatchObject([{ epic, tasks: [child] }]);
+  expect(selectableItems(matches, child.key)).toEqual([child]);
+  expect(selectableItems(boardGroups(items, "notes", "", new Set()), "")).toEqual([note]);
 });

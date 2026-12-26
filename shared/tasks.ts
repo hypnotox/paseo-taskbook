@@ -1,6 +1,7 @@
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 import {
+  boardKindSchema,
   type Project,
   paseoProjectIdSchema,
   paseoProjectSchema,
@@ -11,7 +12,7 @@ import {
 } from "./projects.js";
 
 /**
- * What an item is. Tasks are work; an epic groups a project's tasks (one level); a note is a quick
+ * What an item is. Tasks are work; an epic groups eligible tasks (one level); a note is a quick
  * idea, processed into tasks or epics later.
  */
 const KINDS = ["task", "epic", "note"] as const;
@@ -136,7 +137,7 @@ const taskSchema = z.object({
   projectId: taskProjectIdSchema,
   /** That project's name when the item was read; not stored with the item. */
   projectName: z.string(),
-  /** A task's epic, in the same project; null for epics, notes and tasks without one. */
+  /** A task’s local or associated meta board epic, null for epics, notes and tasks without one. */
   parentId: itemId.nullable(),
   /** A note's links to the tasks and epics it was processed into, oldest first; empty for others. */
   produced: z.array(itemId),
@@ -267,7 +268,7 @@ export const updatePatch = z.object({
   status: fields.status.optional(),
   /** Moves the item to this existing project. */
   projectId: fields.projectId.optional(),
-  /** The epic; null removes it. A move to another project removes it unless a new one is given. */
+  /** The epic; null removes it. A move retains it when eligible. */
   parentId: fields.parentId.optional(),
   /** A note's whole list of linked items; replaces the old list. */
   produced: z.array(itemId).optional(),
@@ -343,16 +344,19 @@ export const assignTaskRpc = defineRpc({
 });
 
 const newProject = z.object({
+  kind: boardKindSchema.optional(),
   name: z.string(),
   /** Without one, a key is suggested from the name (`suggestKey`). */
   key: z.string().optional(),
-  /** A Paseo project to link to the new project in the same change, moving a link it has. */
+  /** Required for a project board, optional for a meta board. */
   paseoProjectId: paseoProjectIdSchema.optional(),
 });
 export type NewProject = z.input<typeof newProject>;
 
 /** A change to a project from the apps, and what it released for lost access (see `releaseOutcome`). */
-const projectChange = z.object({ project: projectSchema, ...releaseOutcome });
+const detachedSchema = z.array(z.object({ key: z.string(), epic: z.string() }));
+export type DetachedTask = z.infer<typeof detachedSchema>[number];
+const projectChange = z.object({ project: projectSchema, detached: detachedSchema.optional(), ...releaseOutcome });
 export type ProjectChange = z.infer<typeof projectChange>;
 
 /**
@@ -381,26 +385,31 @@ export const setProjectKeyRpc = defineRpc({
 });
 
 /**
- * Links a Paseo project to the project, moving its link when it was linked to another one. The
- * sessions in that folder get another own project, so in the same write every item a session holds
- * outside its access is released, and each agent that lost items is told. Throws, changing nothing,
- * when Paseo cannot say where a session that holds items is.
+ * Add a meta membership or replace a project board's folder. Send the previewed detachments
+ * so the daemon can reject newly affected relationships before releasing assignments.
  */
 export const linkProjectRpc = defineRpc({
   name: "taskbook.project.link",
-  input: z.object({ id: taskProjectIdSchema, paseoProjectId: paseoProjectIdSchema }),
+  input: z.object({ id: taskProjectIdSchema, paseoProjectId: paseoProjectIdSchema, detached: detachedSchema.optional() }),
   output: projectChange,
+});
+
+/** Choose a linked meta board for creation, or null to use the project board when available. */
+export const setDefaultBoardRpc = defineRpc({
+  name: "taskbook.project.default-board",
+  input: z.object({ paseoProjectId: paseoProjectIdSchema, id: taskProjectIdSchema.nullable() }),
+  output: z.object({ ok: z.literal(true) }),
 });
 
 /** Removes a Paseo project's link, releasing as `linkProjectRpc` does; answers with the project it was linked to. */
 export const unlinkProjectRpc = defineRpc({
   name: "taskbook.project.unlink",
-  input: z.object({ paseoProjectId: paseoProjectIdSchema }),
+  input: z.object({ id: taskProjectIdSchema, paseoProjectId: paseoProjectIdSchema, detached: detachedSchema.optional() }),
   output: projectChange,
 });
 
 /**
- * Sets a project's default board access for sessions whose own project is this one and whose access
+ * Sets extra grants for sessions in this board’s linked folders whose access
  * is `"default"`. Narrowing releases items held outside the new access by `"default"` sessions in
  * this project in the same write and tells their agents. Throws, changing nothing, when Paseo
  * cannot say where a `"default"` holder is.
@@ -486,7 +495,7 @@ export const setAccessRpc = defineRpc({
 const releasingChangeSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("access"), agentId: z.string().min(1), access: accessRequestSchema }),
   z.object({ kind: z.literal("link"), id: taskProjectIdSchema, paseoProjectId: paseoProjectIdSchema }),
-  z.object({ kind: z.literal("unlink"), paseoProjectId: paseoProjectIdSchema }),
+  z.object({ kind: z.literal("unlink"), id: taskProjectIdSchema, paseoProjectId: paseoProjectIdSchema }),
   z.object({ kind: z.literal("create"), project: newProject }),
   z.object({ kind: z.literal("update"), id: z.number().int(), patch: updatePatch }),
   z.object({ kind: z.literal("project-default-access"), id: taskProjectIdSchema, access: sessionAccessSchema }),
@@ -504,7 +513,7 @@ export const previewReleaseRpc = defineRpc({
   name: "taskbook.release.preview",
   input: releasingChangeSchema,
   output: z.discriminatedUnion("ok", [
-    z.object({ ok: z.literal(true), released: z.array(releasedItemSchema) }),
+    z.object({ ok: z.literal(true), released: z.array(releasedItemSchema), detached: detachedSchema.optional() }),
     z.object({ ok: z.literal(false), message: z.string() }),
   ]),
 });
@@ -812,9 +821,12 @@ export const sourcesOf = (item: Pick<Task, "id">, items: readonly Task[]) => ite
  * gives them.
  */
 function ticketText(task: Task, epic: ItemRef | null = null): string {
+  // A ticket's recipient can lack access to a meta board. Let task_read resolve its details.
+  const title = epic && projectKeyOf(task) === projectKeyOf(epic) ? ` (${epic.title})` : "";
+  const parent = epic ? ` · Epic: ${epic.key}${title}` : "";
   const lines = [
     `# ${task.key}: ${task.title}`,
-    `${KIND_LABEL[task.kind]} · ${STATUS_LABEL[task.status]} · Project: ${task.projectName}${epic ? ` · Epic: ${epic.key} (${epic.title})` : ""}`,
+    `${KIND_LABEL[task.kind]} · ${STATUS_LABEL[task.status]} · Project: ${task.projectName}${parent}`,
     "",
     task.description.trim() || "(no description)",
   ];

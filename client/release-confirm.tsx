@@ -1,7 +1,7 @@
 import { useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState } from "react";
 import { Text, View } from "react-native";
-import type { ReleasedItem, ReleasingChange } from "../shared/tasks";
+import type { DetachedTask, ReleasedItem, ReleasingChange } from "../shared/tasks";
 import { doneText, releasedLine, untoldText } from "./access";
 import { type ConfirmationSnapshot, type PendingRelease, ReleaseConfirmationController } from "./release-confirmation";
 import { previewRelease } from "./store";
@@ -21,7 +21,7 @@ export interface ReleaseConfirmation {
    * Asks the daemon what `change` would release; writes it with `commit` at once when it would
    * release nothing, else waits for `confirm`. A refusal or failure shows as a toast.
    */
-  request(change: ReleasingChange, verb: string, commit: () => Promise<void>): Promise<void>;
+  request(change: ReleasingChange, verb: string, commit: (detached: DetachedTask[]) => Promise<void>): Promise<void>;
   /** Writes a change that cannot release anything, with the same busy state and failure toast. */
   write(commit: () => Promise<void>): Promise<void>;
   confirm(): void;
@@ -77,11 +77,21 @@ export function ReleaseConfirm({ theme, confirmation }: { theme: Theme; confirma
   const muted = { fontSize: 12, color: colors.foregroundMuted };
   return (
     <View style={{ gap: 6, padding: 10, borderRadius: 8, borderWidth: 1, borderColor: colors.statusWarning }}>
-      <Text style={muted}>
-        {pending.released.length === 1
-          ? "This releases an item, which falls outside the access of the session that holds it:"
-          : "This releases these items, which fall outside the access of the sessions that hold them:"}
-      </Text>
+      {pending.detached.length > 0 ? (
+        <Text style={muted}>These tasks will lose their epic and stay on their boards. Linking again won’t restore the relationships.</Text>
+      ) : null}
+      {pending.detached.map(({ key, epic }) => (
+        <Text key={key} style={{ fontSize: 13, color: colors.foreground }}>
+          {key} · remove from {epic}
+        </Text>
+      ))}
+      {pending.released.length > 0 ? (
+        <Text style={muted}>
+          {pending.released.length === 1
+            ? "This releases an item, which falls outside the access of the session that holds it:"
+            : "This releases these items, which fall outside the access of the sessions that hold them:"}
+        </Text>
+      ) : null}
       {pending.released.map((item) => (
         <Text key={item.key} style={{ fontSize: 13, color: colors.foreground }}>
           {releasedLine(item)}

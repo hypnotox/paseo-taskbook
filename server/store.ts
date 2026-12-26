@@ -9,6 +9,8 @@ import { DOWNLOAD_CHUNK_BYTES, UPLOAD_CHUNK_BYTES } from "../shared/attachments.
 import {
   accessCovers,
   activeProjects,
+  boardKindSchema,
+  canParent,
   effectiveAccess,
   type HolderPlace,
   isWidened,
@@ -37,6 +39,7 @@ import {
   childrenOf,
   cleanKey,
   createInput,
+  type DetachedTask,
   type Draft,
   type DraftScope,
   defaultStatus,
@@ -171,6 +174,8 @@ export type HolderPlaces = ReadonlyMap<string, HolderPlace>;
  * concerns needs a place; a change whose holder has none fails without writing anything.
  */
 export interface Release {
+  /** Link edits can detach only the epic relationships confirmed by the user. */
+  confirmed?: readonly DetachedTask[];
   places: HolderPlaces;
   /** Whom the `revoked` events name: the user for a change the user made, the system for the backstop. */
   actor: Actor;
@@ -186,12 +191,15 @@ export interface Claimed {
 
 /** A change's result, and the items it released for lost access as they were held, holder included. */
 export interface Releasing<T> {
+  detached?: DetachedTask[];
   result: T;
   released: Task[];
 }
 
 /** Extra behavior for `TaskStore.update` inside the same write transaction. */
 export interface UpdateOptions {
+  /** Agent's access to tasks that would lose their epic. */
+  canDetach?: (task: Task) => boolean;
   /** Rolls back the transaction and returns the item as the change would leave it. */
   dryRun?: boolean | undefined;
   /** Assigns or unassigns the item in the same transaction; fails the whole update on `HeldError` or validation error. */
@@ -452,8 +460,7 @@ export class TaskStore {
 
   /**
    * Changes the fields `patch` names. A move to another project, which must exist and not be
-   * archived, gives a new number there and removes the epic unless the patch names one in the
-   * target project; an epic that moves leaves its tasks behind without an epic. Throws
+   * archived, gives a new number there. Tasks and epics keep eligible relationships across moves. Throws
    * `ArchivedItemError` for an archived item, whatever the patch. `options` can also assign the
    * item, add `produced` links to the current ones, or run as a `dryRun` in the same transaction.
    */
@@ -481,14 +488,14 @@ export class TaskStore {
    * An epic's tasks stay, without an epic, which their history records. The user can delete an
    * archived item; an agent cannot, as it cannot change one.
    */
-  async delete(id: number, actor: Actor): Promise<boolean> {
+  async delete(id: number, actor: Actor, canDetach?: (task: Task) => boolean): Promise<boolean> {
     const deleted = this.transaction((db) => {
       const state = readState(db);
       const item = state.tasks.find((candidate) => candidate.id === id);
       if (!item) return false;
       if (actor.kind === "agent") writable(state, item, item.key);
       else reachable(state, item, item.key);
-      if (item.kind === "epic") unparentChildren(db, state, item, actor, now());
+      if (item.kind === "epic") unparentChildren(db, state, item, actor, now(), null, canDetach);
       return db.prepare("DELETE FROM items WHERE id = ?").run(id).changes > 0;
     });
     if (deleted) this.removeFiles(itemDir(this.files.attachments, id));
@@ -741,7 +748,7 @@ export class TaskStore {
   }
 
   /**
-   * `/pboard`: sets the session's access to `"default"` (follow its own project's default access
+   * `/pboard`: sets the session's access to `"default"` (follow the folder’s associated boards and grants
    * live) or an explicit `SessionAccess` override, replacing any inherited access and added
    * projects. Throws for a project that does not exist, and for an archived one the access does not
    * have already. With `release`, the items the session holds outside the new effective access are
@@ -872,11 +879,11 @@ export class TaskStore {
   }
 
   /**
-   * Sets a project's default board access for sessions whose own project is this one and whose
+   * Sets a board’s extra grants for sessions in its directly linked folders whose
    * access is `"default"`. Throws for an archived source project, for self in `added`, for a target
    * that does not exist, and for an archived target not already in the project's default access.
    * When active coverage narrows and the project has linked folders, releases items held outside
-   * the new access by `"default"` sessions whose own project is `id`, throwing `NeedsHolderPlaces`
+   * the new access by `"default"` sessions in those folders, throwing `NeedsHolderPlaces`
    * if `release.places` lacks any candidate `"default"` holder. Writes nothing when unchanged.
    */
   async setProjectDefaultAccess(id: TaskProjectId, access: SessionAccess, release: Release): Promise<Releasing<Project>> {
@@ -955,25 +962,37 @@ export class TaskStore {
     });
   }
 
-  /**
-   * Links a Paseo project to the project. A Paseo project has one link at most, so a link it has
-   * to another project moves here, keeping its last-known name and root path. In the same change
-   * it releases the items that fall outside their holders' access because the folder's sessions get
-   * another own project; there is no link without that. `release.places` needs every holder's place
-   * (`holders`).
-   */
+  /** Add a meta membership or replace a project board's sole folder atomically. */
   async linkProjectReleasing(id: TaskProjectId, paseoProjectId: PaseoProjectId, release: Release): Promise<Releasing<Project>> {
-    return this.transaction((db) => releasingForAll(db, linkActive(db, id, paseoProjectId), release), release.dryRun);
+    return this.transaction((db) => {
+      linkFolder(db, id, paseoProjectId);
+      return finishLinkChange(db, id, release);
+    }, release.dryRun);
   }
 
-  /**
-   * Removes a Paseo project's link and returns the project it was linked to; throws when it has
-   * none. In the same change it releases the items that fall outside their holders' access because
-   * the folder's sessions lose their own project. `release.places` needs every holder's place
-   * (`holders`).
-   */
-  async unlinkProjectReleasing(paseoProjectId: PaseoProjectId, release: Release): Promise<Releasing<Project>> {
-    return this.transaction((db) => releasingForAll(db, unlink(db, paseoProjectId), release), release.dryRun);
+  /** Only a meta board can be left without a folder. */
+  async unlinkProjectReleasing(id: TaskProjectId, paseoProjectId: PaseoProjectId, release: Release): Promise<Releasing<Project>> {
+    return this.transaction((db) => {
+      const board = activeProject(readProjects(db), id);
+      if (board.kind !== "meta") throw new Error("A project board needs one Paseo project. Replace its folder instead.");
+      const removed = db.prepare("DELETE FROM board_links WHERE board_id=? AND paseo_project_id=?").run(id, paseoProjectId);
+      if (!removed.changes) throw new Error("This folder is not linked to this board.");
+      return finishLinkChange(db, id, release);
+    }, release.dryRun);
+  }
+
+  /** A preference changes only creation, never a session's access. */
+  async setDefaultBoard(folder: PaseoProjectId, id: TaskProjectId | null): Promise<void> {
+    this.transaction((db) => {
+      if (id !== null) {
+        const board = activeProject(readProjects(db), id);
+        if (board.kind !== "meta" || !board.links.some((link) => link.paseoProjectId === folder))
+          throw new Error("Choose an associated meta board.");
+      }
+      db.prepare("UPDATE board_links SET is_default=0 WHERE paseo_project_id=? AND is_default=1 AND board_id IS NOT ?").run(folder, id);
+      if (id !== null)
+        db.prepare("UPDATE board_links SET is_default=1 WHERE paseo_project_id=? AND board_id=? AND is_default=0").run(folder, id);
+    });
   }
 
   /**
@@ -1129,6 +1148,7 @@ interface State {
 
 // `boards` is the projects table and `board_id` a project's id: the names are from before task projects.
 const boardRow = z.object({
+  kind: boardKindSchema,
   id: taskProjectIdSchema,
   name: z.string(),
   key: z.string(),
@@ -1140,6 +1160,7 @@ const boardRow = z.object({
 const boardDefaultRow = z.object({ board_id: taskProjectIdSchema, target_board_id: taskProjectIdSchema });
 const formerKeyRow = z.object({ board_id: z.string(), key: z.string() });
 const boardLinkRow = z.object({
+  is_default: z.number(),
   paseo_project_id: paseoProjectIdSchema,
   board_id: z.string(),
   name: z.string().nullable(),
@@ -1210,8 +1231,9 @@ function rows<T>(db: DatabaseSync, schema: z.ZodType<T>, sql: string, ...params:
 /** Every project with its former keys, links and default access, by name, archived ones too. */
 function readProjects(db: DatabaseSync): Project[] {
   const byId = new Map<string, Project>();
-  for (const row of rows(db, boardRow, "SELECT id, name, key, next_task, next_note, default_access_all, archived_at FROM boards")) {
+  for (const row of rows(db, boardRow, "SELECT id, kind, name, key, next_task, next_note, default_access_all, archived_at FROM boards")) {
     byId.set(row.id, {
+      kind: row.kind,
       id: row.id,
       name: row.name,
       key: row.key,
@@ -1226,9 +1248,14 @@ function readProjects(db: DatabaseSync): Project[] {
   for (const row of rows(db, formerKeyRow, "SELECT board_id, key FROM board_former_keys ORDER BY board_id, position")) {
     byId.get(row.board_id)?.formerKeys.push(row.key);
   }
-  const linkSql = "SELECT paseo_project_id, board_id, name, root_path FROM board_links ORDER BY rowid";
+  const linkSql = "SELECT paseo_project_id, board_id, name, root_path, is_default FROM board_links ORDER BY rowid";
   for (const row of rows(db, boardLinkRow, linkSql)) {
-    byId.get(row.board_id)?.links.push({ paseoProjectId: row.paseo_project_id, name: row.name, rootPath: row.root_path });
+    byId.get(row.board_id)?.links.push({
+      ...(row.is_default ? { isDefault: true as const } : {}),
+      paseoProjectId: row.paseo_project_id,
+      name: row.name,
+      rootPath: row.root_path,
+    });
   }
   const defaultSql = "SELECT board_id, target_board_id FROM board_default_projects ORDER BY rowid";
   for (const row of rows(db, boardDefaultRow, defaultSql)) {
@@ -1286,8 +1313,9 @@ function readState(db: DatabaseSync): State {
       progress: null,
     };
   });
-  // Over all items: an epic's archived tasks count too, unless they were archived unfinished (`progressOf`).
-  return { projects, tasks: tasks.map((item) => (item.kind === "epic" ? { ...item, progress: progressOf(item, tasks) } : item)) };
+  // Archived items still participate, but archived boards are out of reach until restored.
+  const visible = inReach({ projects, tasks }).tasks;
+  return { projects, tasks: tasks.map((item) => (item.kind === "epic" ? { ...item, progress: progressOf(item, visible) } : item)) };
 }
 
 /**
@@ -1470,12 +1498,24 @@ function freeKey(text: string, taken: ReadonlySet<string>): string {
   return key;
 }
 
-/** Links a Paseo project to an existing project; a link it has to another project moves, keeping what is known of the folder. */
-function linkFolder(db: DatabaseSync, id: TaskProjectId, paseoProjectId: PaseoProjectId): void {
-  db.prepare(
-    `INSERT INTO board_links (paseo_project_id, board_id) VALUES (?, ?)
-     ON CONFLICT (paseo_project_id) DO UPDATE SET board_id = excluded.board_id WHERE board_id <> excluded.board_id`,
-  ).run(paseoProjectId, id);
+/** Membership is additive. Only replacing a project board's folder removes a link. */
+function linkFolder(db: DatabaseSync, id: TaskProjectId, folder: PaseoProjectId): void {
+  const boards = readProjects(db);
+  const board = activeProject(boards, id);
+  if (board.links.some((link) => link.paseoProjectId === folder)) return;
+  if (board.kind === "project") {
+    const home = projectOfPaseo(boards, folder);
+    if (home.kind === "linked" || home.kind === "archived")
+      throw new Error(`This folder already has a project board (${home.project.name}).`);
+    db.prepare("DELETE FROM board_links WHERE board_id=?").run(id);
+  }
+  const known = boards.flatMap((candidate) => candidate.links).find((link) => link.paseoProjectId === folder);
+  db.prepare("INSERT INTO board_links (paseo_project_id,board_id,name,root_path) VALUES (?,?,?,?)").run(
+    folder,
+    id,
+    known?.name ?? null,
+    known?.rootPath ?? null,
+  );
 }
 
 /** `text` trimmed, as a name the project `self` (null for a new one) may have; throws otherwise. */
@@ -1499,25 +1539,30 @@ function newProject(db: DatabaseSync, input: NewProject): Project {
   const taken = takenKeys(projects, null);
   const key = input.key === undefined ? suggestKey(name, taken) : freeKey(input.key, taken);
   const id = newProjectId();
-  db.prepare("INSERT INTO boards (id, name, key) VALUES (?, ?, ?)").run(id, name, key);
+  const kind = input.kind ?? (input.paseoProjectId === undefined ? "meta" : "project");
+  if (kind === "project" && input.paseoProjectId === undefined) throw new Error("Choose a Paseo project for this project board.");
+  db.prepare("INSERT INTO boards (id, name, key, kind) VALUES (?, ?, ?, ?)").run(id, name, key, kind);
   if (input.paseoProjectId !== undefined) linkFolder(db, id, input.paseoProjectId);
   return projectById(readProjects(db), id);
 }
 
-/** Links a Paseo project to a project that is not archived (see `TaskStore.linkProject`). */
-function linkActive(db: DatabaseSync, id: TaskProjectId, paseoProjectId: PaseoProjectId): Project {
-  // A folder linked to an archived project would leave its sessions without one.
-  activeProject(readProjects(db), id);
-  linkFolder(db, id, paseoProjectId);
-  return projectById(readProjects(db), id);
-}
-
-/** Removes a Paseo project's link (see `TaskStore.unlinkProject`). */
-function unlink(db: DatabaseSync, paseoProjectId: PaseoProjectId): Project {
-  const linked = readProjects(db).find((project) => project.links.some((link) => link.paseoProjectId === paseoProjectId));
-  if (!linked) throw new Error("This folder is not linked to a project.");
-  db.prepare("DELETE FROM board_links WHERE paseo_project_id = ?").run(paseoProjectId);
-  return projectById(readProjects(db), linked.id);
+/** Recheck only relationships touching the changed board. Release reads the post-detach state. */
+function finishLinkChange(db: DatabaseSync, id: TaskProjectId, release: Release): Releasing<Project> {
+  const state = readState(db);
+  const detached: DetachedTask[] = [];
+  const at = now();
+  const byId = new Map(state.tasks.map((task) => [task.id, task]));
+  for (const child of state.tasks) {
+    if (child.parentId === null) continue;
+    const epic = byId.get(child.parentId);
+    if (!epic || (child.projectId !== id && epic.projectId !== id) || canParent(state.projects, epic.projectId, child.projectId)) continue;
+    detached.push({ key: child.key, epic: epic.key });
+    commit(db, child, { ...child, parentId: null }, { type: "updated", actor: release.actor, at });
+  }
+  if (!release.dryRun && detached.some(({ key, epic }) => !release.confirmed?.some((pair) => pair.key === key && pair.epic === epic))) {
+    throw new Error("Epic relationships changed. Preview the affected tasks again.");
+  }
+  return { ...releasingForAll(db, projectById(state.projects, id), release), detached };
 }
 
 /**
@@ -1627,7 +1672,7 @@ function writeAccess(db: DatabaseSync, agentId: string, access: StoredSessionAcc
  * session where `place` says (see `TaskStore.claim` and `TaskStore.inherit`); returns the project
  * when it was added, else null. For a `"default"` session, materializes the project's active
  * default targets alongside `project` into an override so no hidden hybrid state exists; with
- * `strictPlace`, refuses a null `place` when any active linked project has widened default access
+ * `strictPlace`, refuses a null `place` when a meta membership or extra grant could be lost
  * so an unknown project default is never silently stripped.
  */
 function widenTo(
@@ -1640,7 +1685,9 @@ function widenTo(
 ): Project | null {
   const current = readAccess(db, agentId);
   if (current.access === "default" && place === null && options?.strictPlace) {
-    const anyWidened = activeProjects(state.projects).some((candidate) => candidate.links.length > 0 && isWidened(candidate.defaultAccess));
+    const anyWidened = activeProjects(state.projects).some(
+      (candidate) => candidate.links.length > 0 && (candidate.kind === "meta" || isWidened(candidate.defaultAccess)),
+    );
     if (anyWidened) {
       throw new Error("Could not verify this session's project from Paseo to widen its access; try /ptask again.");
     }
@@ -1719,23 +1766,25 @@ function allocate(db: DatabaseSync, projectId: TaskProjectId, series: Series): n
 const article = (kind: Task["kind"]) => (kind === "epic" ? "an epic" : `a ${kind}`);
 
 /** Why `item`'s epic is not allowed; null when it has none or a valid one. */
-function parentProblem(state: State, item: Task): string | null {
+function parentProblem(state: State, item: Task, previous: Task | null): string | null {
   if (item.parentId === null) return null;
   if (item.kind !== "task") return `Only tasks belong to an epic; ${item.key || "this item"} is ${article(item.kind)}.`;
   const parent = state.tasks.find((candidate) => candidate.id === item.parentId);
   if (!parent) return `Epic ${item.parentId} does not exist.`;
+  if (previous?.parentId !== item.parentId && projectById(state.projects, parent.projectId).archivedAt !== null)
+    return "This epic belongs to an archived board. Choose another epic or restore the board.";
   if (parent.kind !== "epic") return `${parent.key} is ${article(parent.kind)}, not an epic; only epics hold tasks.`;
   // An epic turning into a task still reads as an epic in `state`.
   if (item.parentId === item.id) return `${item.key} cannot be its own epic.`;
-  if (parent.projectId !== item.projectId) {
-    return `${parent.key} is in another project; a task's epic must be in the task's own project.`;
+  if (!canParent(state.projects, parent.projectId, item.projectId)) {
+    return `${parent.key} is in another project. Choose an epic on this board or an associated meta board.`;
   }
   return null;
 }
 
 /**
  * Throws when `after` breaks a rule SQLite does not check: statuses per kind, a note stays a note,
- * an epic only for tasks and in their project, an epic with tasks stays an epic, links only from a
+ * an eligible epic only for tasks, an epic with tasks stays an epic, links only from a
  * note to tasks and epics. `before` is null for a new item.
  */
 function validate(state: State, before: Task | null, after: Task): void {
@@ -1746,10 +1795,13 @@ function validate(state: State, before: Task | null, after: Task): void {
   if (!statusesOf(after.kind).includes(after.status)) {
     throw new Error(`"${after.status}" is not a status of ${article(after.kind)}; use one of ${statusesOf(after.kind).join(", ")}.`);
   }
-  const parent = parentProblem(state, after);
+  const parent = parentProblem(state, after, before);
   if (parent) throw new Error(parent);
   if (before?.kind === "epic" && after.kind !== "epic") {
     const children = childrenOf(before, state.tasks);
+    if (children.some((child) => projectById(state.projects, child.projectId).archivedAt !== null)) {
+      throw new Error(`${before.key} has tasks in an archived board. Restore the board and remove the tasks from this epic first.`);
+    }
     if (children.length > 0) {
       throw new Error(`${before.key} is the epic of ${children.map((child) => child.key).join(", ")}; remove them from it first.`);
     }
@@ -1771,7 +1823,7 @@ function updateItem(
   id: number,
   patch: z.infer<typeof updatePatch>,
   actor: Actor,
-  options: Pick<UpdateOptions, "assignment" | "addProduced"> = {},
+  options: Pick<UpdateOptions, "assignment" | "addProduced" | "canDetach"> = {},
 ): Task {
   const state = readState(db);
   const before = changeable(state, id);
@@ -1783,8 +1835,10 @@ function updateItem(
   const project = activeProject(state.projects, patch.projectId ?? before.projectId);
   const moved = project.id !== before.projectId;
   const kind = patch.kind ?? before.kind;
-  // Only a task has an epic, and only in its own project: a move or a kind change drops it.
-  const keepsParent = kind === "task" && !moved;
+  const keepsParent =
+    kind === "task" &&
+    before.parentId !== null &&
+    (!moved || canParent(state.projects, find(state, before.parentId).projectId, project.id));
   const baseProduced = patch.produced ?? before.produced;
   const produced =
     patch.produced === undefined && addProduced === undefined ? before.produced : [...new Set([...baseProduced, ...(addProduced ?? [])])];
@@ -1805,7 +1859,7 @@ function updateItem(
   if (moved) {
     // A move: a new number in the target project; the old place keeps finding the item.
     after.number = allocate(db, project.id, seriesOf(kind));
-    if (before.kind === "epic") unparentChildren(db, state, before, actor, at);
+    if (before.kind === "epic") unparentChildren(db, state, before, actor, at, project.id, options.canDetach);
   }
   const onlyAssign =
     assignment !== undefined && Object.keys(diff(before, after)).every((field) => field === "assignee" || field === "releasedFrom");
@@ -1819,9 +1873,21 @@ function archiveManually(db: DatabaseSync, before: Task, actor: Actor, at: strin
   commit(db, before, after, { type: "archived", actor, at, keepUpdatedAt: true });
 }
 
-/** Removes the epic from each of its tasks, archived ones too, with an event on each task. */
-function unparentChildren(db: DatabaseSync, state: State, epic: Task, actor: Actor, at: string): void {
+/** Keep valid cross-board children on a move. Deletion invalidates every relationship. */
+function unparentChildren(
+  db: DatabaseSync,
+  state: State,
+  epic: Task,
+  actor: Actor,
+  at: string,
+  destination: TaskProjectId | null,
+  canDetach?: (task: Task) => boolean,
+): void {
   for (const child of childrenOf(epic, state.tasks)) {
+    if (destination !== null && canParent(state.projects, destination, child.projectId)) continue;
+    if (actor.kind === "agent" && (projectById(state.projects, child.projectId).archivedAt !== null || (canDetach && !canDetach(child)))) {
+      throw new Error("This would detach tasks outside this session's access. Ask the user to change the epic in the app.");
+    }
     commit(db, child, { ...child, parentId: null }, { type: "updated", actor, at });
   }
 }

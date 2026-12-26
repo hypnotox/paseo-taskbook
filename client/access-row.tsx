@@ -1,15 +1,14 @@
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import type { Project } from "../shared/projects";
-import type { AccessRequest, Assignee } from "../shared/tasks";
+import { effectiveAccess, type Project } from "../shared/projects";
+import type { AccessRequest } from "../shared/tasks";
 import {
   accessRequest,
   accessUntoldText,
   addableProjects,
   addedProjects,
-  effectiveAccessIn,
-  projectDefaultSummary,
+  type DialogSession,
   requestAfterRemove,
   requestOfSessionChoice,
   type SessionAccessChoice,
@@ -24,49 +23,44 @@ import { ReleaseConfirm, useReleaseConfirmation } from "./release-confirm";
 import { connected, setSessionAccess, useBoard } from "./store";
 import { Chip, type Theme } from "./ui";
 
-const DEFAULT_CHOICE: { choice: SessionAccessChoice; label: string } = { choice: "default", label: "Project default" };
+const DEFAULT_CHOICE: { choice: SessionAccessChoice; label: string } = { choice: "default", label: "Folder default" };
 const OVERRIDE_CHOICES: readonly { choice: SessionAccessChoice; label: string }[] = [
-  { choice: "own", label: "Own project" },
-  { choice: "all", label: "All projects" },
+  { choice: "own", label: "Project board only" },
+  { choice: "all", label: "All boards" },
   { choice: "selected", label: "Selected" },
 ];
 
-/**
- * The session's access in its Tasks dialog: its own project's default (when that project has a
- * widened default or the session is explicitly pinned to own-only), its own project only, every
- * project, or its own plus selected projects, shown as chips with a remove action and a picker to
- * add one. A change writes what the matching `/pboard` writes, and tells the agent as `/pboard`
- * does. One that would release items the session holds lists them and asks first.
- */
-export function AccessRow({ theme, session, own }: { theme: Theme; session: Assignee; own: Project | null }) {
+/** Set the same access as /pboard, confirming any releases before the change. */
+export function AccessRow({ theme, session }: { theme: Theme; session: DialogSession }) {
+  const own = session.own.kind === "linked" ? session.own.project : null;
   const { colors } = theme;
   const board = useBoard();
   const toast = useToast();
   const ownProjectId = own?.id ?? null;
   const [expanded, setExpanded] = useState(false);
   const stored = storedAccessIn(board.sessionAccess, session.agentId);
-  const effective = effectiveAccessIn(board.sessionAccess, session.agentId, ownProjectId, board.projects);
-  const hasDefaultChip = showDefaultChoice(stored, own);
-  const revision = JSON.stringify({ agentId: session.agentId, stored, effective, ownProjectId });
+  const defaults = effectiveAccess("default", session.own, board.projects);
+  const effective = stored === "default" ? defaults : stored;
+  const hasDefaultChip = showDefaultChoice(stored, ownProjectId, defaults);
+  const revision = JSON.stringify({ agentId: session.agentId, stored, defaults, ownProjectId });
   // Selected without a project yet shows the picker and changes nothing until one is picked;
   // tied to `revision` so external access changes clear it synchronously on render.
   const [selectingAt, setSelectingAt] = useState<string | null>(null);
   const selecting = selectingAt === revision;
   const confirmation = useReleaseConfirmation(revision);
-  const choice = sessionAccessChoice(stored, own, selecting);
+  const choice = sessionAccessChoice(stored, ownProjectId, hasDefaultChip, selecting);
   const choices = hasDefaultChip ? [DEFAULT_CHOICE, ...OVERRIDE_CHOICES] : OVERRIDE_CHOICES;
   const chips = addedProjects(effective, ownProjectId, board.projects);
   const addable = addableProjects(effective, ownProjectId, board.projects);
   const [query, setQuery] = useState("");
   const shown = addable.filter((p) => matchesProject(p, query));
-  const defaultSummary = own ? projectDefaultSummary(own, board.projects) : null;
   const muted = { fontSize: 14, color: colors.foregroundMuted };
   const reach = effective.all
-    ? "All projects"
+    ? "All boards"
     : own && !chips.length
-      ? `Own project · ${own.key}`
-      : [own?.key, ...chips.map((p) => (p.archivedAt ? `${p.key} (archived)` : p.key))].filter(Boolean).join(", ") || "No projects";
-  const summary = stored === "default" && hasDefaultChip ? `Project default · ${reach}` : reach;
+      ? `Project board · ${own.key}`
+      : [own?.key, ...chips.map((p) => (p.archivedAt ? `${p.key} (archived)` : p.key))].filter(Boolean).join(", ") || "No boards";
+  const summary = stored === "default" && hasDefaultChip ? `Folder default · ${reach}` : reach;
 
   const change = (request: AccessRequest) => {
     if (confirmation.busy) return;
@@ -89,7 +83,7 @@ export function AccessRow({ theme, session, own }: { theme: Theme; session: Assi
       return setSelectingAt(revision);
     }
     setSelectingAt(null);
-    if (picked !== sessionAccessChoice(stored, own, false)) change(request);
+    if (picked !== sessionAccessChoice(stored, ownProjectId, hasDefaultChip, false)) change(request);
     else confirmation.cancel();
   };
 
@@ -114,11 +108,6 @@ export function AccessRow({ theme, session, own }: { theme: Theme; session: Assi
         </Text>
         <Icon name={expanded ? "ChevronUp" : "ChevronDown"} size={16} color={colors.foregroundMuted} />
       </Pressable>
-      {effective.all ? (
-        <Text style={muted}>
-          {own ? `Only assignments and open tasks in ${own.name} are listed here.` : "Only this session's assignments are listed here."}
-        </Text>
-      ) : null}
       {expanded ? (
         <>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
@@ -126,17 +115,13 @@ export function AccessRow({ theme, session, own }: { theme: Theme; session: Assi
               <Chip
                 key={entry.choice}
                 theme={theme}
-                label={entry.label}
+                label={entry.choice === "own" && !own ? "No boards" : entry.label}
                 selected={choice === entry.choice}
                 onPress={() => choose(entry.choice)}
               />
             ))}
           </View>
-          {choice === "default" && own ? (
-            <Text style={muted}>
-              {defaultSummary ? `${own.name}'s default: ${defaultSummary}.` : `${own.name}'s default: ${own.name} only.`}
-            </Text>
-          ) : null}
+          {choice === "default" ? <Text style={muted}>Follows this folder’s boards and their default access.</Text> : null}
           {choice === "selected" ? (
             <View style={{ gap: 6 }}>
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
@@ -150,12 +135,12 @@ export function AccessRow({ theme, session, own }: { theme: Theme; session: Assi
                 ))}
               </View>
               {addable.length === 0 ? (
-                <Text style={muted}>{chips.length === 0 ? "There is no other project to add." : "Every other project is added."}</Text>
+                <Text style={muted}>{chips.length === 0 ? "There is no other board to add." : "Every other board is added."}</Text>
               ) : (
                 <View style={{ gap: 4 }}>
-                  <Text style={muted}>{own ? `Add a project besides ${own.name}:` : "Add a project:"}</Text>
-                  <ChoiceSearch theme={theme} count={addable.length} placeholder="Search projects" query={query} onChange={setQuery} />
-                  {!shown.length ? <Text style={muted}>No matching projects</Text> : null}
+                  <Text style={muted}>{own ? `Add a board alongside ${own.name}` : "Add a board"}</Text>
+                  <ChoiceSearch theme={theme} count={addable.length} placeholder="Search boards" query={query} onChange={setQuery} />
+                  {!shown.length ? <Text style={muted}>No matching boards</Text> : null}
                   <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
                     {shown.map((project) => (
                       <Chip

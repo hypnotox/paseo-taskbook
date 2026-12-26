@@ -3,7 +3,7 @@ import { type AgentToolContext, type AgentToolResult, defineAgentTool } from "@g
 import { errorMessage } from "paseo-plugin-core";
 import { z } from "zod";
 import { MAX_ATTACHMENT_BYTES, sizeText } from "../shared/attachments.js";
-import { type Project, projectText } from "../shared/projects.js";
+import { type Project, projectText, reachableDefault } from "../shared/projects.js";
 import {
   type Actor,
   actorLabel,
@@ -54,8 +54,10 @@ const RECENT_EVENTS = 2;
 const KEY_HELP =
   "The item key: HL-12 for a task or epic, HL-n3 for a note. The board key is upper-case and case-sensitive (hl-12 is not a key); the note's n may be N.";
 const PROJECT_HELP =
-  "\"current\" for this session's project. Another project by its key (the HL in HL-12) or its name, if this session's access covers it (task_projects lists them)";
-const KIND_HELP = "task (work), epic (groups a board's tasks) or note (a quick idea of the user's, to ingest into tasks or epics)";
+  '"current" for this folder\'s project board. Use a board key (HL in HL-12) or name for any accessible project or meta board. See task_projects';
+const SCOPE_HELP = `${PROJECT_HELP}. Use "all" for every accessible board. Without a project board, "current" also lists all accessible boards.`;
+const KIND_HELP = "task (work), epic (groups tasks) or note (a quick idea of the user's, to ingest into tasks or epics)";
+const PARENT_HELP = "For a task, an epic key on the same board or on a meta board associated with the task's project folder.";
 
 /*
  * Which items and projects a call may work on is decided in `access.ts`. Every tool gets the
@@ -238,12 +240,9 @@ export function taskTools(store: TaskStore) {
       name: "task_list",
       title: "List tasks",
       description:
-        "List items on the user's Paseo task board, newest change first. Without arguments: the open tasks and epics (backlog, todo, in_progress) of this session's project; notes only with kind \"note\" (open ones by default). mine lists the items assigned to you. Archived items are left out: finished ones are archived after a while, and the user can archive any item; archived lists those instead.",
+        'List open tasks and epics (backlog, todo, in_progress) on the folder’s project board, newest change first. Set project to "all" to include other accessible boards. Use kind "note" for notes, mine for work assigned to you and archived for archived items.',
       input: z.object({
-        project: z
-          .string()
-          .default("current")
-          .describe(`${PROJECT_HELP}; then also "all" for every project this session can reach. Default "current"; with mine, all.`),
+        project: z.string().default("current").describe(`${SCOPE_HELP} Defaults to "current", or "all" with mine.`),
         kind: z.enum(["task", "epic", "note"]).optional().describe(`Only this kind: ${KIND_HELP}. Default: tasks and epics.`),
         mine: z
           .boolean()
@@ -280,10 +279,7 @@ export function taskTools(store: TaskStore) {
         "Search the user's Paseo task board by text. Every word of the query must occur in an item's key, title or description (case-insensitive). Searches tasks, epics and notes in every status unless filtered, archived ones too (marked archived), in every project this session can reach.",
       input: z.object({
         query: z.string().describe("Words to look for."),
-        project: z
-          .string()
-          .optional()
-          .describe(`${PROJECT_HELP}; then also "all" for every project this session can reach. Default "all".`),
+        project: z.string().optional().describe(`${SCOPE_HELP} Defaults to "all".`),
         kind: z.enum(["task", "epic", "note"]).optional().describe(`Only this kind: ${KIND_HELP}. Default: all kinds.`),
         ...filters,
       }),
@@ -329,14 +325,14 @@ export function taskTools(store: TaskStore) {
       name: "task_create",
       title: "Create task",
       description:
-        "Add a task, epic or note to the user's Paseo task board. It goes to this session's project unless you name another. A task can belong to an epic in the same project (parent).",
+        "Add a task, epic or note to a board. Omit project to use the folder's creation default. If none is accessible, choose a board from task_projects.",
       input: z.object({
         title: z.string().min(1).describe("One line naming the work or idea."),
         description: z.string().default("").describe("Details, context and acceptance criteria; Markdown."),
         kind: z.enum(["task", "epic", "note"]).default("task").describe(`${KIND_HELP}. Default task.`),
         status: itemStatusSchema.optional().describe(`${STATUS_HELP} Default backlog, or open for a note.`),
-        project: z.string().default("current").describe(`${PROJECT_HELP}. Default "current".`),
-        parent: z.string().optional().describe("For a task: the key of its epic, in the same project."),
+        project: z.string().optional().describe(`${PROJECT_HELP}. Omit for the creation default.`),
+        parent: z.string().optional().describe(PARENT_HELP),
       }),
       execute: guarded(store, async ({ project, parent, ...input }, access, context) => {
         const { id: projectId } = targetOf(access, project);
@@ -349,7 +345,7 @@ export function taskTools(store: TaskStore) {
       name: "task_update",
       title: "Update task",
       description:
-        "Change a task, epic or note on the user's Paseo task board. Pass only the fields to change. Work moves backlog → todo → in_progress → review; the user moves it on to done. A note moves from open to processed (pass produced) or discarded. Moving an item to another project gives it a new key, and the old key still finds it; a moved task leaves its epic.",
+        "Change a task, epic or note. Pass only the fields to change. Work moves backlog → todo → in_progress → review. The user moves it on to done. A note moves from open to processed (pass produced) or discarded. Moving to another board gives an item a new key. The old key still finds it. Moves detach tasks from incompatible epics and require access to any tasks detached.",
       input: z.object({
         key: z.string().describe(KEY_HELP),
         title: z.string().min(1).optional(),
@@ -357,7 +353,7 @@ export function taskTools(store: TaskStore) {
         status: itemStatusSchema.optional().describe(STATUS_HELP),
         kind: z.enum(["task", "epic"]).optional().describe("Turns a task into an epic or back; a note stays a note."),
         project: z.string().optional().describe(`Moves the item to this project. ${PROJECT_HELP}.`),
-        parent: z.string().optional().describe('For a task: the key of its epic in the same project, or "none" to remove it.'),
+        parent: z.string().optional().describe(`${PARENT_HELP} Use "none" to remove it.`),
         produced: z
           .array(z.string())
           .optional()
@@ -382,6 +378,7 @@ export function taskTools(store: TaskStore) {
         const assignee = assign === undefined ? undefined : await assigneeFor(access, store, context, assign, current, target);
         if (assign === undefined && target) await checkHolderReaches(access, store, context.paseo, current, target);
         const task = await store.update(current.id, { ...patch, projectId: target?.id, parentId }, actorOf(context), {
+          canDetach: (child) => accessible(access, child),
           addProduced,
           assignment: assignee === undefined ? undefined : { assignee, takeover },
         });
@@ -392,22 +389,22 @@ export function taskTools(store: TaskStore) {
       name: "task_delete",
       title: "Delete task",
       description:
-        "Delete a task, epic or note from the user's Paseo task board for good, with its attached files. Only for items created by mistake or duplicates; set a task cancelled or a note discarded instead when the work or idea was dropped. An epic's tasks stay, without an epic.",
+        "Permanently delete an item and its attached files. Only for mistakes or duplicates. For dropped work or ideas, set a task cancelled or a note discarded. Deleting an epic requires access to all its tasks and leaves them without an epic.",
       input: z.object({ key: z.string().describe(KEY_HELP) }),
       execute: guarded(store, async ({ key }, access, context) => {
         const task = await itemOf(access, store, key);
         const items = await store.list();
         const children = childrenOf(task, items);
-        await store.delete(task.id, actorOf(context));
+        await store.delete(task.id, actorOf(context), (child) => accessible(access, child));
         const left = children.length > 0 ? `\nIts tasks ${children.map((child) => child.key).join(", ")} now have no epic.` : "";
         return `Deleted ${summary(task, items, access.agentId)}${left}`;
       }),
     }),
     defineAgentTool({
       name: "task_projects",
-      title: "List task projects",
+      title: "List task boards",
       description:
-        "Show the projects this session's access covers on the user's Paseo task board (every project with /pboard all), with key, counts of open tasks and open notes, and linked folders, and say why the session has no project of its own when it has none.",
+        "List accessible project boards (one folder) and meta boards (shared across zero or more folders), their keys, folders and open counts. Marks the folder's project board and the default for task_create. Sharing a meta board does not grant access to the other project boards.",
       input: z.object({}),
       execute: guarded(store, async (_input, access) => {
         // The tool reports the session's state, so the answer every other tool refuses with is its result here.
@@ -418,6 +415,7 @@ export function taskTools(store: TaskStore) {
         const snapshot = await store.snapshot();
         const { tasks } = snapshot;
         const projects = shownProjects(access);
+        const preferred = reachableDefault(access.session, own, access.projects);
         const count = (project: Project) => {
           const here = tasks.filter((task) => task.projectId === project.id);
           const open = here.filter((task) => task.kind === "task" && OPEN_STATUSES.includes(task.status)).length;
@@ -430,12 +428,14 @@ export function taskTools(store: TaskStore) {
             : "no linked folder";
         const lines = projects.map((project) => {
           const mark = own.kind === "linked" && own.project.id === project.id ? " ← your project" : "";
-          return `${projectText(project)}: ${count(project)}; ${folders(project)}${mark}`;
+          const creation = preferred?.id === project.id ? " · creation default" : "";
+          return `${projectText(project)}: ${project.kind} board, ${count(project)}; ${folders(project)}${mark}${creation}`;
         });
         for (const project of archivedAdded(access))
           lines.push(`${projectText(project)}: in this session's access, archived, out of reach until the user restores it`);
         if (!access.session.all) lines.push(othersHidden(access));
         if (lines.length === 0) lines.push("There are no projects yet; the user creates them in the Paseo app.");
+        if (projects.length > 0 && !preferred) lines.push("No accessible creation default. Pass a board key as project to task_create.");
         if (own.kind !== "linked") lines.push(noProjectReason(own, access.cwd));
         return lines.join("\n");
       }),

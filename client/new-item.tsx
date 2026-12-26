@@ -2,8 +2,9 @@ import { useState } from "react";
 import { Text, View } from "react-native";
 import type { Project, TaskProjectId } from "../shared/projects";
 import type { Task } from "../shared/tasks";
-import { NewProjectForm, ProjectChoices } from "./project-forms";
+import { ProjectChoices } from "./project-forms";
 import { newItemStart } from "./projects";
+import { NewBoardForm } from "./projects-view";
 import { TaskEditor } from "./task-editor";
 import { Label, type Theme } from "./ui";
 
@@ -28,15 +29,15 @@ export function NewItemEditor({ theme, projects, projectId, note, onDone, onCanc
     // The created project is the only one, so the editor opens in it once the board has it.
     return (
       <View style={{ gap: 12 }}>
-        <Text style={{ fontSize: 14, color: theme.colors.foregroundMuted }}>Create a project first. Every item belongs to one.</Text>
-        <NewProjectForm theme={theme} projects={projects} onCancel={onCancel} />
+        <Text style={{ fontSize: 14, color: theme.colors.foregroundMuted }}>Create a board first. Every item belongs to one.</Text>
+        <NewBoardForm theme={theme} projects={projects} tree={null} onCancel={onCancel} />
       </View>
     );
   }
   if (start.kind === "pick") {
     return (
       <View>
-        <Label theme={theme}>{`Project of the new ${note ? "note" : "task"}`}</Label>
+        <Label theme={theme}>{`Board for the new ${note ? "note" : "task"}`}</Label>
         <ProjectChoices theme={theme} projects={start.projects} onPick={setPicked} />
       </View>
     );

@@ -39,13 +39,11 @@ export function projectKeyInput(typed: string | null, hint: KeyHint | null): str
   return hint?.owner === null ? hint.key : undefined;
 }
 
-/** Only offer creation here when it would leave all existing links and reservations intact. */
+/** A reserved key changes the suggestion, but only a project board occupies a folder. */
 export function creationFolders(org: ProjectTree | null, folders: readonly PaseoProject[], projects: readonly Project[]) {
-  if (!org) return [];
-  return folders.flatMap((folder) => {
-    const hint = keyHint(org, folder.id, projects);
-    return hint && !hint.owner && projectOfPaseo(projects, folder.id).kind === "unlinked" ? [{ folder, hint }] : [];
-  });
+  return folders
+    .filter((folder) => projectOfPaseo(projects, folder.id).kind === "unlinked")
+    .map((folder) => ({ folder, hint: keyHint(org, folder.id, projects) }));
 }
 
 interface Family {
@@ -55,15 +53,13 @@ interface Family {
 }
 export type Hierarchy = ReadonlyMap<TaskProjectId, Family>;
 
-/**
- * Follow each checkout's own path, never a graph of boards. Two checkouts can share a board
- * without making the children of one checkout descendants of the other's parent.
- */
+/** Follow each folder's path through the project boards, ignoring any overlapping meta boards. */
 export function projectHierarchy(org: ProjectTree | null, projects: readonly Project[]): Hierarchy {
   const families = new Map<TaskProjectId, Family>();
   if (!org) return families;
   const linked = new Map<string, TaskProjectId>();
   for (const project of activeProjects(projects)) {
+    if (project.kind !== "project") continue;
     for (const link of project.links) linked.set(link.paseoProjectId, project.id);
   }
   function family(id: TaskProjectId): Family {
@@ -101,15 +97,21 @@ export function projectHierarchy(org: ProjectTree | null, projects: readonly Pro
   return families;
 }
 
-/** Any active board can receive its first item, even when it and its subtree are empty. */
-export function boardFilter(
-  projects: readonly Project[],
-  hierarchy: Hierarchy,
-  selected: TaskProjectId | null,
-  includeDescendants: boolean,
-) {
+/** The selected board owns new items. Combined views only add other boards to the list. */
+export function boardFilter(projects: readonly Project[], hierarchy: Hierarchy, selected: TaskProjectId | null, combined: boolean) {
   const choices = activeProjects(projects);
-  const descendants = selected ? hierarchy.get(selected)?.descendants : undefined;
-  const ids = selected ? new Set([selected, ...(includeDescendants && descendants ? descendants : [])]) : null;
-  return { choices, ids, descendantCount: descendants?.size ?? 0 };
+  const board = choices.find((project) => project.id === selected);
+  if (!board) return { choices, ids: null, additionalCount: 0 };
+
+  const additional = new Set<TaskProjectId>();
+  if (board.kind === "meta") {
+    for (const link of board.links) {
+      const match = projectOfPaseo(choices, link.paseoProjectId);
+      if (match.kind === "linked") additional.add(match.project.id);
+    }
+  } else {
+    for (const id of hierarchy.get(board.id)?.descendants ?? []) additional.add(id);
+  }
+  const ids = new Set([board.id, ...(combined ? additional : [])]);
+  return { choices, ids, additionalCount: additional.size };
 }

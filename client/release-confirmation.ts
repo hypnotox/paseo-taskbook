@@ -1,8 +1,9 @@
 import { errorMessage } from "paseo-plugin-core";
-import type { ReleasedItem, ReleasingChange } from "../shared/tasks";
+import type { DetachedTask, ReleasedItem, ReleasingChange } from "../shared/tasks";
 
 /** A change waiting for the user to confirm the items it would release. */
 export interface PendingRelease {
+  detached: DetachedTask[];
   released: ReleasedItem[];
   /** What the change does, as in "Really unlink?". */
   verb: string;
@@ -10,7 +11,7 @@ export interface PendingRelease {
 }
 
 /** What the preview RPC answers. */
-export type PreviewResult = { ok: true; released: ReleasedItem[] } | { ok: false; message: string };
+export type PreviewResult = { ok: true; released: ReleasedItem[]; detached?: DetachedTask[] | undefined } | { ok: false; message: string };
 
 export interface ConfirmationSnapshot {
   pending: PendingRelease | null;
@@ -66,7 +67,7 @@ export class ReleaseConfirmationController {
     this.cancel();
   }
 
-  async request(change: ReleasingChange, verb: string, commit: () => Promise<void>): Promise<void> {
+  async request(change: ReleasingChange, verb: string, commit: (detached: DetachedTask[]) => Promise<void>): Promise<void> {
     const gen = ++this.generation;
     const runId = ++this.activeRun;
     const revision = this.revision;
@@ -92,14 +93,15 @@ export class ReleaseConfirmationController {
       return;
     }
     this.previewRun = null;
-    if (preview.released.length > 0) {
-      this.pending = { released: preview.released, verb, commit };
+    const detached = preview.detached ?? [];
+    if (preview.released.length > 0 || detached.length > 0) {
+      this.pending = { released: preview.released, detached, verb, commit: () => commit(detached) };
       this.pendingRevision = revision;
       if (this.activeRun === runId) this.busy = false;
       this.emit();
       return;
     }
-    await this.runCommit(runId, commit);
+    await this.runCommit(runId, () => commit(detached));
   }
 
   async write(commit: () => Promise<void>): Promise<void> {

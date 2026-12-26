@@ -15,6 +15,7 @@ import {
 } from "../shared/projects.js";
 import {
   type AccessRequest,
+  type DetachedTask,
   type NewProject,
   projectKeyOf,
   projectOfKey,
@@ -116,6 +117,7 @@ export async function changedReach(paseo: Paseo, agentId: string, changed: Extra
  * the items, and what the agents that lost them are told.
  */
 export interface Released<T> {
+  detached?: DetachedTask[];
   result: T;
   /** The released items as they were held, holder included, under the keys they have after the change. */
   released: Task[];
@@ -131,48 +133,50 @@ export interface Released<T> {
 export const releasedItems = (released: readonly Task[]): ReleasedItem[] => released.flatMap((task) => releasedItem(task) ?? []);
 
 /**
- * A change to the link of the Paseo project `changed`, made by `write` with every holder's place,
+ * A change to board membership, made by `write` with every holder's place,
  * since any holder can be in that folder. Its result is the project the change linked or unlinked.
  */
 async function linkChange(
   store: TaskStore,
   paseo: Paseo,
-  changed: PaseoProjectId,
   write: (release: Release) => Promise<Releasing<Project>>,
   dryRun: boolean,
 ): Promise<Released<Project>> {
   const places = await holderPlaces(paseo, await store.holders());
-  const { result, released } = await write({ places, actor: USER, dryRun });
-  const linked = result.links.some((link) => link.paseoProjectId === changed) ? result : null;
-  return { result, released, listed: releasedItems(released), places, says: linkChangeText(changed, linked, places) };
+  const { result, released, detached } = await write({ places, actor: USER, dryRun });
+  return {
+    result,
+    released,
+    ...(detached?.length ? { detached } : {}),
+    listed: releasedItems(released),
+    places,
+    says: () =>
+      `The user changed the Paseo projects associated with board ${projectText(result)}. Use task_projects to check current access.`,
+  };
 }
 
-/** Links a folder to the project `id`, moving a link it has to another project; see `linkChange`. */
-export const linkFolder = (store: TaskStore, paseo: Paseo, id: TaskProjectId, paseoProjectId: PaseoProjectId, dryRun: boolean) =>
-  linkChange(store, paseo, paseoProjectId, (release) => store.linkProjectReleasing(id, paseoProjectId, release), dryRun);
+/** Membership edits take the previewed relationships back to the transaction. */
+export const linkFolder = (
+  store: TaskStore,
+  paseo: Paseo,
+  id: TaskProjectId,
+  paseoProjectId: PaseoProjectId,
+  dryRun: boolean,
+  confirmed: DetachedTask[] = [],
+) => linkChange(store, paseo, (release) => store.linkProjectReleasing(id, paseoProjectId, { ...release, confirmed }), dryRun);
 
-/** Removes a folder's link; see `linkChange`. */
-export const unlinkFolder = (store: TaskStore, paseo: Paseo, paseoProjectId: PaseoProjectId, dryRun: boolean) =>
-  linkChange(store, paseo, paseoProjectId, (release) => store.unlinkProjectReleasing(paseoProjectId, release), dryRun);
+export const unlinkFolder = (
+  store: TaskStore,
+  paseo: Paseo,
+  id: TaskProjectId,
+  paseoProjectId: PaseoProjectId,
+  dryRun: boolean,
+  confirmed: DetachedTask[] = [],
+) => linkChange(store, paseo, (release) => store.unlinkProjectReleasing(id, paseoProjectId, { ...release, confirmed }), dryRun);
 
 /** Creates a project linked to a folder in the same change; see `linkChange`. */
 export const createForFolder = (store: TaskStore, paseo: Paseo, input: NewProject & { paseoProjectId: PaseoProjectId }, dryRun: boolean) =>
-  linkChange(store, paseo, input.paseoProjectId, (release) => store.createProjectReleasing(input, release), dryRun);
-
-/**
- * How a change to the link of the Paseo project `changed` reads to an agent that lost items by it:
- * for a session in that folder, its own project now, `linked`; for any other, only that the user
- * changed another folder's link, since its own project stayed as it was.
- */
-function linkChangeText(changed: PaseoProjectId, linked: Project | null, places: HolderPlaces): (agentId: string) => string {
-  return (agentId) => {
-    const place = places.get(agentId);
-    if (place?.kind !== "folder" || place.paseoProjectId !== changed)
-      return "The user changed which task project another folder is linked to.";
-    const now = linked ? `its own project is now ${projectText(linked)}` : "that folder has no task project now";
-    return `The user changed which task project this session's folder is linked to, and ${now}.`;
-  };
-}
+  linkChange(store, paseo, (release) => store.createProjectReleasing(input, release), dryRun);
 
 /**
  * Runs a project change that only needs Paseo places for `"default"` holders when it narrows or
@@ -236,7 +240,7 @@ export async function archiveFolderProject(store: TaskStore, paseo: Paseo, id: T
     released: outcome.released,
     listed: releasedItems(outcome.released),
     places,
-    says: () => `The user archived project ${projectText(outcome.result)}, so this session's folder has no task project now.`,
+    says: () => `The user archived project ${projectText(outcome.result)}, so its access grants no longer apply.`,
   };
 }
 
@@ -315,23 +319,28 @@ export async function previewRelease(
   store: TaskStore,
   paseo: Paseo,
   change: Exclude<ReleasingChange, { kind: "access" }>,
-): Promise<ReleasedItem[]> {
+): Promise<{ released: ReleasedItem[]; detached?: DetachedTask[] }> {
   switch (change.kind) {
     case "link":
-      return (await linkFolder(store, paseo, change.id, change.paseoProjectId, true)).listed;
-    case "unlink":
-      return (await unlinkFolder(store, paseo, change.paseoProjectId, true)).listed;
+    case "unlink": {
+      const run = change.kind === "link" ? linkFolder : unlinkFolder;
+      const { listed, detached } = await run(store, paseo, change.id, change.paseoProjectId, true);
+      return detached ? { released: listed, detached } : { released: listed };
+    }
     case "create": {
       const { paseoProjectId } = change.project;
       // A project without a folder releases nothing.
-      return paseoProjectId === undefined ? [] : (await createForFolder(store, paseo, { ...change.project, paseoProjectId }, true)).listed;
+      return {
+        released:
+          paseoProjectId === undefined ? [] : (await createForFolder(store, paseo, { ...change.project, paseoProjectId }, true)).listed,
+      };
     }
     case "update":
-      return (await updateItem(store, paseo, change.id, change.patch, true)).listed;
+      return { released: (await updateItem(store, paseo, change.id, change.patch, true)).listed };
     case "project-default-access":
-      return (await changeProjectDefaultAccess(store, paseo, change.id, change.access, true)).listed;
+      return { released: (await changeProjectDefaultAccess(store, paseo, change.id, change.access, true)).listed };
     case "archive-project":
-      return (await archiveFolderProject(store, paseo, change.id, true)).listed;
+      return { released: (await archiveFolderProject(store, paseo, change.id, true)).listed };
     default:
       // A new change must say here how it is previewed.
       return change satisfies never;

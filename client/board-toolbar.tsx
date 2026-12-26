@@ -9,10 +9,10 @@ const TABS = [
   ["tasks", "Tasks"],
   ["notes", "Notes"],
   ["archived", "Archived"],
-  ["projects", "Projects"],
+  ["projects", "Boards"],
 ] as const;
 export type BoardView = (typeof TABS)[number][0];
-const CREATE_LABEL = { tasks: "New task", notes: "New note", projects: "New project" };
+const CREATE_LABEL = { tasks: "New task", notes: "New note", projects: "New board" };
 
 interface ToolbarProps {
   theme: Theme;
@@ -28,7 +28,7 @@ interface ToolbarProps {
   onSelect(project: TaskProjectId | null): void;
   byEpic: boolean;
   toggleGrouping(): void;
-  descendants: number;
+  additionalCount: number;
   combined: boolean;
   toggleCombined(): void;
   compact: boolean;
@@ -90,7 +90,11 @@ export function BoardToolbar(props: ToolbarProps) {
     </View>
   );
   const scope = view === "projects" ? null : <ProjectFilter {...props} />;
-  const searchLabel = `Search ${view === "archived" ? "archive" : view}`;
+  const searchLabel = `Search ${view === "archived" ? "archive" : view === "projects" ? "boards" : view}`;
+  const include =
+    props.selected?.kind === "meta"
+      ? `Include project ${view} (${props.additionalCount} ${props.additionalCount === 1 ? "board" : "boards"})`
+      : `Include descendants (${props.additionalCount})`;
   return (
     <View style={{ gap: 10, paddingBottom: 12, borderBottomWidth: 1, borderColor: colors.border }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
@@ -154,7 +158,7 @@ export function BoardToolbar(props: ToolbarProps) {
         ) : null}
         {compact && !scope ? create : null}
       </View>
-      {props.descendants > 0 && (view === "tasks" || view === "notes") ? (
+      {props.additionalCount > 0 && (view === "tasks" || view === "notes") ? (
         <Pressable
           accessibilityRole="checkbox"
           accessibilityState={{ checked: props.combined }}
@@ -166,7 +170,7 @@ export function BoardToolbar(props: ToolbarProps) {
             size={16}
             color={props.combined ? colors.accent : colors.foregroundMuted}
           />
-          <Text style={{ fontSize: 14, color: colors.foreground }}>{`Include descendants (${props.descendants})`}</Text>
+          <Text style={{ fontSize: 14, color: colors.foreground }}>{include}</Text>
         </Pressable>
       ) : null}
     </View>
@@ -184,7 +188,7 @@ function ProjectFilter({ theme, selected, projects, onSelect, compact, narrow }:
     <View style={compact ? { flex: 1 } : { maxWidth: "38%" }}>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`Filter by project, ${selected?.name ?? "All projects"}`}
+        accessibilityLabel={`Filter by board, ${selected?.name ?? "All boards"}`}
         accessibilityState={{ expanded: open }}
         onPress={() => {
           setOpen(true);
@@ -203,11 +207,11 @@ function ProjectFilter({ theme, selected, projects, onSelect, compact, narrow }:
       >
         {narrow ? null : <Icon name="Folder" size={16} color={colors.foregroundMuted} />}
         <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 14, fontWeight: "600", color: colors.foreground }}>
-          {selected?.name ?? "All projects"}
+          {selected?.name ?? "All boards"}
         </Text>
         <Icon name="ChevronDown" size={14} color={colors.foregroundMuted} />
       </Pressable>
-      <Modal title="Filter by project" open={open} onOpenChange={setOpen}>
+      <Modal title="Filter by board" open={open} onOpenChange={setOpen}>
         <Modal.Content contentContainerStyle={{ gap: 4, padding: 16 }}>
           {open ? (
             <ProjectChoices theme={theme} projects={projects} selected={selected?.id} onPick={choose} onAll={() => choose(null)} />

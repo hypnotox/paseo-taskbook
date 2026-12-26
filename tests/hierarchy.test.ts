@@ -44,13 +44,18 @@ describe("Better Projects on this host", () => {
     expect(keyHint({ ...org, projects: { bad: { key: "A-B" } } }, paseoId("bad"), projects)).toBeNull();
   });
 
-  it("offers a folder for board creation only while both its link and key are free", async () => {
-    const { store } = await temp.board();
+  it("offers all folders without a project board, even with a meta board, a reserved key or no tree", async () => {
+    const { store, beta, inbox } = await temp.board();
+    await link(store, inbox, "other");
     const projects = await store.projects();
     const folders = ["prj_a", "other", "taken", "blank"].map((id) => ({ id: paseoId(id), name: id, rootPath: `/work/${id}` }));
     const tree = { ...org, projects: { ...org.projects, other: { key: "OK" }, taken: { key: "bet" } } };
-    expect(creationFolders(tree, folders, projects)).toEqual([{ folder: folders[1], hint: { key: "OK", owner: null } }]);
-    expect(creationFolders(null, folders, projects)).toEqual([]);
+    expect(creationFolders(tree, folders, projects)).toEqual([
+      { folder: folders[1], hint: { key: "OK", owner: null } },
+      { folder: folders[2], hint: { key: "BET", owner: projects.find((p) => p.id === beta) } },
+      { folder: folders[3], hint: null },
+    ]);
+    expect(creationFolders(null, folders, projects)).toEqual(folders.slice(1).map((folder) => ({ folder, hint: null })));
   });
 
   it("identifies matching boards, including aliases and archived reservations, without reusing their keys", async () => {
@@ -83,17 +88,25 @@ describe("board families", () => {
     expect(projectHierarchy(org, archived).get(alpha)?.children).toEqual(new Set([gamma]));
   });
 
-  it("deduplicates checkouts without joining unrelated branches through a shared board", async () => {
-    const { store, alpha, beta, gamma } = await temp.board();
-    await link(store, beta, "extra");
-    await link(store, beta, "other");
+  it("keeps overlapping meta boards out of the tree and combines only their direct project boards", async () => {
+    const { store, alpha, beta, gamma, inbox } = await temp.board();
+    const sibling = await store.createProject({ name: "Planning", kind: "meta" });
+    await link(store, inbox, "prj_a");
+    await link(store, inbox, "prj_b");
+    await link(store, inbox, "extra");
+    await link(store, sibling.id, "prj_b");
     const projects = await store.projects();
-    const moved = { ...org, projects: { ...org.projects, other: {}, prj_c: { parent: "p:other" } } };
-    const tree = projectHierarchy(moved, projects);
-    expect(tree.get(alpha)?.descendants).toEqual(new Set([beta]));
-    expect(tree.get(beta)?.parents).toEqual(new Set([alpha]));
-    expect(tree.get(beta)?.descendants).toEqual(new Set([gamma]));
-    expect(projectHierarchy(org, projects).get(alpha)?.descendants).toEqual(new Set([beta, gamma]));
+    const tree = projectHierarchy(org, projects);
+    expect(tree.get(alpha)?.descendants).toEqual(new Set([beta, gamma]));
+    expect(tree.has(inbox)).toBe(false);
+    expect(tree.has(sibling.id)).toBe(false);
+    for (const hierarchy of [tree, projectHierarchy(null, projects)]) {
+      expect(boardFilter(projects, hierarchy, inbox, false).ids).toEqual(new Set([inbox]));
+      expect(boardFilter(projects, hierarchy, inbox, true)).toMatchObject({ ids: new Set([inbox, alpha, beta]), additionalCount: 2 });
+      expect(boardFilter(projects, hierarchy, sibling.id, true).ids).toEqual(new Set([sibling.id, beta]));
+    }
+    const archived = projects.map((p) => (p.id === beta ? { ...p, archivedAt: "2026-03-04" } : p));
+    expect(boardFilter(archived, tree, inbox, true)).toMatchObject({ ids: new Set([inbox, alpha]), additionalCount: 1 });
   });
 
   it("never follows malformed cycles or counts a board as its own child", async () => {
