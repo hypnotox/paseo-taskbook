@@ -494,6 +494,7 @@ function FolderLinks({
   const toast = useToast();
   const confirmation = useReleaseConfirmation(JSON.stringify(project.links));
   const meta = project.kind === "meta";
+  const pending = confirmation.pending?.change;
   const unlink = (link: LinkRow) =>
     confirmation.request({ kind: "unlink", id: project.id, paseoProjectId: link.paseoProjectId }, "unlink", async (detached) => {
       confirmation.report(
@@ -562,10 +563,12 @@ function FolderLinks({
                 />
               ) : null}
             </View>
+            {pending?.kind === "unlink" && pending.paseoProjectId === link.paseoProjectId ? (
+              <ReleaseConfirm theme={theme} confirmation={confirmation} />
+            ) : null}
           </View>
         );
       })}
-      <ReleaseConfirm theme={theme} confirmation={confirmation} />
     </View>
   );
 }
@@ -844,8 +847,8 @@ function FolderStatus({ theme, paseo }: { theme: Theme; paseo: PaseoFolders }) {
 function FolderPicker({ theme, project, projects, tree, paseo, onDone }: PickerProps) {
   const { colors } = theme;
   const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState<PaseoProject["id"] | null>(null);
   const confirmation = useReleaseConfirmation(JSON.stringify({ query, links: project.links }));
+  const pending = confirmation.pending?.change;
   const linking = confirmation.busy;
   const muted = { fontSize: 14, color: colors.foregroundMuted };
   const rows = folderRows(paseo.folders ?? [], projects, project, tree);
@@ -856,7 +859,6 @@ function FolderPicker({ theme, project, projects, tree, paseo, onDone }: PickerP
   const previous = project.kind === "project" ? project.links[0] : null;
   const pick = (folder: PaseoProject) => {
     if (linking) return;
-    setSelected(folder.id);
     void confirmation.request(
       { kind: "link", id: project.id, paseoProjectId: folder.id },
       previous ? "replace the folder" : "link",
@@ -899,7 +901,9 @@ function FolderPicker({ theme, project, projects, tree, paseo, onDone }: PickerP
             disabled={linking}
             onPress={() => pick(row.folder)}
           />
-          {selected === row.folder.id ? <ReleaseConfirm theme={theme} confirmation={confirmation} /> : null}
+          {pending?.kind === "link" && pending.paseoProjectId === row.folder.id ? (
+            <ReleaseConfirm theme={theme} confirmation={confirmation} />
+          ) : null}
         </View>
       ))}
     </View>

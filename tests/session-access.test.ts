@@ -323,7 +323,8 @@ describe("releasing items outside their holder's access", () => {
     await expect(
       store.linkProjectReleasing(beta, paseoId("new"), { places: places({ a1: inFolder("prj_a") }), actor: USER }),
     ).rejects.toThrow(/session a2/);
-    expect((await store.projects()).find((project) => project.name === "alpha")?.links).toHaveLength(1);
+    const saved = (await store.projects()).find((project) => project.id === beta);
+    expect(saved?.links.map((link) => link.paseoProjectId)).toEqual(["prj_b"]);
     expect(pushed).toEqual([]);
     // A session that holds nothing needs no place.
     expect(await store.setAccess("a9", OWN_ONLY, { places: places({}), actor: USER })).toEqual([]);

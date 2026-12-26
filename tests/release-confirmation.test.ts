@@ -34,6 +34,7 @@ describe("ReleaseConfirmationController", () => {
       },
     );
     expect(confirmed).toEqual([]);
+    expect(controller.snapshot().pending?.change).toMatchObject({ kind: "unlink", paseoProjectId: "folder" });
     expect(controller.snapshot().pending?.detached).toEqual(detached);
     controller.confirm();
     expect(confirmed).toEqual([detached]);

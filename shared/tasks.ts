@@ -460,8 +460,8 @@ export const claimTaskRpc = defineRpc({
 });
 
 /**
- * An access as `/pboard` and the Tasks dialog's Access row ask for it: the own project's default
- * access (`default`), the session's own project only (`own`), every project (`all`), or its own
+ * `/pboard` and the Access row can request the folder's linked boards and their grants
+ * (`default`), the session's own project only (`own`), every project (`all`), or its own
  * project plus the projects with these keys, current or former, in any case, as typed (`/pboard`),
  * or with these ids (the Access row).
  */
@@ -620,8 +620,8 @@ export type ArchivedProjectCounts = z.infer<typeof archivedProjectCountsSchema>;
  * archived ones and those of archived projects, sent on subscribe and again after each change.
  * `archivedEpics` names the archived epics that tasks on the board still belong to, so their rows
  * and tickets can show them. `archivedProjects` counts the items of each archived project.
- * `sessionAccess` holds, by agent id, the explicit access override of every session that does not
- * follow its own project's default (`default`), including explicit own-only overrides.
+ * `sessionAccess` holds explicit overrides by agent id, including own-only overrides.
+ * Sessions absent from the map follow their folder's linked boards and grants.
  */
 export const watchTasks = defineSubscription({
   name: "taskbook.watch",

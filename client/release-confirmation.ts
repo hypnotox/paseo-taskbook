@@ -3,6 +3,7 @@ import type { DetachedTask, ReleasedItem, ReleasingChange } from "../shared/task
 
 /** A change waiting for the user to confirm the items it would release. */
 export interface PendingRelease {
+  change: ReleasingChange;
   detached: DetachedTask[];
   released: ReleasedItem[];
   /** What the change does, as in "Really unlink?". */
@@ -95,7 +96,7 @@ export class ReleaseConfirmationController {
     this.previewRun = null;
     const detached = preview.detached ?? [];
     if (preview.released.length > 0 || detached.length > 0) {
-      this.pending = { released: preview.released, detached, verb, commit: () => commit(detached) };
+      this.pending = { change, released: preview.released, detached, verb, commit: () => commit(detached) };
       this.pendingRevision = revision;
       if (this.activeRun === runId) this.busy = false;
       this.emit();

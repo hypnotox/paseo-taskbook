@@ -48,9 +48,9 @@ export type SessionAccess = z.infer<typeof sessionAccessSchema>;
 export const OWN_ONLY: SessionAccess = { all: false, added: [] };
 
 /**
- * A session's stored access setting: `"default"` follows its own project's `defaultAccess` live;
- * otherwise an explicit `SessionAccess` override (`own`, `all`, or `selected`). Kept distinct from
- * `SessionAccess` so callers must resolve it through `effectiveAccess` before checking reach.
+ * `"default"` follows the folder's directly linked boards and their grants as they change.
+ * An explicit override selects own, all or selected boards. Resolve the stored setting
+ * through `effectiveAccess` before checking reach.
  */
 export type StoredSessionAccess = "default" | SessionAccess;
 
