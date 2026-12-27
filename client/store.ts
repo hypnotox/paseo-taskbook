@@ -1,4 +1,4 @@
-import type { PluginClientContext } from "@getpaseo/plugin/client";
+import type { PluginClientContext, PluginSubscriptionHandle } from "@getpaseo/plugin/client";
 import { errorMessage } from "paseo-plugin-core";
 import { useSyncExternalStore } from "react";
 import type { PaseoProject, PaseoProjectId, Project, SessionAccess, TaskProjectId } from "../shared/projects";
@@ -295,19 +295,56 @@ export function claimTask(rpc: PluginClientContext["rpc"], ref: string, assignee
   return rpc(claimTaskRpc, { ref, assignee, takeover });
 }
 
-/** Holds the task subscription until the returned stop runs. */
+const INITIAL_RETRY_MS = 1000;
+const MAX_RETRY_MS = 30_000;
+
+/** Keeps the board subscribed across disconnects until the returned stop runs. */
 export function startStore(context: PluginClientContext): () => void {
   client = context;
-  const handle = context.subscribe(
-    watchTasks,
-    {},
-    ({ tasks, projects, archivedEpics, archivedProjects, sessionAccess }) =>
-      set({ status: "ready", error: null, tasks, projects, archivedEpics, archivedProjects, sessionAccess }),
-    { onClosed: ({ error }) => set({ status: "error", error: error ? error.message : "The task board closed" }) },
-  );
-  handle.ready.catch((err: unknown) => set({ status: "error", error: errorMessage(err) }));
+  let delay = INITIAL_RETRY_MS;
+  let cancel: (() => void) | null = null;
+
+  function watch() {
+    // The cleanup identifies this attempt even before subscribe returns its handle.
+    let handle: PluginSubscriptionHandle | undefined;
+    const release = () => handle?.();
+    cancel = release;
+
+    function retry(error: string) {
+      if (cancel !== release) return;
+      const timer = setTimeout(watch, delay);
+      cancel = () => clearTimeout(timer);
+      delay = Math.min(delay * 2, MAX_RETRY_MS);
+      release();
+      set({ status: "error", error });
+    }
+
+    try {
+      handle = context.subscribe(
+        watchTasks,
+        {},
+        (snapshot) => {
+          if (cancel !== release) return;
+          delay = INITIAL_RETRY_MS;
+          set({ ...snapshot, status: "ready", error: null });
+        },
+        { onClosed: ({ error }) => retry(error?.message ?? "The task board closed") },
+      );
+    } catch (error) {
+      retry(errorMessage(error));
+      return;
+    }
+    handle.ready.catch((error: unknown) => retry(errorMessage(error)));
+    // A synchronous closure scheduled a retry before we could release the handle.
+    if (cancel !== release) handle();
+  }
+
+  watch();
   return () => {
-    handle();
+    if (!cancel) return;
+    const stop = cancel;
+    cancel = null;
+    stop();
     client = null;
     state = EMPTY;
   };

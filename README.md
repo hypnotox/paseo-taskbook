@@ -28,7 +28,7 @@ paseo plugin install git:hypnotox/paseo-taskbook
 
 Run `paseo plugin ls` to confirm `hypnotox-taskbook` is `running`. **Each app asks once whether to allow the plugin** (desktop and phone separately); until you press Allow there, that app shows no board, pill, `/ptask` or `/pboard`. The agent tools run in the daemon and work without the apps' consent; sessions get them when they next open.
 
-- **Update:** `paseo plugin update hypnotox-taskbook`. A reload restarts the plugin in every app and closes an open item; the editor's text is kept as a draft.
+- **Update** with `paseo plugin update hypnotox-taskbook`. A reload restarts the plugin in every app and closes open items. Save your changes first.
 - **Remove:** `paseo plugin remove hypnotox-taskbook`. The database and attached files stay (see [Your data](#your-data)).
 
 Taskbook works independently. When an agent opens, its bundled core joins the [shared runtime](https://github.com/hypnotox/paseo-plugin-core/blob/v0.4.0/runtime.md) and can host other plugins’ modules. Taskbook keeps all board operations, agent tools and access decisions inside the plugin. It sends no Taskbook data through shared hooks or runtime checkpoints.
@@ -45,7 +45,8 @@ Open **Tasks** in the sidebar or choose **Open task board** in the Command Cente
 - **Capture an idea.** Choose **New task** or **New note**. Choose a destination board if prompted. Enter a title and press **Add**. Open **Details** to add a description, choose a status, change the destination or set up an epic. Restored drafts open with their details visible.
 - **Work from a session.** The pill above the composer shows the current item's key or **Tasks** with an open task count. Open it to capture an item, search the listed work, expand [**Access**](#pboard) or go to the **Board**. Assignments come first, followed by open tasks and epics on accessible boards.
 - **Hand off work.** Open an item in the session dialog to **Assign to this session**, **Take over**, **Unassign** or **Insert in prompt**. Inserting adds a reference like `WEB-12 ("Title")` to the composer. If the session lacks access, the disabled assignment controls identify the missing project. The New workspace page also has a **Tasks** field for the chosen folder (see [Boards](#boards)).
-- **Drafts:** the editor keeps unsaved text in the daemon, so a plugin reload, an app restart or an accidental close loses at most the last half second of typing, and the desktop app and the phone share it. Reopening the item restores it with **Discard** to go back; Save, Delete and Discard clear it.
+- **Drafts.** The editor sends a draft to the daemon after you pause typing for half a second. Reopening the item on desktop or phone restores the last draft the daemon received. Save, Delete and Discard clear it.
+- **Reconnecting.** If the daemon restarts, Taskbook automatically reconnects and refreshes the board. If you were saving when the connection dropped, check the item before trying again. Taskbook never resends edits on reconnect.
 - **History:** an item's changes show newest first with who made them (you, a session, or Paseo). The apps cannot revert a change; the old values stay in the database's event records (see [Your data](#your-data)). A deleted item is gone with its history.
 
 ### Boards
